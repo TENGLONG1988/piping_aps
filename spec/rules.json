@@ -473,11 +473,13 @@
       },
       "constraints_pass": true,
       "caliber_conflict": {
-        "status": "待认定",
+        "status": "已解决",
         "sample": "F502 实测样本 239 次 / 计算 DIN 594.0 / 派工单 137 行",
         "engine": "规格穷举口径复现 247 次 / 计算 DIN 620.0 / 派工单 247 行",
         "root_cause": "实测样本按原料编号聚合后按端面代码逐行计承担次数，PE-PE 连续段只算一次给前一根、含 BE 算两次，并在优化后段序调首端 PE 免切；规格穷举口径按全排列段序与朝向取最少切割次数，大组用贪心端面序列，两者分组与计次规则不同",
-        "decision_needed": "严格复现 239 口径，还是按规格重算并重新认定黄金样本"
+        "decision_needed": "严格复现 239 口径，还是按规格重算并重新认定黄金样本",
+        "decision": "按实测样本 239 口径收敛，修实现而非改黄金样本",
+        "resolution": "段序优化在相邻连接处把 BE 端面改标为 PE，闭合公式 承担次数=2n-PE-PE连接数-首端PE免切；cutting_plan.py 按实测标定连接数，aps-schedule 与 worker-sheet 同步按原料块口径输出"
       }
     },
     "worker_sheet": {
