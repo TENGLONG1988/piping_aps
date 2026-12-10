@@ -316,6 +316,7 @@ const EXC = (function () {
         else { renderGrid(); renderOverview(); }
       });
     });
+    on('excBtnReschedule', triggerRollingReschedule);
     on('excBtnSync', async () => {
       try { const j = await api('sync_online', {}); toast(j.note || '同步完成'); await loadRows(); renderGrid(); renderOverview(); }
       catch(e) { toast('同步失败：' + e.message, true); }
@@ -334,6 +335,42 @@ const EXC = (function () {
     const mask = $('excMask');
     if (mask) mask.addEventListener('click', e => { if (e.target === mask) closeModal(); });
   }
+
+  async function triggerRollingReschedule() {
+    if (!ST.cloud) return toast('需带后端运行方可触发 CP-SAT 滚动重排', true);
+    const dev = prompt('请输入发生故障/停机的设备名称（如：小相贯线切割机、无齿锯、磁力火焰气割机）：', '小相贯线切割机');
+    if (!dev) return;
+    const mins = parseInt(prompt('请输入预计停机时长（分钟，从当前班次起算）：', '240') || '0', 10);
+    if (!mins || mins <= 0) return;
+    toast('正在调用 CP-SAT 执行 Rolling Horizon 滚动重排...');
+    try {
+      const r = await fetch('/api/reschedule', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          batch: 'F502-J001',
+          downtime_windows: [{device: dev.trim(), start: 0, end: mins}],
+          time_limit_sec: 3.0
+        })
+      });
+      const j = await r.json();
+      if (!j.ok) {
+        alert('滚动重排不可行：\n' + (j.infeasible_reasons || [j.error || '硬约束冲突']).join('\n'));
+        return;
+      }
+      const kits = Object.entries(j.tray_kit || {}).map(([k, v]) =>
+        k + ': ' + v + '（逾期 ' + ((j.tray_late_min || {})[k] || 0) + ' 分钟）').join('\n');
+      toast('滚动重排完成（' + j.duration_ms + ' ms）');
+      alert('CP-SAT 滚动重排完成（' + j.solver_status + '，' + j.duration_ms + ' ms）\n'
+        + '停机设备：' + dev + '（0~' + mins + ' 分钟）\n'
+        + '新最大完工：' + j.max_finish + '\n'
+        + '成品管段总等待：' + j.spool_total_wait_min + ' 分钟\n\n'
+        + '托盘齐套影响：\n' + kits);
+    } catch (e) {
+      toast('滚动重排失败：' + e.message, true);
+    }
+  }
+
   function startTimer() { if (!ST.timer) ST.timer = setInterval(() => { if (ST.cloud && ST.view !== 'detail') loadRows().then(renderOverview); }, 8000); }
   function stopTimer() { if (ST.timer) { clearInterval(ST.timer); ST.timer = null; } }
 

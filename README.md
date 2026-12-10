@@ -224,3 +224,14 @@ F502碳钢管下料作业_工人版切割计划_*  各版工人版切割计划
 F502-C-J001管道下料派工单.xlsx 最终下发版派工单
 APS*表头_v1.xlsx              表头模板
 ```
+
+## 10. 第一性原理升级（CP-SAT 精确求解 + 闭环重排 + 余料 1D-CSP + 五道闸）
+
+- **O(n) 图论精确段序求解（`engine/cutting_plan.py`）**：用数学可证明全局最优的 $O(n)$ 构造性算法取代 $n! \cdot 2^n$ 暴力穷举与硬编码查表，保持真实端面物理口径，`din_calc.py` 与 `aps_schedule.py` 统一调用。
+- **OR-Tools CP-SAT 排程引擎（`engine/aps_schedule.py`）**：严格落实 C0–C8 硬约束（含多日 660 分钟班次日历、真实加班、同型多机 `count > 1`、换模时间、逐分钟人员累积定员、8 小时成品管段齐套硬限、真实托盘交期逾期 G1），冲突时返回 `constraints_pass=False` 与精准不可行原因。
+- **全链路解耦静态种子（`engine/worker_sheet.py`、`server/app.py`）**：派工单 100% 由 `aps_result.json` 动态生成，排程结果自动落库 `detail_rows`，任意新批次与新车间可零改代码运行。
+- **异常滚动重排、余料闭环套料与实测自校准**：
+  - `POST /api/reschedule`（前端异常明细页「⚡ 异常滚动重排」一键触发）：注入设备停机窗执行局部重排并回显托盘齐套影响；
+  - `POST /api/nesting/optimize`（`engine/remnant_nesting.py`）：基于 CP-SAT 的余料优先 1D-CSP 与托盘交期亲和度联合套料；
+  - `GET /api/calibration`：根据报工实测节拍按指数平滑（$\alpha=0.3$）输出各设备 `8H 产量` 校准建议。
+- **准确性五道闸（`tools/check_all.py` + `tools/check_properties.py`）**：在原四道闸基础上新增第 5 闸性质测试与多场景压测（300 组穷举对比、$n=2000$ 性能、紧交期、多机换模、停机重排、C7 不可行诊断、1D-CSP 余料守恒与新工程零串台校验），当前 **5/5 全部通过**。

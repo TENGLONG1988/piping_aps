@@ -19,7 +19,7 @@ STORAGE = os.path.join(ROOT, 'storage')
 DB_PATH = os.path.join(STORAGE, 'aps.db')
 sys.path.insert(0, ROOT)
 
-from engine import column_prep, din_calc, aps_schedule, worker_sheet, load_spec
+from engine import column_prep, din_calc, aps_schedule, worker_sheet, remnant_nesting, load_spec
 from engine import __main__ as engine_main
 from server import exc
 
@@ -304,6 +304,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/deliverables':
                 stage = (q.get('stage') or [''])[0]
                 return self.send_json(self.deliverables(batch, stage))
+            if p == '/api/calibration':
+                return self.send_json(self.api_calibration(c, batch))
             if p == '/api/spec':
                 r = load_spec()
                 w = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
@@ -318,18 +320,28 @@ class Handler(BaseHTTPRequestHandler):
             c.close()
 
     def dashboard(self, c, batch):
-        seed = seed_rows()
+        db_rows = rows_of(c, 'SELECT * FROM detail_rows WHERE batch=?', (batch,))
+        if db_rows:
+            rows = [{'设备': r['device'], '原料编号': r['raw_no']} for r in db_rows]
+            source_mode = 'database'
+        elif batch == 'F502-J001':
+            rows = seed_rows()
+            source_mode = 'seed_fallback'
+        else:
+            rows = []
+            source_mode = 'database'
         reps = rows_of(c, 'SELECT * FROM reports WHERE batch=?', (batch,))
         rems = rows_of(c, 'SELECT * FROM remnants WHERE batch=?', (batch,))
         devload = {}
-        for r in seed:
+        for r in rows:
             d = r['设备']
             devload[d] = devload.get(d, 0) + 1
-        return {'kpi': {'原料数': len(set(r['原料编号'] for r in seed)),
-                        '刀次数': len(seed), '设备数': len(devload),
+        return {'kpi': {'原料数': len(set(r['原料编号'] for r in rows)),
+                        '刀次数': len(rows), '设备数': len(devload),
                         '已报工': len(reps), '已登记余料': len(rems)},
                 'device_load': [{'设备': k, '刀次': v} for k, v in devload.items()],
                 'reports': reps, 'remnants': rems,
+                'data_source': source_mode,
                 'batch': batch, 'spec_version': load_spec()['spec_version']}
 
     def deliverables(self, batch, stage):
@@ -430,12 +442,147 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                 return self.send_json({'ok': True})
             if p == '/api/run':
                 return self.run_stage(c, batch, b.get('stage'), who)
+            if p == '/api/reschedule':
+                return self.api_reschedule(c, batch, b, who)
+            if p == '/api/nesting/optimize':
+                return self.api_nesting_optimize(c, batch, b, who)
             return self.send_json({'error': '未知接口 ' + p}, 404)
         except Exception as e:
             traceback.print_exc()
             return self.send_json({'error': str(e)}, 500)
         finally:
             c.close()
+
+
+
+    def api_calibration(self, c, batch):
+        """实测节拍自校准：聚合已报工 actual_start/actual_end 与理论产能，输出指数平滑校准建议。"""
+        ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
+        devs = {d['name']: d['vals']['rate'] for d in ws_spec['workshops'][0]['devices']}
+        reps = rows_of(c, 'SELECT * FROM reports WHERE batch=?', (batch,))
+        drows = rows_of(c, 'SELECT * FROM detail_rows WHERE batch=?', (batch,))
+        row_map = {('%s|%s|%s' % (r['device'], r['raw_no'], r['cut_no'])): r for r in drows}
+
+        def to_min(s):
+            if not s or ':' not in str(s): return None
+            parts = str(s).strip().split()[-1].split(':')
+            try: return int(parts[0]) * 60 + int(parts[1])
+            except Exception: return None
+
+        by_dev = {}
+        for rep in reps:
+            t1, t2 = to_min(rep.get('actual_start')), to_min(rep.get('actual_end'))
+            if t1 is None or t2 is None or t2 <= t1:
+                continue
+            dr = row_map.get(rep.get('rkey') or '')
+            dev = dr['device'] if dr else (str(rep.get('rkey') or '').split('|')[0] or '未知设备')
+            base_dev = dev.split('#')[0]
+            obs = by_dev.setdefault(base_dev, {'samples': 0, 'total_min': 0, 'est_din': 0.0})
+            obs['samples'] += 1
+            obs['total_min'] += (t2 - t1)
+            obs['est_din'] += float(rep.get('din') or 2.0)
+
+        alpha = 0.3
+        items = []
+        for dev, theo_rate in devs.items():
+            obs = by_dev.get(dev)
+            if obs and obs['total_min'] > 0:
+                actual_8h = round(obs['est_din'] / (obs['total_min'] / 480.0), 1)
+                smoothed = round((1 - alpha) * theo_rate + alpha * actual_8h, 1)
+                drift_pct = round(100.0 * (actual_8h - theo_rate) / theo_rate, 1)
+            else:
+                actual_8h, smoothed, drift_pct = None, theo_rate, 0.0
+            items.append({
+                'device': dev, 'theoretical_8h_din': theo_rate,
+                'observed_samples': obs['samples'] if obs else 0,
+                'observed_8h_din': actual_8h, 'recommended_8h_din': smoothed,
+                'drift_pct': drift_pct,
+            })
+        return {'batch': batch, 'alpha': alpha, 'devices': items}
+
+    def api_nesting_optimize(self, c, batch, b, who):
+        """余料库闭环 1D-CSP 联合套料优化接口。"""
+        t0 = time.time()
+        segs = b.get('segments') or []
+        rems = b.get('remnants')
+        if rems is None:
+            # 默认读取数据库已登记余料库
+            db_rems = rows_of(c, 'SELECT * FROM remnants WHERE batch=?', (batch,))
+            rems = [{'id': r.get('remnant_no') or r.get('rkey'), 'len_mm': float(r.get('remnant_len') or 0),
+                     'd': float(b.get('default_d') or 3), 'mat': str(b.get('default_mat') or 'Smls')}
+                    for r in db_rems if float(r.get('remnant_len') or 0) >= 500]
+        res = remnant_nesting.optimize_batch(
+            segs, remnants_all=rems,
+            stock_length_mm=float(b.get('stock_length_mm') or 6000),
+            kerf_mm=float(b.get('kerf_mm') or 3),
+            min_reusable_mm=float(b.get('min_reusable_mm') or 500),
+            tray_mix_penalty=float(b.get('tray_mix_penalty') or 500),
+            time_limit_sec=float(b.get('time_limit_sec') or 3.0),
+        )
+        dur = int((time.time() - t0) * 1000)
+        log_event(c, batch, '余料套料', '1D-CSP 联合套料完成，节省新钢材 %.1f%% (%d ms)' %
+                  (res.get('new_steel_saving_pct', 0), dur), who)
+        c.commit()
+        res['duration_ms'] = dur
+        return self.send_json(res)
+
+    def _persist_detail_rows(self, c, batch, aps_out, rules):
+        detail = worker_sheet.build_detail_rows(aps_out, rules)
+        c.execute('DELETE FROM detail_rows WHERE batch=?', (batch,))
+        for r in detail:
+            c.execute('''INSERT INTO detail_rows(batch,device,raw_no,cut_no,drawing,seg_len,endpoint,orient,plan_start,plan_end)
+VALUES(?,?,?,?,?,?,?,?,?,?)''', (
+                batch, r['设备'], r['原料编号'], r['刀次'], r['图号'],
+                r['下料长度'], '%s-%s' % (r['左端'], r['右端']), r['朝向'],
+                r['计划开始'], r['计划结束']
+            ))
+
+    def api_reschedule(self, c, batch, b, who):
+        """异常驱动的 Rolling Horizon 滚动重排接口（接入 CP-SAT 停机窗）。"""
+        t0 = time.time()
+        rules = load_spec()
+        work = os.path.join(STORAGE, 'work', batch)
+        os.makedirs(work, exist_ok=True)
+        src = os.path.join(work, 'DIN已计算.xlsx')
+        if not os.path.isfile(src):
+            src = os.path.join(ROOT, 'engine', '_run', 'verify_DIN已计算.xlsx')
+        tray = os.path.join(STORAGE, 'imports', batch, 'F502托盘需求计划.xlsx')
+        if not os.path.isfile(tray):
+            tray = os.path.join(ROOT, 'F502托盘需求计划.xlsx')
+        dst = os.path.join(work, 'aps_result.json')
+        prev_assigns = None
+        if os.path.isfile(dst):
+            try:
+                prev_assigns = json.load(io.open(dst, encoding='utf-8')).get('assigns')
+            except Exception:
+                prev_assigns = None
+        downtime = b.get('downtime_windows') or []
+        out = aps_schedule.main(
+            src, tray, dst, rules=rules,
+            workshop_id=b.get('workshop') or 'ws_carbon',
+            plan_date=b.get('plan_date'),
+            downtime_windows=downtime,
+            previous_assigns=prev_assigns,
+            time_limit_sec=float(b.get('time_limit_sec') or 3.0),
+        )
+        if out.get('constraints_pass'):
+            self._persist_detail_rows(c, batch, out, rules)
+        dur = int((time.time() - t0) * 1000)
+        log_event(c, batch, '滚动重排', 'CP-SAT 滚动重排(%s)，停机窗 %d 个，耗时 %d ms' %
+                  (out.get('solver_status'), len(downtime), dur), who)
+        c.commit()
+        return self.send_json({
+            'ok': bool(out.get('constraints_pass')),
+            'batch': batch,
+            'solver_status': out.get('solver_status'),
+            'constraints_pass': out.get('constraints_pass'),
+            'infeasible_reasons': out.get('infeasible_reasons', []),
+            'max_finish': out.get('max_finish'),
+            'spool_total_wait_min': out.get('spool_total_wait_min'),
+            'tray_kit': out.get('tray_kit'),
+            'tray_late_min': out.get('tray_late_min', {}),
+            'duration_ms': dur,
+        })
 
     def run_stage(self, c, batch, stage, who):
         if stage not in STAGES:
@@ -475,7 +622,8 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                 src = os.path.join(work, 'DIN已计算.xlsx')
                 if not os.path.isfile(src): src = default_of('F502套料清单J001_DIN已计算_直切口径.xlsx')
                 dst = os.path.join(work, 'aps_result.json')
-                aps_schedule.main(src, tray, dst, rules=rules)
+                aps_out = aps_schedule.main(src, tray, dst, rules=rules)
+                self._persist_detail_rows(c, batch, aps_out, rules)
                 files = [dst]
             else:
                 src = os.path.join(work, 'aps_result.json')

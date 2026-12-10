@@ -1,82 +1,23 @@
 # -*- coding: utf-8 -*-
 """按切割计划口径计算 P 列 DIN，并生成逐行核算清单与分组汇总。
 
-分流阈值、端面口径、列位、枚举上限全部从 spec/rules.json 读取。
+分流阈值、端面口径、列位全部从 spec/rules.json 读取；
+等离子/火焰组段序优化调用 cutting_plan.exact_min_cuts 的 O(n) 精确全局最优解。
 用法: python -m engine run din-calc --working <列已准备> --output <DIN已计算> --ledger <核算清单>
 """
 import sys
-import itertools
-import re
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from collections import Counter
 
 from . import load_spec, col_of
+from .cutting_plan import exact_min_cuts
 
 
-def best_plan(segs, limit):
-    """返回 (最少切割次数, 各段承担次数列表)；段序与朝向均可对调。"""
-    n = len(segs)
-    if n <= limit:
-        best = None
-        for order in itertools.permutations(range(n)):
-            for flips in itertools.product([0, 1], repeat=n):
-                L, R = [], []
-                for i in order:
-                    a, b = segs[i]
-                    L.append(b if flips[i] else a)
-                    R.append(a if flips[i] else b)
-                cuts, load = 0, [0] * n
-                if L[0] != 'PE':
-                    cuts += 1
-                    load[0] += 1
-                for j in range(n - 1):
-                    if R[j] == 'PE' and L[j + 1] == 'PE':
-                        cuts += 1
-                        load[j] += 1
-                    else:
-                        cuts += 2
-                        load[j] += 1
-                        load[j + 1] += 1
-                cuts += 1
-                load[n - 1] += 1
-                if best is None or cuts < best[0]:
-                    best = (cuts, load, order, flips)
-        return best[0], best[1]
-
-    ends = [e for seg in segs for e in seg]
-    k_be = sum(1 for e in ends if e == 'BE')
-    k_pe = 2 * n - k_be
-    head = 0 if k_pe > 0 else 1
-    rem_be = k_be - (1 - head) - (0 if k_pe > 0 else 1)
-    pe_pool = k_pe - head - (1 if k_pe > head else 0)
-    be_pool = rem_be
-    L, R = [], []
-    L.append('PE' if head == 0 else 'BE')
-    for i in range(n):
-        if i == n - 1:
-            R.append('PE' if pe_pool > 0 else 'BE')
-        elif be_pool >= 2:
-            R.append('BE'); be_pool -= 2
-            L.append('BE' if i + 1 < n else 'PE')
-        elif pe_pool >= 2:
-            R.append('PE'); pe_pool -= 2
-            L.append('PE' if i + 1 < n else 'PE')
-        else:
-            R.append('BE' if be_pool > 0 else 'PE')
-            be_pool = max(0, be_pool - 1)
-            pe_pool = max(0, pe_pool - 1)
-            L.append('BE' if be_pool > 0 else 'PE')
-    L = L[:n]; R = R[:n]
-    while len(L) < n: L.append('PE')
-    while len(R) < n: R.append('PE')
-    load = [0] * n
-    if L[0] != 'PE': load[0] += 1
-    for j in range(n - 1):
-        if R[j] == 'PE' and L[j + 1] == 'PE': load[j] += 1
-        else: load[j] += 1; load[j + 1] += 1
-    load[n - 1] += 1
-    return sum(load), load
+def best_plan(segs, limit=None):
+    """兼容旧调用签名，直接委托 O(n) 精确段序最优解。"""
+    res = exact_min_cuts(segs)
+    return res['cuts'], res['loads_orig']
 
 
 def main(src, out, audit, rules=None):
@@ -88,7 +29,6 @@ def main(src, out, audit, rules=None):
     cO = col_of(rules, 'O'); cP = col_of(rules, 'P')
     drow, hdr = cols['data_row'], cols['header_row']
     threshold = din['split_threshold_d']
-    enum_limit = din['enum_limit']
     sep = rules['parse']['spool_separator']
 
     wb = openpyxl.load_workbook(src)
@@ -116,15 +56,16 @@ def main(src, out, audit, rules=None):
         ds = set(float(z['d']) for z in x['rows'])
         mode = '无齿锯' if max(ds) <= threshold else '等离子切割机'
         n = len(x['rows'])
-        segs = [tuple(sorted(str(z['h']).split(sep)[:2])) for z in x['rows']]
-        ends = [e for seg in segs for e in seg]
+        segs = [tuple(str(z['h']).split(sep)[:2]) for z in x['rows']]
+        ends = [e.strip().upper() for seg in segs for e in seg]
         k_be = sum(1 for e in ends if e == 'BE')
         if mode == '无齿锯':
             cuts, loads = n, [1] * n
             note = din['saw_rule']
         else:
-            cuts, loads = best_plan(segs, enum_limit)
-            note = '首端 PE 免切 / 尾端必切 1 次 / 内部 PE-PE 连接 1 次算给前一根 / 含 BE 连接 2 次各 1；管材可对调重排取最少切割次数'
+            res = exact_min_cuts(segs)
+            cuts, loads = res['cuts'], res['loads_orig']
+            note = '首端 PE 免切 / 尾端必切 1 次 / 内部 PE-PE 连接 1 次算给前一根 / 含 BE 连接 2 次各 1；O(n) 图论精确最优段序'
         for idx, z in enumerate(x['rows']):
             dval = float(z['d']) * loads[idx]
             ws.cell(row=z['r'], column=cP).value = dval

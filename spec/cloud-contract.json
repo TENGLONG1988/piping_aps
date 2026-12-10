@@ -1,5 +1,5 @@
 {
-  "api_version": "1.1.0",
+  "api_version": "1.2.0",
   "base": "/api",
   "note": "WorkBuddy 开启云服务后由云函数或 Node.js 服务端实现这些接口；数据库用 PostgreSQL，行级权限用 RLS 以 SQL 显式定义。",
   "auth": {
@@ -261,6 +261,39 @@
       "method": "POST",
       "path": "/api/exc/sync_online",
       "desc": "触发在线表格增量同步"
+    },
+    {
+      "method": "POST",
+      "path": "/api/reschedule",
+      "desc": "异常驱动的 CP-SAT Rolling Horizon 滚动重排，支持设备停机窗与托盘齐套影响评估",
+      "body": [
+        "batch",
+        "workshop",
+        "downtime_windows",
+        "plan_date",
+        "time_limit_sec"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/nesting/optimize",
+      "desc": "余料库闭环 1D-CSP 与托盘交期亲和度联合套料优化（OR-Tools CP-SAT）",
+      "body": [
+        "batch",
+        "segments",
+        "remnants",
+        "stock_length_mm",
+        "kerf_mm",
+        "tray_mix_penalty"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/calibration",
+      "desc": "基于现场报工实测节拍的设备 8H 产能指数平滑自校准建议",
+      "query": [
+        "batch"
+      ]
     }
   ],
   "stage_run_contract": {

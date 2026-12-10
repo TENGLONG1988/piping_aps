@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
-"""准确性保障体系：四道闸一次性跑完。
+"""准确性保障体系：五道闸一次性跑完。
 
 用法: python tools/check_all.py
   1 spec 一致性校验
-  2 引擎黄金样本复现
+  2 引擎黄金样本复现（CP-SAT 精确口径）
   3 不变量断言（对复现产物）
   4 口径一致性检查（网页注册表与生成片段）
+  5 第一性原理性质测试与多场景压力校验
 """
-import sys, os, io, json, subprocess, re
+import sys, os, subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
@@ -41,7 +42,12 @@ def main():
     last = [l for l in out.strip().splitlines() if l.startswith(('OK', 'FAIL', 'ERR'))]
     results.append(('闸4 口径一致性', rc, last[-1] if last else '无输出'))
 
-    print('=== 准确性四道闸 ===')
+    # 闸 5：第一性原理性质测试与多场景压力校验
+    rc, out = run([PY, 'tools/check_properties.py'], '性质与多场景校验')
+    last = [l for l in out.strip().splitlines() if l.startswith(('OK', 'FAIL', 'ERR'))]
+    results.append(('闸5 性质与压力校验', rc, last[-1] if last else (out.strip().splitlines()[-1] if out.strip() else '无输出')))
+
+    print('=== 准确性五道闸 ===')
     for name, rc, line in results:
         print('%s  %s  %s' % ('PASS' if rc == 0 else 'FAIL', name, line))
     bad = [r for r in results if r[1] != 0]
