@@ -296,6 +296,18 @@ function renderAll() {
   renderHistory(); renderParamForm(); renderLockedRules();
 }
 
+function renderCloudBar() {
+  const el = $('#chipCloud');
+  if (!el) return;
+  if (cloudAvailable()) {
+    el.textContent = '云端 · ' + ((CLOUD.me && CLOUD.me.name) || '已登录') + ' · 批次 ' + (CLOUD.batch || '未选择');
+    el.className = 'chip chip-blue';
+  } else {
+    el.textContent = '本地演示（数据仅存本浏览器）';
+    el.className = 'chip';
+  }
+}
+
 /* ---------- 导航 ---------- */
 const VIEW_TITLES = { dashboard: '看板', import: '原始表导入', output: '交付表输出', report: '工人报工', history: '历史记录', pipeline: '工序管道' };
 function switchView(v) {
@@ -499,7 +511,9 @@ function readParamForm() {
 }
 function saveParams() {
   const before = paramDiff().length;
-  localStorage.setItem(wsParamsKey(), JSON.stringify(readParamForm()));
+  const vals = readParamForm();
+  localStorage.setItem(wsParamsKey(), JSON.stringify(vals));
+  saveParamsCloud(vals);
   state.params = getParams(); state.paramEdit = false;
   addParamEvent('保存参数设置，偏离默认项由 ' + before + ' 项调整为 ' + paramDiff().length + ' 项');
   renderParamForm(); renderDashboard(); toast('参数已保存，下次导入按新参数执行');
@@ -589,6 +603,12 @@ function renderImport() {
       state.imports.unshift({ source: s.name, file: f.name, size: f.size, time: nowStr() });
       localStorage.setItem(LS_IMPORT, JSON.stringify(state.imports));
       renderImportLog(); toast(s.name + ' 已登记导入：' + f.name);
+      if (cloudAvailable()) {
+        importFile(s.id, f).then(r => {
+          addEventCloud('导入', s.name + '：' + f.name);
+          toast(s.name + ' 已上传，可在「执行」中触发计算');
+        }).catch(e => toast('上传失败：' + e.message));
+      }
     };
     input.addEventListener('change', e => handle(e.target.files[0]));
     drop.addEventListener('drop', e => handle(e.dataTransfer.files[0]));
@@ -609,11 +629,23 @@ function renderOutput() {
   $('#outputCards').innerHTML = `<div class="cards">${p.deliverables.map(d => `<div class="card">
     <div class="card-head"><h3>${esc(d.name)}</h3>${tag(d.tag, 'info')}</div>
     <div class="card-desc">${esc(d.desc)}</div>
-    <div class="card-actions"><button class="btn btn-primary" data-act="preview" data-name="${esc(d.name)}">预览结构</button><button class="btn" data-act="path" data-name="${esc(d.name)}">复制路径</button></div>
+    <div class="card-actions"><button class="btn btn-primary" data-act="run" data-name="${esc(d.name)}">执行本阶段</button><button class="btn" data-act="preview" data-name="${esc(d.name)}">查看/下载</button></div>
     <div class="ext-line">扩展点：${esc(d.ext)}</div>
   </div>`).join('')}</div>`;
   document.querySelectorAll('[data-act="path"]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText('E:\\AI\\APS\\' + b.dataset.name); toast('已复制路径：' + b.dataset.name); }));
-  document.querySelectorAll('[data-act="preview"]').forEach(b => b.addEventListener('click', () => toast(b.dataset.name + '：当前为本地文件，预览请在 Excel 中打开')));
+  document.querySelectorAll('[data-act="preview"]').forEach(b => b.addEventListener('click', () => {
+    if (cloudAvailable()) {
+      deliverablesOf(p.id).then(list => {
+        const hit = list && list.find(x => x.name === b.dataset.name);
+        if (hit && hit.url) window.open(hit.url, '_blank');
+        else toast(b.dataset.name + '：尚无云端交付文件');
+      });
+    } else toast(b.dataset.name + '：当前为本地演示，需在带后端的应用中查看或下载');
+  }));
+  document.querySelectorAll('[data-act="run"]').forEach(b => b.addEventListener('click', () => {
+    runStage(p.id).then(r => { addEventCloud('执行', p.name + ' 阶段计算'); toast(p.name + ' 已触发计算'); renderHistory(); })
+      .catch(e => toast(e.message));
+  }));
 }
 
 /* ---------- 工人报工 ---------- */
@@ -668,9 +700,7 @@ function renderReportTable() {
     const k = b.dataset.save, tr = document.querySelector(`tr[data-row="${CSS.escape(k)}"]`);
     const rec = { time: nowStr() };
     tr.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
-    state.reports[k] = rec;
-    localStorage.setItem(LS_KEY, JSON.stringify(state.reports));
-    renderReportTable(); renderDashboard(); toast('报工已保存');
+    saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); });
   }));
   renderRemnantTable();
 }
@@ -697,9 +727,7 @@ function renderRemnantTable() {
     const k = b.dataset.remsave, tr = document.querySelector(`tr[data-rem="${CSS.escape(k)}"]`);
     const val = tr.querySelector('[data-rem-field="余料入库编号"]').value.trim();
     if (!val) { toast('请填写余料入库编号'); return; }
-    state.remnants[k] = { '余料入库编号': val, time: nowStr() };
-    localStorage.setItem(LS_REMNANT, JSON.stringify(state.remnants));
-    renderRemnantTable(); renderDashboard(); toast('余料入库编号已登记');
+    saveRemnant(k, val).then(() => { renderRemnantTable(); renderDashboard(); toast('余料入库编号已登记'); });
   }));
 }
 
@@ -750,4 +778,5 @@ function renderPipeline() {
 
 /* ---------- 启动 ---------- */
 document.querySelectorAll('.nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));
-renderAll();
+renderAll(); renderCloudBar();
+initCloud().then(() => renderCloudBar()).catch(() => {});

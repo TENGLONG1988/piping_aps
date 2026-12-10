@@ -1,0 +1,82 @@
+/* ---------- 云端数据层：所有工作都在网页完成的统一入口 ----------
+   部署到带后端的应用时走 /api；本地静态演示自动回退 localStorage。
+   契约见 spec/cloud-contract.json，勿在此硬编码业务口径。 */
+const CLOUD = {
+  enabled: false,
+  base: '/api',
+  me: null,
+  batch: null
+};
+
+function cloudAvailable() { return CLOUD.enabled; }
+
+async function api(method, path, body) {
+  const opt = { method: method, headers: { 'Content-Type': 'application/json' } };
+  if (body !== undefined) opt.body = JSON.stringify(body);
+  const res = await fetch(CLOUD.base + path, opt);
+  if (!res.ok) throw new Error('接口 ' + path + ' 返回 ' + res.status);
+  return res.status === 204 ? null : res.json();
+}
+
+/* 启动时探测后端：能取到身份即认为处于云端部署 */
+async function initCloud() {
+  try {
+    const me = await api('GET', '/me');
+    CLOUD.enabled = true; CLOUD.me = me;
+    const bs = await api('GET', '/batches');
+    CLOUD.batch = (bs && bs.length) ? bs[0].id : null;
+  } catch (e) {
+    CLOUD.enabled = false; CLOUD.me = null; CLOUD.batch = null;
+  }
+  return CLOUD.enabled;
+}
+
+/* ---------- 统一读写：云端优先，本地回退 ---------- */
+function dataGet(key, fallback) {
+  if (!cloudAvailable()) return load(key, fallback);
+  // 云端数据由各视图通过 api 直接取，这里仅作本地回退
+  return load(key, fallback);
+}
+function dataSet(key, value) {
+  if (!cloudAvailable()) { localStorage.setItem(key, JSON.stringify(value)); return Promise.resolve(); }
+  return Promise.resolve();
+}
+
+/* 报工 */
+function saveReport(k, rec) {
+  if (!cloudAvailable()) { state.reports[k] = rec; localStorage.setItem(LS_KEY, JSON.stringify(state.reports)); return Promise.resolve(); }
+  return api('POST', '/reports', Object.assign({ batch: CLOUD.batch, key: k }, rec));
+}
+/* 余料入库编号（每根原料一个） */
+function saveRemnant(k, val) {
+  if (!cloudAvailable()) { state.remnants[k] = { '余料入库编号': val, time: nowStr() }; localStorage.setItem(LS_REMNANT, JSON.stringify(state.remnants)); return Promise.resolve(); }
+  return api('POST', '/remnants', { batch: CLOUD.batch, key: k, '余料入库编号': val });
+}
+/* 参数 */
+function saveParamsCloud(values) {
+  if (!cloudAvailable()) return Promise.resolve();
+  return api('POST', '/params', { workshop: state.activeWorkshop, values: values });
+}
+/* 原始表导入：云端上传文件并返回存储路径 */
+function importFile(source, file) {
+  if (!cloudAvailable()) return Promise.resolve(null);
+  const fd = new FormData();
+  fd.append('batch', CLOUD.batch || ''); fd.append('source', source); fd.append('file', file);
+  return fetch(CLOUD.base + '/import', { method: 'POST', body: fd })
+    .then(r => { if (!r.ok) throw new Error('上传失败 ' + r.status); return r.json(); });
+}
+/* 触发阶段计算 */
+function runStage(stage) {
+  if (!cloudAvailable()) return Promise.reject(new Error('当前为本地演示，需部署到带后端的应用才能执行计算'));
+  return api('POST', '/run', { batch: CLOUD.batch, stage: stage });
+}
+/* 交付表清单 */
+function deliverablesOf(stage) {
+  if (!cloudAvailable()) return Promise.resolve(null);
+  return api('GET', '/deliverables?batch=' + encodeURIComponent(CLOUD.batch || '') + '&stage=' + encodeURIComponent(stage));
+}
+/* 事件流水 */
+function addEventCloud(type, text) {
+  if (!cloudAvailable()) return Promise.resolve();
+  return api('POST', '/events', { batch: CLOUD.batch, type: type, text: text }).catch(() => {});
+}
