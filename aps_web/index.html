@@ -3,11 +3,20 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>碳钢管下料全流程 · APS 工作台</title>
+<title>管道预制管理工作台</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="exc.css">
 </head>
 <body>
-<div class="app">
+<div class="pagebar">
+  <div class="pagebar-brand"><span class="pagebar-mark">PG</span><span>管道预制管理工作台</span></div>
+  <div class="page-tabs" id="pageTabs">
+    <a class="page-tab active" data-page="cutting">下料作业</a>
+    <a class="page-tab" data-page="exception">异常管理</a>
+  </div>
+  <div class="pagebar-right"><span class="chip" id="chipCloud">本地演示（数据仅存本浏览器）</span></div>
+</div>
+<div class="app" id="app-cutting">
   <aside class="sidebar">
     <div class="brand">
       <div class="brand-mark">APS</div>
@@ -44,7 +53,6 @@
         <div class="ws-switch"><span class="ws-switch-label">车间</span><select id="topWsSelect"></select></div>
         <span class="chip" id="chipStage">工序：切割下料</span>
         <span class="chip chip-blue" id="chipDate">班次日 2026-12-09</span>
-        <span class="chip" id="chipCloud">本地演示</span>
       </div>
     </header>
 
@@ -158,10 +166,106 @@
   </main>
 </div>
 
+<div class="app" id="app-exception">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">EX</div>
+      <div>
+        <div class="brand-title">异常管理工作台</div>
+        <div class="brand-sub">管道预制车间 · 日计划滚动工单配套</div>
+      </div>
+    </div>
+    <nav class="nav exc-nav" id="excNav">
+      <div class="nav-group">异常管理</div>
+      <a class="nav-item active" data-exc-view="overview"><span class="ni">▦</span>异常概览</a>
+      <a class="nav-item" data-exc-view="detail"><span class="ni">▤</span>异常明细</a>
+      <div class="nav-group">口径</div>
+      <a class="nav-item" data-exc-view="rules"><span class="ni">⌘</span>字段与口径</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="foot-label">数据来源</div>
+      <div class="foot-value">在线表格增量同步</div>
+      <div class="foot-status"><i></i><span id="excFootStatus">共享库 · 多人协作</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="exc-topbar">
+      <div>
+        <div class="crumb" id="excCrumb">异常管理 / 异常概览</div>
+        <h1 id="excViewTitle">异常概览</h1>
+      </div>
+      <div class="exc-who">
+        <span>当前登记人</span><input id="excWho" placeholder="填你的姓名">
+        <span class="chip" id="excSync">数据已同步</span>
+      </div>
+    </header>
+
+    <section class="view active" id="exc-view-overview">
+      <div class="exc-cards" id="excCards"></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>各解决人处理状态堆积图</h2><span class="panel-note" id="excSolverSum"></span></div>
+          <div class="panel-body"><div class="exc-chart" id="excChartSolver"></div>
+            <div class="exc-legend" id="excLegendSolver"></div></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>近 14 天异常趋势</h2><span class="panel-note" id="excRange"></span></div>
+          <div class="panel-body"><div class="exc-chart" id="excChartTrend"></div>
+            <div class="exc-legend"><span><i style="background:#2B7FFF"></i>当日提出</span>
+              <span><i style="background:#00B42A"></i>当日关闭</span>
+              <span id="excChartSum" style="margin-left:auto"></span></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="exc-view-detail">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>异常明细</h2>
+          <div class="exc-toolbar">
+            <input id="excQ" placeholder="搜索管段号/描述/提出人/解决人">
+            <select id="excFStatus"><option value="">全部处理状态</option></select>
+            <select id="excFCat"><option value="">全部异常大类</option></select>
+            <select id="excFSolver"><option value="">全部解决人</option></select>
+            <button class="btn btn-primary" id="excBtnNew">＋ 登记异常</button>
+            <button class="btn" id="excBtnImport">粘贴 Excel 批量导入</button>
+            <button class="btn btn-primary" id="excBtnClose" disabled>批量处理关闭</button>
+            <button class="btn" id="excBtnExport">导出异常明细</button>
+            <button class="btn" id="excBtnTemplate">导出表头模板</button>
+            <button class="btn" id="excBtnSync">同步在线表格</button>
+            <button class="btn btn-danger" id="excBtnDel" disabled>删除</button>
+            <span id="excSaveTip" class="panel-note"></span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="lead" style="margin-bottom:10px">像 Excel 一样用：单击选中单元格，双击或直接输入开始编辑；序号、处理状态、解决天数只读，状态由日期自动推导；可从 Excel 复制区域后 Ctrl+V 批量粘贴。表头每列可点选筛选。</div>
+          <div class="exc-grid-wrap"><table class="exc-grid" id="excGrid"></table></div>
+          <div class="exc-foot" id="excCount"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="exc-view-rules">
+      <div class="panel">
+        <div class="panel-head"><h2>字段与口径</h2><span class="panel-note">与原异常看板一致，13 列 + 序号</span></div>
+        <div class="panel-body" id="excRules"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="exc-mask" id="excMask"><div class="exc-modal">
+  <div class="exc-modal-h"><span id="excModalTitle">登记异常</span><button class="btn" onclick="EXC.closeModal()">×</button></div>
+  <div class="exc-modal-b" id="excModalBody"></div>
+  <div class="exc-modal-f" id="excModalFoot"></div>
+</div></div>
+
 <div class="toast" id="toast"></div>
 
 <script src="seed.js"></script>
 <script src="cloud.js"></script>
   <script src="app.js"></script>
+<script src="exc.js"></script>
 </body>
 </html>

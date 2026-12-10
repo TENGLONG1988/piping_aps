@@ -1,0 +1,280 @@
+# -*- coding: utf-8 -*-
+"""异常管理模块：把「作业异常登记与关闭看板」的口径并入同一云端后端。
+
+字段 13 列 + 序号，处理状态由日期自动推导，8 列导入必填，导出与模板为 xlsx。
+口径来源：APS异常看板/使用说明.md，原 server.py 实现迁移而来，不改动业务规则。
+"""
+import os, io, re, json, sqlite3, threading, zipfile, time
+from datetime import datetime, date
+from xml.sax.saxutils import escape
+
+FIELDS = ['提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
+          '解决人', '要求完成日期', '处理状态', '实际完成日期', '解决天数', '进展', '备注']
+COLS = ['raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr',
+        'solver', 'due_date', 'status', 'done_date', 'solve_days', 'progress', 'note']
+STATUS = ['待处理', '已关闭', '已延期']
+CAT1 = ['人', '机', '料', '法', '环', '测', '预警']
+IMPORT_REQUIRED = ['提出日期', '提出人', '管段号', '异常大类', '异常小类',
+                   '异常描述', '解决人', '要求完成日期']
+F2K = dict(zip(FIELDS, COLS))
+LOCK = threading.Lock()
+
+XLSX_WIDTHS = {'提出日期': 13, '提出人': 11, '管段号': 16, '异常大类': 11,
+               '异常小类': 14, '异常描述': 30, '解决人': 11, '要求完成日期': 14,
+               '处理状态': 11, '实际完成日期': 14, '解决天数': 11,
+               '进展': 30, '备注': 24}
+
+
+def norm(v):
+    return '' if v is None else str(v).strip()
+
+
+def now():
+    return time.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def date10(v):
+    """把多种日期写法归一为 YYYY-MM-DD。"""
+    s = norm(v)
+    if not s:
+        return ''
+    s = s.replace('年', '-').replace('月', '-').replace('日', '').replace('/', '-').strip('-')
+    m = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})$', s)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3))).isoformat()
+        except ValueError:
+            return ''
+    m = re.match(r'^(\d{1,2})-(\d{1,2})$', s)
+    if m:
+        # 不带年份：由调用方按提出日期年份补全，这里退回当年
+        try:
+            return date(date.today().year, int(m.group(1)), int(m.group(2))).isoformat()
+        except ValueError:
+            return ''
+    return ''
+
+
+def calc_days(a, b):
+    if not a or not b:
+        return ''
+    try:
+        return (date.fromisoformat(b) - date.fromisoformat(a)).days
+    except ValueError:
+        return ''
+
+
+def ref_year(s):
+    m = re.match(r'^(\d{4})-', norm(s))
+    return int(m.group(1)) if m else date.today().year
+
+
+def ref_month(s):
+    m = re.match(r'^\d{4}-(\d{2})-', norm(s))
+    return int(m.group(1)) if m else date.today().month
+
+
+def derive_status(due, done):
+    if norm(done):
+        return '已关闭'
+    if norm(due) and due < date.today().isoformat():
+        return '已延期'
+    return '待处理'
+
+
+def row_to_dict(r):
+    return dict(zip(['id'] + COLS + ['creator', 'created_at', 'updated_at'], r))
+
+
+def validate(rec, require_all=False, partial=False):
+    errs = []
+    keys = IMPORT_REQUIRED if require_all else (IMPORT_REQUIRED if not partial else [k for k in IMPORT_REQUIRED if k in rec])
+    for k in keys:
+        if not norm(rec.get(k)):
+            errs.append(k + ' 不能为空')
+    if '异常大类' in rec and norm(rec.get('异常大类')) and norm(rec['异常大类']) not in CAT1:
+        errs.append('异常大类限：' + ' / '.join(CAT1))
+    for k in ('提出日期', '要求完成日期', '实际完成日期'):
+        if k in rec and norm(rec.get(k)) and not date10(rec[k]):
+            errs.append(k + ' 不是合法日期')
+    if '处理状态' in rec and norm(rec.get('处理状态')) and norm(rec['处理状态']) not in STATUS:
+        errs.append('处理状态限：' + ' / '.join(STATUS))
+    return errs
+
+
+def to_row(rec, base=None):
+    b = base or {}
+    d = {k: norm(rec.get(k, b.get(k, ''))) for k in FIELDS}
+    d['提出日期'] = date10(d['提出日期']) or d['提出日期']
+    d['要求完成日期'] = date10(d['要求完成日期']) or d['要求完成日期']
+    d['实际完成日期'] = date10(d['实际完成日期']) or d['实际完成日期']
+    d['处理状态'] = derive_status(d['要求完成日期'], d['实际完成日期'])
+    d['解决天数'] = calc_days(d['提出日期'], d['实际完成日期'])
+    out = [d[k] for k in FIELDS]
+    return out + [norm(rec.get('creator', b.get('creator', ''))),
+                  now(), now()] if not base else out + [b.get('creator', ''), b.get('created_at', now()), now()]
+
+
+def init_exc_db(c):
+    c.executescript('''
+CREATE TABLE IF NOT EXISTS exceptions(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ raise_date TEXT, raiser TEXT, pipe_no TEXT, cat1 TEXT, cat2 TEXT, descr TEXT,
+ solver TEXT, due_date TEXT, status TEXT, done_date TEXT, solve_days TEXT,
+ progress TEXT, note TEXT, creator TEXT, created_at TEXT, updated_at TEXT);
+''')
+    c.commit()
+
+
+def migrate_legacy(c, legacy_path):
+    """首次合并时把原异常看板库的数据一次性并入云端库，避免重复。"""
+    if not os.path.isfile(legacy_path):
+        return 0
+    if c.execute('SELECT COUNT(*) FROM exceptions').fetchone()[0]:
+        return 0
+    try:
+        src = sqlite3.connect(legacy_path)
+        rows = src.execute('SELECT * FROM exc ORDER BY id').fetchall()
+        cols = [r[1] for r in src.execute('PRAGMA table_info(exc)').fetchall()]
+        src.close()
+    except sqlite3.Error:
+        return 0
+    want = ['id'] + COLS + ['creator', 'created_at', 'updated_at']
+    idx = [cols.index(k) if k in cols else -1 for k in want]
+    n = 0
+    for r in rows:
+        vals = [r[i] if 0 <= i < len(r) else '' for i in idx]
+        c.execute('INSERT INTO exceptions VALUES(%s)' % ','.join('?' * len(want)), vals)
+        n += 1
+    return n
+
+
+def all_rows(c, q=''):
+    rs = [row_to_dict(r) for r in c.execute('SELECT * FROM exceptions ORDER BY id').fetchall()]
+    for i, r in enumerate(rs, start=1):
+        r['seq'] = i
+        r['status'] = derive_status(r['due_date'], r['done_date'])
+        r['solve_days'] = calc_days(r['raise_date'], r['done_date'])
+    if q:
+        ql = q.lower()
+        rs = [r for r in rs if any(ql in norm(r.get(k)).lower()
+                                   for k in ('pipe_no', 'descr', 'raiser', 'solver', 'cat2', 'note'))]
+    return rs
+
+
+# ---------- xlsx ----------
+def col_letter(n):
+    s = ''
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def xml_cell(ref, value, style=1):
+    if value is None or value == '':
+        return '<c r="%s" s="%d"/>' % (ref, style)
+    return '<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, style, escape(str(value)))
+
+
+def sheet_xml(head, rows, widths, freeze='A2', autofilter=None, hint_row=0, dv_col=None, dv_items=None):
+    cols = ''.join('<col min="%d" max="%d" width="%s" customWidth="1"/>' % (i, i, widths.get(h, 14))
+                   for i, h in enumerate(head, start=1))
+    body = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+            '<sheetViews><sheetView workbookViewId="0"><pane %s activePane="bottomRight" state="frozen"/><selection pane="bottomRight"/></sheetView></sheetViews>' %
+            ('ySplit="1" topLeftCell="A2"' if '2' in freeze else 'xSplit="1" topLeftCell="B1"'),
+            '<cols>%s</cols>' % cols, '<sheetData>']
+    body.append('<row r="1" ht="28" customHeight="1">%s</row>' %
+                ''.join(xml_cell(col_letter(j) + '1', h, 2) for j, h in enumerate(head, start=1)))
+    for i, vals in enumerate(rows, start=2):
+        st = 3 if hint_row == i else 1
+        body.append('<row r="%d" ht="%s" customHeight="1">%s</row>' %
+                    (i, '30' if st == 3 else '22',
+                     ''.join(xml_cell(col_letter(j) + str(i), v, st) for j, v in enumerate(vals, start=1))))
+    body.append('</sheetData>')
+    if autofilter:
+        body.append('<autoFilter ref="%s"/>' % autofilter)
+    if dv_col and dv_items:
+        body.append('<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="%s2:%s1000"><formula1>"%s"</formula1></dataValidation></dataValidations>' %
+                    (dv_col, dv_col, ','.join(dv_items)))
+    body.append('</worksheet>')
+    return ''.join(body)
+
+
+def make_xlsx(sheets):
+    """sheets: [(name, sheet_xml_str)]"""
+    buf = io.BytesIO()
+    ct = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+          '<Default Extension="xml" ContentType="application/xml"/>',
+          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+          '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>']
+    for i in range(len(sheets)):
+        ct.append('<Override PartName="/xl/worksheets/sheet%d.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' % (i + 1))
+    ct.append('</Types>')
+    wb = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>']
+    for i, (name, _) in enumerate(sheets):
+        wb.append('<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (escape(name), i + 1, i + 1))
+    wb.append('</sheets></workbook>')
+    rels = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">']
+    for i in range(len(sheets)):
+        rels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>' % (i + 1, i + 1))
+    rels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' % (len(sheets) + 1))
+    rels.append('</Relationships>')
+    styles = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+              '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+              '<fonts count="3"><font><sz val="11"/><name val="Calibri"/></font>'
+              '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+              '<font><sz val="10"/><color rgb="FF86909C"/><name val="Calibri"/></font></fonts>'
+              '<fills count="3"><fill><patternFill patternType="none"/></fill>'
+              '<fill><patternFill patternType="gray125"/></fill>'
+              '<fill><patternFill patternType="solid"><fgColor rgb="FF2B7FFF"/><bgColor indexed="64"/></patternFill></fill></fills>'
+              '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>'
+              '<border><left style="thin"><color rgb="FFE5E6EB"/></left><right style="thin"><color rgb="FFE5E6EB"/></right>'
+              '<top style="thin"><color rgb="FFE5E6EB"/></top><bottom style="thin"><color rgb="FFE5E6EB"/></bottom><diagonal/></border></borders>'
+              '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+              '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/>'
+              '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/>'
+              '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1"/>'
+              '<xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1"/></cellXfs>'
+              '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
+    root_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                 '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                 '</Relationships>')
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('[Content_Types].xml', ''.join(ct))
+        z.writestr('_rels/.rels', root_rels)
+        z.writestr('xl/workbook.xml', ''.join(wb))
+        z.writestr('xl/_rels/workbook.xml.rels', ''.join(rels))
+        z.writestr('xl/styles.xml', styles)
+        for i, (_, xml) in enumerate(sheets):
+            z.writestr('xl/worksheets/sheet%d.xml' % (i + 1), xml)
+    return buf.getvalue()
+
+
+def build_export_xlsx(rows):
+    head = ['序号'] + FIELDS
+    vals = [[r.get('seq', ''), r.get('raise_date', ''), r.get('raiser', ''), r.get('pipe_no', ''),
+             r.get('cat1', ''), r.get('cat2', ''), r.get('descr', ''), r.get('solver', ''),
+             r.get('due_date', ''), r.get('status', ''), r.get('done_date', ''),
+             r.get('solve_days', ''), r.get('progress', ''), r.get('note', '')] for r in rows]
+    xml = sheet_xml(head, vals, XLSX_WIDTHS, autofilter='A1:N%d' % (len(vals) + 1))
+    return make_xlsx([('异常明细', xml)])
+
+
+def build_template_xlsx():
+    hint = ['2026-12-01', '张三', 'E201-99-P1', '料', '管材缺料', '示例描述', '李四',
+            '2026-12-10', '', '', '', '', '']
+    xml = sheet_xml(FIELDS, [hint], XLSX_WIDTHS, hint_row=2, dv_col='D', dv_items=CAT1)
+    note = sheet_xml(['项目', '说明'],
+                     [['异常大类', '限 ' + ' / '.join(CAT1)],
+                      ['导入必填', ' / '.join(IMPORT_REQUIRED)],
+                      ['处理状态', '按日期自动推导，不采信导入值'],
+                      ['解决天数', '实际完成日期减提出日期，自动计算'],
+                      ['序号', '导出时自动补为第 1 列']], {'项目': 20, '说明': 60})
+    return make_xlsx([('导入模板', xml), ('填写说明', note)])

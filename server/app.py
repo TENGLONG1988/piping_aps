@@ -21,6 +21,7 @@ sys.path.insert(0, ROOT)
 
 from engine import column_prep, din_calc, aps_schedule, worker_sheet, load_spec
 from engine import __main__ as engine_main
+from server import exc
 
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
@@ -70,6 +71,8 @@ CREATE TABLE IF NOT EXISTS stage_runs(
     if not c.execute('SELECT 1 FROM batches LIMIT 1').fetchone():
         c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?)',
                   ('F502-J001', 'F502 / J001', 'ws_carbon', 'active', '系统', now(), '1.0.0'))
+    exc.init_exc_db(c)
+    exc.migrate_legacy(c, os.path.join(ROOT, 'APS异常看板', 'data', 'exceptions.db'))
     c.commit()
     c.close()
 
@@ -138,6 +141,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
+        if p.startswith('/api/exc/'):
+            c = db()
+            try:
+                return self.exc_get(p, q, c)
+            finally:
+                c.close()
         if p.startswith('/api/'):
             return self.api_get(p, q)
         if p == '/': p = '/index.html'
@@ -150,7 +159,120 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == '/api/import':
             return self.api_import()
+        if u.path.startswith('/api/exc/'):
+            c = db()
+            try:
+                return self.exc_post(u.path, self.body_json(), c, self.who())
+            except Exception as e:
+                traceback.print_exc()
+                return self.send_json({'error': str(e)}, 500)
+            finally:
+                c.close()
         return self.api_post(u.path)
+
+    def send_xlsx(self, data, filename):
+        from urllib.parse import quote
+        b = data
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        self.send_header('Content-Length', str(len(b)))
+        self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(filename))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def exc_get(self, p, q, c):
+        if p == '/api/exc/meta':
+            return self.send_json({'fields': exc.FIELDS, 'cats': exc.CAT1, 'statuses': exc.STATUS})
+        if p == '/api/exc/list':
+            return self.send_json({'ok': True, 'rows': exc.all_rows(c, (q.get('q') or [''])[0])})
+        if p == '/api/exc/export':
+            return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
+        if p == '/api/exc/template':
+            return self.send_xlsx(exc.build_template_xlsx(), '异常导入表头模板.xlsx')
+        if p == '/api/exc/sync_status':
+            return self.send_json({'summary': {'ok': True, 'time': '', 'added': 0,
+                                               'updated': 0, 'unchanged': 0, 'total': 0}, 'failed': []})
+        return self.send_json({'error': '未知接口 ' + p}, 404)
+
+    def exc_post(self, p, b, c, who):
+        INS = 'INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+        UPD = 'UPDATE exceptions SET raise_date=?,raiser=?,pipe_no=?,cat1=?,cat2=?,descr=?,solver=?,due_date=?,status=?,done_date=?,solve_days=?,progress=?,note=?,creator=?,created_at=?,updated_at=? WHERE id=?'
+        if p == '/api/exc/create':
+            rec = b.get('rec', {})
+            errs = exc.validate(rec, require_all=True)
+            if errs:
+                return self.send_json({'ok': False, 'errs': errs}, 400)
+            rec = dict(rec); rec['creator'] = who
+            c.execute(INS, exc.to_row(rec))
+            c.commit()
+            return self.send_json({'ok': True})
+        if p == '/api/exc/import':
+            ok, fail = 0, []
+            for i, rec in enumerate(b.get('recs', []), start=1):
+                errs = exc.validate(rec, require_all=True)
+                if errs:
+                    fail.append({'row': i, 'pipe_no': exc.norm(rec.get('管段号')),
+                                 'raise_date': exc.date10(rec.get('提出日期')), 'errs': errs})
+                    continue
+                rec = dict(rec); rec['creator'] = who
+                try:
+                    c.execute(INS, exc.to_row(rec)); ok += 1
+                except Exception as e:
+                    fail.append({'row': i, 'pipe_no': exc.norm(rec.get('管段号')), 'errs': [str(e)]})
+            c.commit()
+            return self.send_json({'ok': True, 'added': ok, 'failed': fail})
+        if p == '/api/exc/update':
+            rid = exc.norm(b.get('id'))
+            patch = dict(b.get('patch', {}))
+            patch.pop('处理状态', None)
+            errs = exc.validate(patch, partial=True)
+            if errs:
+                return self.send_json({'ok': False, 'errs': errs}, 400)
+            r = c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone()
+            if not r:
+                return self.send_json({'ok': False, 'errs': ['记录不存在']}, 404)
+            base = exc.row_to_dict(r)
+            merged = {k: base.get(k, '') for k in exc.FIELDS}
+            merged.update(patch)
+            merged['creator'] = base.get('creator', '')
+            c.execute(UPD, exc.to_row(merged, base=base) + (rid,))
+            c.commit()
+            return self.send_json({'ok': True})
+        if p == '/api/exc/close':
+            ids = b.get('ids', [])
+            note, solver = exc.norm(b.get('note')), exc.norm(b.get('owner'))
+            if not ids:
+                return self.send_json({'ok': False, 'errs': ['未选择记录']}, 400)
+            qs = ','.join('?' * len(ids))
+            rows = c.execute('SELECT * FROM exceptions WHERE id IN (%s)' % qs, ids).fetchall()
+            n = 0
+            for r in rows:
+                base = exc.row_to_dict(r)
+                if base.get('done_date'):
+                    continue
+                merged = {k: base.get(k, '') for k in exc.FIELDS}
+                merged['实际完成日期'] = exc.now()[:10]
+                if note:
+                    merged['进展'] = (exc.norm(merged.get('进展')) + '；' + note).strip('；')
+                if solver:
+                    merged['解决人'] = solver
+                merged['creator'] = base.get('creator', '')
+                c.execute(UPD, exc.to_row(merged, base=base) + (r[0],))
+                n += 1
+            c.commit()
+            return self.send_json({'ok': True, 'closed': n})
+        if p == '/api/exc/delete':
+            ids = b.get('ids', [])
+            if not ids:
+                return self.send_json({'ok': False, 'errs': ['未选择记录']}, 400)
+            c.execute('DELETE FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
+            c.commit()
+            return self.send_json({'ok': True, 'deleted': len(ids)})
+        if p == '/api/exc/sync_online':
+            return self.send_json({'ok': True, 'added': 0, 'updated': 0,
+                                   'unchanged': 0, 'total': 0, 'failed': [],
+                                   'note': '云端部署后由应用侧定时同步在线表格'})
+        return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def api_get(self, p, q):
         c = db()

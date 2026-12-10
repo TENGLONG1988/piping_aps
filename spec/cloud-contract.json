@@ -1,5 +1,5 @@
 {
-  "api_version": "1.0.0",
+  "api_version": "1.1.0",
   "base": "/api",
   "note": "WorkBuddy 开启云服务后由云函数或 Node.js 服务端实现这些接口；数据库用 PostgreSQL，行级权限用 RLS 以 SQL 显式定义。",
   "auth": {
@@ -9,47 +9,291 @@
   },
   "storage": {
     "provider": "文件存储",
-    "buckets": ["原始表", "交付表"],
+    "buckets": [
+      "原始表",
+      "交付表"
+    ],
     "note": "原始套料清单、托盘需求计划上传到原始表；各阶段 xlsx 交付物与 aps_result.json 写入交付表供下载"
   },
   "roles": [
-    {"id": "viewer", "name": "查看", "can": ["读取看板", "读取交付表", "读取报工进度"]},
-    {"id": "operator", "name": "报工", "can": ["查看全部", "提交刀次报工", "登记余料入库编号"]},
-    {"id": "planner", "name": "排产", "can": ["报工全部", "导入原始表", "触发四阶段计算", "修改参数"]},
-    {"id": "admin", "name": "管理", "can": ["全部", "角色与车间授权", "口径版本管理"]}
+    {
+      "id": "viewer",
+      "name": "查看",
+      "can": [
+        "读取看板",
+        "读取交付表",
+        "读取报工进度"
+      ]
+    },
+    {
+      "id": "operator",
+      "name": "报工",
+      "can": [
+        "查看全部",
+        "提交刀次报工",
+        "登记余料入库编号"
+      ]
+    },
+    {
+      "id": "planner",
+      "name": "排产",
+      "can": [
+        "报工全部",
+        "导入原始表",
+        "触发四阶段计算",
+        "修改参数"
+      ]
+    },
+    {
+      "id": "admin",
+      "name": "管理",
+      "can": [
+        "全部",
+        "角色与车间授权",
+        "口径版本管理"
+      ]
+    }
   ],
   "tables": [
-    {"name": "batches", "desc": "批次：编号、车间、状态、创建人、创建时间、spec 版本"},
-    {"name": "detail_rows", "desc": "派工明细：批次、设备、原料编号、刀次、图号、下料长度、端面、朝向、计划时间"},
-    {"name": "reports", "desc": "刀次报工：批次、刀次键、实际开始、实际结束、完工签字、异常记录、操作人、时间"},
-    {"name": "remnants", "desc": "余料入库：批次、原料编号、余料长度、余料入库编号、操作人、时间；每根原料一条"},
-    {"name": "params", "desc": "参数：车间、参数键、值、修改人、时间"},
-    {"name": "imports", "desc": "导入登记：批次、原始表类型、文件名、大小、存储路径、操作人、时间"},
-    {"name": "events", "desc": "运行与事件流水：批次、事件类型、摘要、操作人、时间"},
-    {"name": "stage_runs", "desc": "阶段运行：批次、阶段、引擎、输入哈希、spec 版本、参数快照、随机种子、结果摘要、状态、耗时"}
+    {
+      "name": "batches",
+      "desc": "批次：编号、车间、状态、创建人、创建时间、spec 版本"
+    },
+    {
+      "name": "detail_rows",
+      "desc": "派工明细：批次、设备、原料编号、刀次、图号、下料长度、端面、朝向、计划时间"
+    },
+    {
+      "name": "reports",
+      "desc": "刀次报工：批次、刀次键、实际开始、实际结束、完工签字、异常记录、操作人、时间"
+    },
+    {
+      "name": "remnants",
+      "desc": "余料入库：批次、原料编号、余料长度、余料入库编号、操作人、时间；每根原料一条"
+    },
+    {
+      "name": "params",
+      "desc": "参数：车间、参数键、值、修改人、时间"
+    },
+    {
+      "name": "imports",
+      "desc": "导入登记：批次、原始表类型、文件名、大小、存储路径、操作人、时间"
+    },
+    {
+      "name": "events",
+      "desc": "运行与事件流水：批次、事件类型、摘要、操作人、时间"
+    },
+    {
+      "name": "stage_runs",
+      "desc": "阶段运行：批次、阶段、引擎、输入哈希、spec 版本、参数快照、随机种子、结果摘要、状态、耗时"
+    },
+    {
+      "name": "exceptions",
+      "desc": "异常登记：提出日期、提出人、管段号、异常大类小类、描述、解决人、要求完成日期、处理状态、实际完成日期、解决天数、进展、备注、登记人、登记时间、更新时间"
+    }
   ],
   "endpoints": [
-    {"method": "GET", "path": "/api/me", "desc": "当前登录身份与角色"},
-    {"method": "GET", "path": "/api/batches", "desc": "批次列表"},
-    {"method": "POST", "path": "/api/batches", "desc": "新建批次"},
-    {"method": "POST", "path": "/api/import", "desc": "上传原始表或托盘需求计划，返回存储路径", "body": ["batch", "source", "file"]},
-    {"method": "POST", "path": "/api/run", "desc": "触发四阶段计算，返回 stage_runs 记录", "body": ["batch", "stage"]},
-    {"method": "GET", "path": "/api/dashboard", "desc": "看板数据：KPI、设备负荷、托盘齐套、约束校验、报工进度", "query": ["batch"]},
-    {"method": "GET", "path": "/api/rows", "desc": "派工明细，供报工表与筛选使用", "query": ["batch", "device", "keyword"]},
-    {"method": "POST", "path": "/api/reports", "desc": "提交刀次报工", "body": ["batch", "key", "实际开始", "实际结束", "完工签字", "异常记录"]},
-    {"method": "POST", "path": "/api/remnants", "desc": "登记余料入库编号", "body": ["batch", "key", "余料入库编号"]},
-    {"method": "GET", "path": "/api/params", "desc": "按车间读取参数", "query": ["workshop"]},
-    {"method": "POST", "path": "/api/params", "desc": "保存参数", "body": ["workshop", "values"]},
-    {"method": "GET", "path": "/api/events", "desc": "运行与事件流水", "query": ["batch"]},
-    {"method": "GET", "path": "/api/deliverables", "desc": "交付表清单与下载地址", "query": ["batch", "stage"]},
-    {"method": "GET", "path": "/api/spec", "desc": "当前生效的 spec 版本与锁定口径"}
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "desc": "当前登录身份与角色"
+    },
+    {
+      "method": "GET",
+      "path": "/api/batches",
+      "desc": "批次列表"
+    },
+    {
+      "method": "POST",
+      "path": "/api/batches",
+      "desc": "新建批次"
+    },
+    {
+      "method": "POST",
+      "path": "/api/import",
+      "desc": "上传原始表或托盘需求计划，返回存储路径",
+      "body": [
+        "batch",
+        "source",
+        "file"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/run",
+      "desc": "触发四阶段计算，返回 stage_runs 记录",
+      "body": [
+        "batch",
+        "stage"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/dashboard",
+      "desc": "看板数据：KPI、设备负荷、托盘齐套、约束校验、报工进度",
+      "query": [
+        "batch"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/rows",
+      "desc": "派工明细，供报工表与筛选使用",
+      "query": [
+        "batch",
+        "device",
+        "keyword"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/reports",
+      "desc": "提交刀次报工",
+      "body": [
+        "batch",
+        "key",
+        "实际开始",
+        "实际结束",
+        "完工签字",
+        "异常记录"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/remnants",
+      "desc": "登记余料入库编号",
+      "body": [
+        "batch",
+        "key",
+        "余料入库编号"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/params",
+      "desc": "按车间读取参数",
+      "query": [
+        "workshop"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/params",
+      "desc": "保存参数",
+      "body": [
+        "workshop",
+        "values"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/events",
+      "desc": "运行与事件流水",
+      "query": [
+        "batch"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/deliverables",
+      "desc": "交付表清单与下载地址",
+      "query": [
+        "batch",
+        "stage"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/spec",
+      "desc": "当前生效的 spec 版本与锁定口径"
+    },
+    {
+      "method": "GET",
+      "path": "/api/exc/meta",
+      "desc": "异常管理字段、大类与状态枚举"
+    },
+    {
+      "method": "GET",
+      "path": "/api/exc/list",
+      "desc": "异常明细列表，支持关键词 q"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/create",
+      "desc": "单条登记异常"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/import",
+      "desc": "按表头名批量导入，8 列必填"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/update",
+      "desc": "单元格或整行编辑，处理状态不可手改"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/close",
+      "desc": "批量处理关闭，补实际完成日期与统一进展"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/delete",
+      "desc": "批量删除"
+    },
+    {
+      "method": "GET",
+      "path": "/api/exc/export",
+      "desc": "导出异常明细 xlsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/exc/template",
+      "desc": "导出表头模板 xlsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/exc/sync_status",
+      "desc": "在线表格同步状态"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/sync_online",
+      "desc": "触发在线表格增量同步"
+    }
   ],
   "stage_run_contract": {
-    "stages": ["column-prep", "din-calc", "aps-schedule", "worker-sheet"],
+    "stages": [
+      "column-prep",
+      "din-calc",
+      "aps-schedule",
+      "worker-sheet"
+    ],
     "engine_runtime": "云函数 Python 或 Node.js 服务端",
     "inputs_from": "文件存储",
     "outputs_to": "文件存储 + stage_runs 结果摘要",
-    "trace": ["输入文件哈希", "spec 版本", "参数快照", "随机种子", "迭代次数与收敛条件", "耗时", "状态"]
+    "trace": [
+      "输入文件哈希",
+      "spec 版本",
+      "参数快照",
+      "随机种子",
+      "迭代次数与收敛条件",
+      "耗时",
+      "状态"
+    ]
   },
-  "rls_note": "行级权限用 RLS 以 SQL 显式定义；按车间与角色过滤 batches / detail_rows / reports / remnants / params / events / stage_runs。"
+  "rls_note": "行级权限用 RLS 以 SQL 显式定义；按车间与角色过滤 batches / detail_rows / reports / remnants / params / events / stage_runs。",
+  "pages": [
+    {
+      "id": "cutting",
+      "name": "下料作业",
+      "desc": "看板、原始表导入、交付表输出、工人报工、历史记录、工序管道"
+    },
+    {
+      "id": "exception",
+      "name": "异常管理",
+      "desc": "异常概览、堆积图、趋势、异常明细 Excel 式编辑"
+    }
+  ]
 }
