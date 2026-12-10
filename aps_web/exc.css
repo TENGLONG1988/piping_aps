@@ -10,14 +10,19 @@
 .sidebar{top:52px;height:calc(100vh - 52px)}
 .topbar{position:sticky;top:52px;z-index:20}
 
-/* ---------- 左侧栏网页切换 ---------- */
-.side-pages{padding:12px 12px 10px;border-bottom:1px solid var(--line-2)}
-.side-pages .nav-group{margin:0 0 6px 4px}
-.side-pages .nav-item{margin-bottom:2px}
-.side-pages .page-switch{font-weight:500}
-.side-pages .page-switch.active{background:var(--blue);color:#fff;font-weight:600}
-.side-pages .page-switch.active .ni{opacity:1}
-.side-pages .page-switch:not(.active):hover{background:var(--line-2);color:var(--ink)}
+/* ---------- 两级侧边栏：一级网页 / 二级归属条目 ---------- */
+.side-tree{padding:8px 8px}
+.tree-l1{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:6px;cursor:pointer;
+  font-size:13px;font-weight:600;color:var(--ink-2);margin-bottom:3px;transition:.15s}
+.tree-l1:hover{background:var(--line-2);color:var(--ink)}
+.tree-l1.active{background:var(--blue);color:#fff;font-weight:600}
+.tree-l1.active .ni{opacity:1}
+.tree-caret{margin-left:auto;font-size:12px;opacity:.7;transition:transform .15s}
+.tree-l1.active .tree-caret{transform:rotate(180deg)}
+.tree-l2{display:none;padding:2px 0 8px 14px;margin-left:11px;border-left:1px solid var(--line-2)}
+.tree-l2.active{display:block}
+.tree-l2 .nav-group{padding:8px 10px 5px}
+.tree-l2 .nav-item{font-size:12.5px;padding:8px 10px}
 
 /* ---------- 异常管理页 ---------- */
 .exc-nav .nav-group{margin-top:12px}

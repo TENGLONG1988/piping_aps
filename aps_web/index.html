@@ -21,21 +21,27 @@
         <div class="brand-sub">F502 · 集萃502 · J001</div>
       </div>
     </div>
-    <div class="side-pages">
-      <div class="nav-group">网页</div>
-      <a class="nav-item page-switch active" data-page="cutting"><span class="ni">▣</span>下料作业</a>
-      <a class="nav-item page-switch" data-page="exception"><span class="ni">⚑</span>异常管理</a>
-    </div>
-    <nav class="nav" id="nav">
-      <div class="nav-group">工作台</div>
-      <a class="nav-item active" data-view="dashboard"><span class="ni">▦</span>看板</a>
-      <a class="nav-item" data-view="import"><span class="ni">⇩</span>原始表导入</a>
-      <a class="nav-item" data-view="output"><span class="ni">⇧</span>交付表输出</a>
-      <div class="nav-group">执行</div>
-      <a class="nav-item" data-view="report"><span class="ni">✎</span>工人报工</a>
-      <a class="nav-item" data-view="history"><span class="ni">◷</span>历史记录</a>
-      <div class="nav-group">扩展</div>
-      <a class="nav-item" data-view="pipeline"><span class="ni">⌘</span>工序管道</a>
+    <nav class="nav side-tree" id="nav">
+      <div class="tree-l1 active" data-page="cutting"><span class="ni">▣</span>下料作业<span class="tree-caret">⌄</span></div>
+      <div class="tree-l2" data-owner="cutting">
+        <div class="nav-group">工作台</div>
+        <a class="nav-item active" data-view="dashboard"><span class="ni">▦</span>看板</a>
+        <a class="nav-item" data-view="import"><span class="ni">⇩</span>原始表导入</a>
+        <a class="nav-item" data-view="output"><span class="ni">⇧</span>交付表输出</a>
+        <div class="nav-group">执行</div>
+        <a class="nav-item" data-view="report"><span class="ni">✎</span>工人报工</a>
+        <a class="nav-item" data-view="history"><span class="ni">◷</span>历史记录</a>
+        <div class="nav-group">扩展</div>
+        <a class="nav-item" data-view="pipeline"><span class="ni">⌘</span>工序管道</a>
+      </div>
+      <div class="tree-l1" data-page="exception"><span class="ni">⚑</span>异常管理<span class="tree-caret">⌄</span></div>
+      <div class="tree-l2" data-owner="exception">
+        <div class="nav-group">异常管理</div>
+        <a class="nav-item" data-exc-view="overview"><span class="ni">▦</span>异常概览</a>
+        <a class="nav-item" data-exc-view="detail"><span class="ni">▤</span>异常明细</a>
+        <div class="nav-group">口径</div>
+        <a class="nav-item" data-exc-view="rules"><span class="ni">⌘</span>字段与口径</a>
+      </div>
     </nav>
     <div class="sidebar-foot">
       <div class="foot-label">当前批次</div>
@@ -176,17 +182,27 @@
         <div class="brand-sub">管道预制车间 · 日计划滚动工单配套</div>
       </div>
     </div>
-    <div class="side-pages">
-      <div class="nav-group">网页</div>
-      <a class="nav-item page-switch" data-page="cutting"><span class="ni">▣</span>下料作业</a>
-      <a class="nav-item page-switch active" data-page="exception"><span class="ni">⚑</span>异常管理</a>
-    </div>
-    <nav class="nav exc-nav" id="excNav">
-      <div class="nav-group">异常管理</div>
-      <a class="nav-item active" data-exc-view="overview"><span class="ni">▦</span>异常概览</a>
-      <a class="nav-item" data-exc-view="detail"><span class="ni">▤</span>异常明细</a>
-      <div class="nav-group">口径</div>
-      <a class="nav-item" data-exc-view="rules"><span class="ni">⌘</span>字段与口径</a>
+    <nav class="nav side-tree" id="excNav">
+      <div class="tree-l1" data-page="cutting"><span class="ni">▣</span>下料作业<span class="tree-caret">⌄</span></div>
+      <div class="tree-l2" data-owner="cutting">
+        <div class="nav-group">工作台</div>
+        <a class="nav-item" data-view="dashboard"><span class="ni">▦</span>看板</a>
+        <a class="nav-item" data-view="import"><span class="ni">⇩</span>原始表导入</a>
+        <a class="nav-item" data-view="output"><span class="ni">⇧</span>交付表输出</a>
+        <div class="nav-group">执行</div>
+        <a class="nav-item" data-view="report"><span class="ni">✎</span>工人报工</a>
+        <a class="nav-item" data-view="history"><span class="ni">◷</span>历史记录</a>
+        <div class="nav-group">扩展</div>
+        <a class="nav-item" data-view="pipeline"><span class="ni">⌘</span>工序管道</a>
+      </div>
+      <div class="tree-l1 active" data-page="exception"><span class="ni">⚑</span>异常管理<span class="tree-caret">⌄</span></div>
+      <div class="tree-l2" data-owner="exception">
+        <div class="nav-group">异常管理</div>
+        <a class="nav-item active" data-exc-view="overview"><span class="ni">▦</span>异常概览</a>
+        <a class="nav-item" data-exc-view="detail"><span class="ni">▤</span>异常明细</a>
+        <div class="nav-group">口径</div>
+        <a class="nav-item" data-exc-view="rules"><span class="ni">⌘</span>字段与口径</a>
+      </div>
     </nav>
     <div class="sidebar-foot">
       <div class="foot-label">数据来源</div>

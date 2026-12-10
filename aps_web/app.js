@@ -311,7 +311,7 @@ function renderCloudBar() {
 /* ---------- 导航 ---------- */
 const VIEW_TITLES = { dashboard: '看板', import: '原始表导入', output: '交付表输出', report: '工人报工', history: '历史记录', pipeline: '工序管道' };
 function switchView(v) {
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === v));
+  document.querySelectorAll('.tree-l2[data-owner="cutting"] .nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === v));
   document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   $('#viewTitle').textContent = VIEW_TITLES[v] || v;
   $('#crumb').textContent = '工作台 / ' + (VIEW_TITLES[v] || v);
@@ -777,6 +777,6 @@ function renderPipeline() {
 }
 
 /* ---------- 启动 ---------- */
-document.querySelectorAll('.nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));
+document.querySelectorAll('.tree-l2[data-owner="cutting"] .nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));
 renderAll(); renderCloudBar();
 initCloud().then(() => renderCloudBar()).catch(() => {});

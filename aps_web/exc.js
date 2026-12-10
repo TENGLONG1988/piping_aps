@@ -54,7 +54,9 @@ const EXC = (function () {
 
   /* ---------- 页签切换 ---------- */
   function switchPage(page) {
-    document.querySelectorAll('.page-switch').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+    // 一级节点高亮，只展开当前网页的二级条目
+    document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+    document.querySelectorAll('.tree-l2').forEach(g => g.classList.toggle('active', g.dataset.owner === page));
     ['cutting','exception'].forEach(k => {
       const el = $('app-' + k); if (el) el.classList.toggle('active', k === page);
     });
@@ -63,7 +65,7 @@ const EXC = (function () {
   }
   function switchExcView(v) {
     ST.view = v;
-    document.querySelectorAll('#excNav .nav-item').forEach(n => n.classList.toggle('active', n.dataset.excView === v));
+    document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(n => n.classList.toggle('active', n.dataset.excView === v));
     document.querySelectorAll('#app-exception .view').forEach(s => s.classList.toggle('active', s.id === 'exc-view-' + v));
     const titles = {overview:'异常概览',detail:'异常明细',rules:'字段与口径'};
     $('excViewTitle').textContent = titles[v] || v;
@@ -294,8 +296,11 @@ const EXC = (function () {
 
   /* ---------- 事件 ---------- */
   function bind() {
-    document.querySelectorAll('.page-switch').forEach(a => a.addEventListener('click', () => switchPage(a.dataset.page)));
-    document.querySelectorAll('#excNav .nav-item').forEach(a => a.addEventListener('click', () => switchExcView(a.dataset.excView)));
+    document.querySelectorAll('.tree-l1').forEach(a => a.addEventListener('click', () => switchPage(a.dataset.page)));
+    // 下料作业二级条目由 app.js 绑定，异常管理二级条目在此绑定
+    document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(a => a.addEventListener('click', () => {
+      switchPage('exception'); switchExcView(a.dataset.excView);
+    }));
     const on = (id, fn) => { const e = $(id); if (e) e.addEventListener('click', fn); };
     on('excBtnNew', () => openForm(null, false));
     on('excBtnImport', openImport);
