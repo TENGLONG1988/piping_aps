@@ -54,7 +54,7 @@ const EXC = (function () {
 
   /* ---------- 页签切换 ---------- */
   function switchPage(page) {
-    document.querySelectorAll('.page-tab').forEach(a => a.classList.toggle('active', a.dataset.page === page));
+    document.querySelectorAll('.page-switch').forEach(a => a.classList.toggle('active', a.dataset.page === page));
     ['cutting','exception'].forEach(k => {
       const el = $('app-' + k); if (el) el.classList.toggle('active', k === page);
     });
@@ -294,7 +294,7 @@ const EXC = (function () {
 
   /* ---------- 事件 ---------- */
   function bind() {
-    document.querySelectorAll('.page-tab').forEach(a => a.addEventListener('click', () => switchPage(a.dataset.page)));
+    document.querySelectorAll('.page-switch').forEach(a => a.addEventListener('click', () => switchPage(a.dataset.page)));
     document.querySelectorAll('#excNav .nav-item').forEach(a => a.addEventListener('click', () => switchExcView(a.dataset.excView)));
     const on = (id, fn) => { const e = $(id); if (e) e.addEventListener('click', fn); };
     on('excBtnNew', () => openForm(null, false));

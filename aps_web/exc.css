@@ -1,19 +1,23 @@
-/* ---------- 顶部网页切换（管道预制管理工作台）---------- */
+/* ---------- 顶部栏（只保留工作台名称与状态）---------- */
 .pagebar{height:52px;background:var(--white);border-bottom:1px solid var(--line);
   display:flex;align-items:center;gap:24px;padding:0 24px;position:sticky;top:0;z-index:30}
 .pagebar-brand{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:600;color:var(--ink);white-space:nowrap}
 .pagebar-mark{width:28px;height:28px;border-radius:6px;background:var(--blue);color:#fff;
   font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;letter-spacing:.5px}
-.page-tabs{display:flex;gap:4px;align-self:stretch;align-items:center}
-.page-tab{padding:0 18px;height:100%;display:flex;align-items:center;cursor:pointer;
-  font-size:13px;color:var(--ink-2);border-bottom:2px solid transparent;transition:.15s}
-.page-tab:hover{color:var(--blue)}
-.page-tab.active{color:var(--blue);font-weight:600;border-bottom-color:var(--blue)}
 .pagebar-right{margin-left:auto;display:flex;align-items:center;gap:8px}
 .app{display:none}
 .app.active{display:flex}
 .sidebar{top:52px;height:calc(100vh - 52px)}
 .topbar{position:sticky;top:52px;z-index:20}
+
+/* ---------- 左侧栏网页切换 ---------- */
+.side-pages{padding:12px 12px 10px;border-bottom:1px solid var(--line-2)}
+.side-pages .nav-group{margin:0 0 6px 4px}
+.side-pages .nav-item{margin-bottom:2px}
+.side-pages .page-switch{font-weight:500}
+.side-pages .page-switch.active{background:var(--blue);color:#fff;font-weight:600}
+.side-pages .page-switch.active .ni{opacity:1}
+.side-pages .page-switch:not(.active):hover{background:var(--line-2);color:var(--ink)}
 
 /* ---------- 异常管理页 ---------- */
 .exc-nav .nav-group{margin-top:12px}

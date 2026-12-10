@@ -10,10 +10,6 @@
 <body>
 <div class="pagebar">
   <div class="pagebar-brand"><span class="pagebar-mark">PG</span><span>管道预制管理工作台</span></div>
-  <div class="page-tabs" id="pageTabs">
-    <a class="page-tab active" data-page="cutting">下料作业</a>
-    <a class="page-tab" data-page="exception">异常管理</a>
-  </div>
   <div class="pagebar-right"><span class="chip" id="chipCloud">本地演示（数据仅存本浏览器）</span></div>
 </div>
 <div class="app" id="app-cutting">
@@ -24,6 +20,11 @@
         <div class="brand-title">下料全流程工作台</div>
         <div class="brand-sub">F502 · 集萃502 · J001</div>
       </div>
+    </div>
+    <div class="side-pages">
+      <div class="nav-group">网页</div>
+      <a class="nav-item page-switch active" data-page="cutting"><span class="ni">▣</span>下料作业</a>
+      <a class="nav-item page-switch" data-page="exception"><span class="ni">⚑</span>异常管理</a>
     </div>
     <nav class="nav" id="nav">
       <div class="nav-group">工作台</div>
@@ -174,6 +175,11 @@
         <div class="brand-title">异常管理工作台</div>
         <div class="brand-sub">管道预制车间 · 日计划滚动工单配套</div>
       </div>
+    </div>
+    <div class="side-pages">
+      <div class="nav-group">网页</div>
+      <a class="nav-item page-switch" data-page="cutting"><span class="ni">▣</span>下料作业</a>
+      <a class="nav-item page-switch active" data-page="exception"><span class="ni">⚑</span>异常管理</a>
     </div>
     <nav class="nav exc-nav" id="excNav">
       <div class="nav-group">异常管理</div>
