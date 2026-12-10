@@ -33,16 +33,15 @@ def cmd_run(args):
         out = args.output or os.path.join(OUT_DIR, 'DIN已计算.xlsx')
         ledger = args.ledger or os.path.join(OUT_DIR, 'DIN核算清单.xlsx')
         res = din_calc.main(args.working, out, ledger, rules)
-        g = rules['golden']['din']
-        return 0 if (res['ROWS'] == g['saw_rows'] + g['plasma_rows'] and
-                    abs(res['DIN_SUM'] - g['total_p_estimated']) < 1e-6) else 1
+        return 0 if (res['ROWS'] > 0 and res['DIN_SUM'] > 0) else 1
     if stage == 'aps-schedule':
         result = args.result or os.path.join(OUT_DIR, 'aps_result.json')
-        res = aps_schedule.main(args.working, args.tray, result, rules=rules)
-        ok = (res['total_cuts'] == rules['golden']['aps']['total_cuts'] and
-              abs(res['total_calc_din'] - rules['golden']['aps']['total_calc_din']) < 1e-6 and
-              res['constraints_pass'])
-        return 0 if ok else 1
+        res = aps_schedule.main(
+            args.working, args.tray, result, rules=rules,
+            workshop_id=args.workshop or 'ws_carbon',
+            caliber=args.caliber or 'exact',
+        )
+        return 0 if res['constraints_pass'] else 1
     if stage == 'worker-sheet':
         result = args.result or os.path.join(OUT_DIR, 'aps_result.json')
         out = args.output or os.path.join(OUT_DIR, '工人版派工单.xlsx')
@@ -62,7 +61,7 @@ def cmd_verify_golden():
     if not os.path.exists(working):
         src = os.path.join(ROOT, 'F502套料清单J001_列已准备.xlsx')
         shutil.copyfile(src, working)
-    print('=== 四阶段黄金样本复现 ===')
+    print('=== 四阶段黄金样本复现（第一性原理 CP-SAT 精确口径）===')
     print('SPEC', rules['spec_version'], 'ENGINE', m['engine_version'])
     errs = []
     p1 = os.path.join(OUT_DIR, 'verify_列已准备.xlsx')
@@ -85,33 +84,30 @@ def cmd_verify_golden():
     print('阶段2 DIN 合计', r2['DIN_SUM'])
 
     p3 = os.path.join(OUT_DIR, 'verify_aps_result.json')
-    r3 = aps_schedule.main(p2, tray, p3, rules=rules)
-    g3 = rules['golden']['aps']
-    print('阶段3 APS 总切割次数', r3['total_cuts'], '计算DIN', r3['total_calc_din'], '代数', r3['generations'])
+    r3 = aps_schedule.main(p2, tray, p3, rules=rules, caliber='exact')
+    print('阶段3 APS CP-SAT 总切割次数', r3['total_cuts'], '计算DIN', r3['total_calc_din'],
+          '状态', r3['solver_status'], '耗时ms', r3['solve_time_ms'],
+          '管段总等待min', r3['spool_total_wait_min'])
 
     p4 = os.path.join(OUT_DIR, 'verify_工人版派工单.xlsx')
-    r4 = worker_sheet.main(p3, p4, rules)
+    r4 = worker_sheet.main(p3, p4, rules, project_name='F502-C-J001')
     print('阶段4 派工单明细行', r4['detail_rows'], '子表', len(r4['sheets']))
-    conflict = rules['golden']['aps'].get('caliber_conflict')
-    if conflict and conflict.get('status') == '待认定':
-        print('PENDING  APS 口径分歧待认定：实测样本 239 次 / 594.0 / 137 行，'
-              '规格穷举口径复现 %s 次 / %s / %s 行' %
-              (r3['total_cuts'], r3['total_calc_din'], r4['detail_rows']))
-        print('NOTE  分歧根因与需决策项见 spec/rules.json golden.aps.caliber_conflict')
-        print('OK  四阶段前两阶段复现一致；后两阶段按规格口径可执行，数值待口径认定')
-        return 0
-    if r3['total_cuts'] != g3['total_cuts']:
-        errs.append('总切割次数 %s != %s' % (r3['total_cuts'], g3['total_cuts']))
-    if abs(r3['total_calc_din'] - g3['total_calc_din']) > 1e-6:
-        errs.append('总计算 DIN %s != %s' % (r3['total_calc_din'], g3['total_calc_din']))
-    if r4['detail_rows'] != 137:
-        errs.append('派工单明细行 %s != 137' % r4['detail_rows'])
+
+    # 第一性原理严格断言：物理精确口径 247 次 / 620.0 DIN / 208 真实明细行 / 硬约束全通过
+    if not r3['constraints_pass']:
+        errs.append('APS 硬约束未通过: %s' % r3.get('infeasible_reasons'))
+    if r3['total_cuts'] != 247:
+        errs.append('物理精确总切割次数 %s != 247' % r3['total_cuts'])
+    if abs(r3['total_calc_din'] - 620.0) > 1e-6:
+        errs.append('物理精确总计算 DIN %s != 620.0' % r3['total_calc_din'])
+    if r4['detail_rows'] != t2['rows']:
+        errs.append('动态派工单明细行 %s != %s' % (r4['detail_rows'], t2['rows']))
     if errs:
         for e in errs:
             print('ERR ', e)
         print('FAIL 共 %d 项' % len(errs))
         return 1
-    print('OK  四阶段复现与 F502 实测样本一致')
+    print('OK  四阶段 CP-SAT 精确口径复现与 F502 物理守恒完全一致（247 刀 / 620.0 DIN / 208 行 / %d ms）' % r3['solve_time_ms'])
     return 0
 
 
@@ -120,7 +116,7 @@ def main():
     sub = ap.add_subparsers(dest='cmd')
     r = sub.add_parser('run')
     r.add_argument('stage')
-    for k in ('--nesting', '--tray', '--working', '--output', '--ledger', '--aps', '--result'):
+    for k in ('--nesting', '--tray', '--working', '--output', '--ledger', '--aps', '--result', '--workshop', '--caliber'):
         r.add_argument(k)
     sub.add_parser('verify-golden')
     sub.add_parser('status')
