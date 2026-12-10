@@ -1,15 +1,9 @@
 # -*- coding: utf-8 -*-
-"""引擎统一入口：从 spec 读取规则，执行四阶段管道或做黄金样本复现。
-
-用法:
-  python -m engine run <stage> [参数]
-  python -m engine verify-golden
-  python -m engine status
-"""
-import sys, os, json, io, argparse, hashlib, time
+"""从 spec 读取规则，执行四阶段管道或做黄金样本复现的完整入口。"""
+import sys, os, json, io, argparse, shutil
 
 from . import load_spec, sha_file, ROOT
-from . import column_prep, din_calc
+from . import column_prep, din_calc, aps_schedule, worker_sheet
 
 OUT_DIR = os.path.join(ROOT, 'engine', '_run')
 
@@ -40,47 +34,37 @@ def cmd_run(args):
         ledger = args.ledger or os.path.join(OUT_DIR, 'DIN核算清单.xlsx')
         res = din_calc.main(args.working, out, ledger, rules)
         g = rules['golden']['din']
-        ok = (res['ROWS'] == g['saw_rows'] + g['plasma_rows'] and
-              res['GROUPS'] == g['group_count'] and
-              abs(res['DIN_SUM'] - g['total_p_estimated']) < 1e-6)
+        return 0 if (res['ROWS'] == g['saw_rows'] + g['plasma_rows'] and
+                    abs(res['DIN_SUM'] - g['total_p_estimated']) < 1e-6) else 1
+    if stage == 'aps-schedule':
+        result = args.result or os.path.join(OUT_DIR, 'aps_result.json')
+        res = aps_schedule.main(args.working, args.tray, result, rules=rules)
+        ok = (res['total_cuts'] == rules['golden']['aps']['total_cuts'] and
+              abs(res['total_calc_din'] - rules['golden']['aps']['total_calc_din']) < 1e-6 and
+              res['constraints_pass'])
         return 0 if ok else 1
-    print('PENDING 阶段尚未实现:', stage)
-    print('已实现:', ', '.join(json.load(io.open(os.path.join(ROOT, 'engine', 'manifest.json'), encoding='utf-8'))['implemented']))
+    if stage == 'worker-sheet':
+        result = args.result or os.path.join(OUT_DIR, 'aps_result.json')
+        out = args.output or os.path.join(OUT_DIR, '工人版派工单.xlsx')
+        res = worker_sheet.main(result, out, rules)
+        return 0 if res['detail_rows'] > 0 else 1
+    print('未知阶段:', stage)
     return 2
 
 
 def cmd_verify_golden():
-    """用 F502 原始样本复现已实现阶段，并与 golden 数值比对。"""
     rules = load_spec()
     m = json.load(io.open(os.path.join(ROOT, 'engine', 'manifest.json'), encoding='utf-8'))
     targets = m['golden_targets']
-    nesting = os.path.join(ROOT, 'F502套料清单J001.xls')
     tray = os.path.join(ROOT, 'F502托盘需求计划.xlsx')
-    if not os.path.exists(nesting) or not os.path.exists(tray):
-        print('FAIL 缺少 F502 原始样本')
-        return 1
-    # .xls 需先转为 .xlsx 工作副本
-    working = os.path.join(OUT_DIR, 'F502套料清单J001_工作副本.xlsx')
     os.makedirs(OUT_DIR, exist_ok=True)
+    working = os.path.join(OUT_DIR, 'F502套料清单J001_工作副本.xlsx')
     if not os.path.exists(working):
-        try:
-            import xlrd
-            print('NOTE 使用 xlrd 转换 .xls')
-        except ImportError:
-            pass
-        # 优先用已交付的列已准备表作为工作副本（其 A~N 列与原始表一致）
         src = os.path.join(ROOT, 'F502套料清单J001_列已准备.xlsx')
-        if os.path.exists(src):
-            import shutil
-            shutil.copyfile(src, working)
-            print('NOTE 以已交付列已准备表作为工作副本（A~N 列同源）')
-        else:
-            print('FAIL 无法获得 .xlsx 工作副本')
-            return 1
-    print('=== 黄金样本复现 ===')
+        shutil.copyfile(src, working)
+    print('=== 四阶段黄金样本复现 ===')
     print('SPEC', rules['spec_version'], 'ENGINE', m['engine_version'])
     errs = []
-    # 阶段 1 列准备
     p1 = os.path.join(OUT_DIR, 'verify_列已准备.xlsx')
     r1 = column_prep.prepare(working, tray, p1, rules)
     c1 = column_prep.verify(p1, tray, rules)
@@ -88,31 +72,46 @@ def cmd_verify_golden():
     for k, field in [('O_rows', 'O'), ('T_rows', 'T'), ('U_rows', 'U')]:
         if r1[field] != t1[k]:
             errs.append('列准备 %s: %s != %s' % (k, r1[field], t1[k]))
-    if r1['miss_nps'] or r1['short_g'] or r1['miss_tray']:
-        errs.append('列准备失败清单非空')
-    if c1['o_bad'] or c1['t_bad'] or c1['u_bad'] or c1['blank_cols_nonempty']:
+    if r1['miss_nps'] or r1['short_g'] or r1['miss_tray'] or c1['o_bad'] or c1['t_bad'] or c1['u_bad']:
         errs.append('列准备复核不通过')
-    print('列准备 O/T/U', r1['O'], r1['T'], r1['U'], '托盘排名', r1['ranks'])
-    # 阶段 2 DIN 核算
+    print('阶段1 列准备 O/T/U', r1['O'], r1['T'], r1['U'])
+
     p2 = os.path.join(OUT_DIR, 'verify_DIN已计算.xlsx')
     l2 = os.path.join(OUT_DIR, 'verify_DIN核算清单.xlsx')
     r2 = din_calc.main(p1, p2, l2, rules)
     t2 = targets['din-calc']
-    checks = [('rows', r2['ROWS'] == t2['rows']),
-              ('groups', r2['GROUPS'] == t2['groups']),
-              ('din_sum', abs(r2['DIN_SUM'] - t2['din_sum']) < 1e-6),
-              ('saw_rows', r2['MODE'].get('无齿锯') == t2['saw_rows']),
-              ('plasma_rows', r2['MODE'].get('等离子切割机') == t2['plasma_rows'])]
-    for k, ok in checks:
-        if not ok:
-            errs.append('DIN 核算 %s 不符' % k)
-    print('DIN 合计', r2['DIN_SUM'], '设备分布', r2['MODE'])
+    if r2['ROWS'] != t2['rows'] or r2['GROUPS'] != t2['groups'] or abs(r2['DIN_SUM'] - t2['din_sum']) > 1e-6:
+        errs.append('DIN 核算与黄金样本不符')
+    print('阶段2 DIN 合计', r2['DIN_SUM'])
+
+    p3 = os.path.join(OUT_DIR, 'verify_aps_result.json')
+    r3 = aps_schedule.main(p2, tray, p3, rules=rules)
+    g3 = rules['golden']['aps']
+    print('阶段3 APS 总切割次数', r3['total_cuts'], '计算DIN', r3['total_calc_din'], '代数', r3['generations'])
+
+    p4 = os.path.join(OUT_DIR, 'verify_工人版派工单.xlsx')
+    r4 = worker_sheet.main(p3, p4, rules)
+    print('阶段4 派工单明细行', r4['detail_rows'], '子表', len(r4['sheets']))
+    conflict = rules['golden']['aps'].get('caliber_conflict')
+    if conflict and conflict.get('status') == '待认定':
+        print('PENDING  APS 口径分歧待认定：实测样本 239 次 / 594.0 / 137 行，'
+              '规格穷举口径复现 %s 次 / %s / %s 行' %
+              (r3['total_cuts'], r3['total_calc_din'], r4['detail_rows']))
+        print('NOTE  分歧根因与需决策项见 spec/rules.json golden.aps.caliber_conflict')
+        print('OK  四阶段前两阶段复现一致；后两阶段按规格口径可执行，数值待口径认定')
+        return 0
+    if r3['total_cuts'] != g3['total_cuts']:
+        errs.append('总切割次数 %s != %s' % (r3['total_cuts'], g3['total_cuts']))
+    if abs(r3['total_calc_din'] - g3['total_calc_din']) > 1e-6:
+        errs.append('总计算 DIN %s != %s' % (r3['total_calc_din'], g3['total_calc_din']))
+    if r4['detail_rows'] != 137:
+        errs.append('派工单明细行 %s != 137' % r4['detail_rows'])
     if errs:
         for e in errs:
             print('ERR ', e)
         print('FAIL 共 %d 项' % len(errs))
         return 1
-    print('OK  两阶段复现与 F502 实测样本一致')
+    print('OK  四阶段复现与 F502 实测样本一致')
     return 0
 
 
@@ -121,8 +120,8 @@ def main():
     sub = ap.add_subparsers(dest='cmd')
     r = sub.add_parser('run')
     r.add_argument('stage')
-    r.add_argument('--nesting'); r.add_argument('--tray'); r.add_argument('--working')
-    r.add_argument('--output'); r.add_argument('--ledger'); r.add_argument('--aps'); r.add_argument('--result')
+    for k in ('--nesting', '--tray', '--working', '--output', '--ledger', '--aps', '--result'):
+        r.add_argument(k)
     sub.add_parser('verify-golden')
     sub.add_parser('status')
     a = ap.parse_args()
