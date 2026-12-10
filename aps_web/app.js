@@ -1,0 +1,753 @@
+/* 碳钢管下料全流程 · APS 工作台
+   架构：seed 数据 → state（含本地存储）→ pipeline 注册表 → 各视图渲染
+   扩展点：新增工序只需往 PIPELINE 追加一个阶段定义，看板/交付输出/历史记录会自动跟随 */
+
+const SEED = window.APS_SEED || {};
+const LS_KEY = 'aps_fullflow_report_v1';
+const LS_IMPORT = 'aps_fullflow_import_v1';
+const LS_REMNANT = 'aps_fullflow_remnant_v1';
+const LS_PARAMS = 'aps_fullflow_params_v1';
+function wsParamsKey() {
+  let ws;
+  try { ws = state.activeWorkshop; } catch (e) { ws = WORKSHOPS[0].id; }
+  return LS_PARAMS + '_' + (ws || WORKSHOPS[0].id);
+}
+
+/* ---------- 车间与设备注册表：现有参数归为碳钢管车间 ----------
+   两层结构：车间 WORKSHOPS → 设备 DEVICES（按设备分类排序）→ 设备专属参数
+   新增车间、新增设备都通过注册表操作，设置区与导出配置自动跟随 */
+const WORKSHOP_DEFAULT = '碳钢管车间';
+const WORKSHOPS = [
+  { id: 'ws_carbon', name: '碳钢管车间', note: 'F502 / J001 当前批次所用车间', rules: 'carbon' },
+  { id: 'ws_nonferrous', name: '有色金属管车间', note: '独立作用域，暂无排产数据；工艺口径与碳钢管车间不完全一致', rules: 'nonferrous' }
+];
+
+/* 工艺硬口径按车间区分：有色金属管车间不完全一致，未确认项明确标注待定 */
+const LOCKED_RULES_BY_WS = {
+  carbon: [
+    'PE 为无坡口直切、BE 为有坡口斜切；无齿锯只能直切，坡口由配套坡口机加工，无齿锯组 BE 按 PE 规则计',
+    'd 不超过分流阈值时每实例 DIN=d，不做段序优化；超过阈值才做最少切割次数的段序与朝向重排',
+    '首端 PE 免切、尾端必切、PE-PE 连接算给前一根、含 BE 连接两段各一次',
+    '硬约束 C0-C8 必须同时满足，冲突输出不可行清单，不得输出违反硬约束的可行方案',
+    '软目标 G1 到 G5 严格字典序，不得为交期、齐套、负载增加切割次数',
+    'P 列 DIN 预估仅作参考，不参与产能；顺序号仅作执行排序依据，不是日期时间',
+    '每根原料只有一根余料，余料入库编号按原料一个，取末刀剩余长度为余料长度'
+  ],
+  nonferrous: [
+    '有色金属管车间的设备分流阈值、端面口径、DIN 折算与碳钢管车间不完全一致，具体口径待确认',
+    '硬约束 C0-C8 与软目标 G1 到 G5 是否整体适用待确认；不得直接套用碳钢管车间的段序与端面规则',
+    'P 列 DIN 预估仅作参考，不参与产能；顺序号仅作执行排序依据，不是日期时间',
+    '每根原料只有一根余料，余料入库编号按原料一个，取末刀剩余长度为余料长度',
+    '口径未确认前不得输出该车间的正式排产结论，只能显示空状态或占位数据'
+  ]
+};
+function activeRules() {
+  const w = WORKSHOPS.find(x => x.id === state.activeWorkshop) || WORKSHOPS[0];
+  return LOCKED_RULES_BY_WS[w.rules] || LOCKED_RULES_BY_WS.carbon;
+}
+function isCarbon() { return state.activeWorkshop === 'ws_carbon'; }
+function workshopName() { return (WORKSHOPS.find(x => x.id === state.activeWorkshop) || WORKSHOPS[0]).name; }
+/* 数据层：当前只有碳钢管车间有真实样本数据 */
+function activeSeed() { return isCarbon() ? SEED : {}; }
+function hasData() { return isCarbon(); }
+
+/* 设备模板：一台设备的参数集合，按设备分类排序展示 */
+const DEVICE_FIELDS = [
+  { key: 'count', label: '台数', def: 1, unit: '台', type: 'int', min: 0, max: 20 },
+  { key: 'dmin', label: '适配 d 下限', def: 0, unit: '吋', type: 'num', min: 0, max: 200 },
+  { key: 'dmax', label: '适配 d 上限', def: 200, unit: '吋', type: 'num', min: 0, max: 200 },
+  { key: 'rate', label: '8H 产量', def: 600, unit: 'DIN', type: 'int', min: 1 },
+  { key: 'crew', label: '定员', def: 1, unit: '人', type: 'int', min: 1, max: 10 },
+  { key: 'pref', label: '偏好优先级', def: 9, unit: '', type: 'int', min: 1, max: 20 },
+  { key: 'changeover', label: '换模换型时间', def: 0, unit: '分钟', type: 'int', min: 0, max: 240 }
+];
+
+/* 现有设备，按设备分类（类别 → 名称）排序 */
+const DEVICES = [
+  { id: 'dev_saw', ws: 'ws_carbon', cat: '设备', name: '无齿锯',
+    vals: { count: 1, dmin: 0, dmax: 2, rate: 350, crew: 1, pref: 1, changeover: 0 } },
+  { id: 'dev_small', ws: 'ws_carbon', cat: '设备', name: '小相贯线切割机',
+    vals: { count: 1, dmin: 3, dmax: 32, rate: 850, crew: 3, pref: 2, changeover: 0 } },
+  { id: 'dev_big', ws: 'ws_carbon', cat: '设备', name: '大相贯线切割机',
+    vals: { count: 1, dmin: 8, dmax: 48, rate: 850, crew: 3, pref: 3, changeover: 0 } },
+  { id: 'dev_flame', ws: 'ws_carbon', cat: '设备', name: '磁力火焰气割机',
+    vals: { count: 1, dmin: 4, dmax: 200, rate: 600, crew: 1, pref: 4, changeover: 0 } },
+  { id: 'dev_nf_saw', ws: 'ws_nonferrous', cat: '设备', name: '有色金属专用锯床',
+    vals: { count: 1, dmin: 0, dmax: 200, rate: 600, crew: 1, pref: 1, changeover: 0 } },
+  { id: 'dev_nf_plasma', ws: 'ws_nonferrous', cat: '设备', name: '有色金属等离子切割机',
+    vals: { count: 1, dmin: 0, dmax: 200, rate: 600, crew: 1, pref: 2, changeover: 0 } }
+];
+function devKey(d, f) { return d.id + '|' + f; }
+
+/* ---------- 参数设置注册表（车间级参数） ----------
+   分组：设备与产能 / 班次与人员 / 交付与目标 / 解析规则 / 求解器
+   设备与产能分组由 DEVICES 动态生成，按设备分类排序；换模换型时间归入设备字段 */
+const PARAM_GROUPS = [
+  {
+    id: 'device', title: '设备与产能', desc: '每台设备一行，随车间设备台账、开机台数与实测产能变动',
+    params: []   // 由 DEVICE_FIELDS 与 DEVICES 动态生成，见 allParams()
+  },
+  {
+    id: 'shift', title: '班次与人员', desc: '随排班制度、加班政策与人员到岗变动',
+    params: [
+      { key: 'shift_hours', label: '每班时长', def: 8, unit: '小时', type: 'num', min: 1, max: 24 },
+      { key: 'shift_overtime', label: '可加班时长', def: 3, unit: '小时', type: 'num', min: 0, max: 12 },
+      { key: 'shift_window', label: '单台每日可用窗口', def: 660, unit: '分钟', type: 'int', min: 60, max: 1440, note: '8 小时 + 3 小时 = 660 分钟' },
+      { key: 'crew_total', label: '人员总定员', def: 7, unit: '人', type: 'int', min: 1, max: 100 },
+      { key: 'time_granularity', label: '时间粒度', def: 1, unit: '分钟', type: 'int', min: 1, max: 60 }
+    ]
+  },
+  {
+    id: 'target', title: '交付与目标', desc: '随托盘齐套要求、交期权重与优化偏好变动',
+    params: [
+      { key: 'kit_window_h', label: '成品管段齐套窗口', def: 8, unit: '小时', type: 'num', min: 1, max: 72, note: '硬约束 C7' },
+      { key: 'weight_formula', label: '托盘权重公式', def: 'K-r_p+1', unit: '', type: 'select', options: ['K-r_p+1', '需求计划权重列', '全部等权 1'], note: 'w_p=K-r_p+1 为当前口径' },
+      { key: 'early_kit', label: '启用提前齐套收益', def: false, unit: '', type: 'bool', note: '仅当提前齐套有场地/WIP 收益时启用，且不得使 G1-G3 变差' },
+      { key: 'seq_follow_scope', label: '顺序号遵循率适用范围', def: '同设备/同托盘/同交期组内', unit: '', type: 'select', options: ['同设备/同托盘/同交期组内', '全局', '不启用'],
+        note: '原表顺序号列仅作执行稳定性排序依据' },
+      { key: 'gantt_granularity', label: '甘特图刻度', def: 15, unit: '分钟', type: 'int', min: 1, max: 120 }
+    ]
+  },
+  {
+    id: 'parse', title: '解析规则', desc: '随项目文件结构、图号编码与日期格式变动',
+    params: [
+      { key: 'sheet_cutting', label: '切割计划子表名', def: '切割计划', unit: '', type: 'text' },
+      { key: 'sheet_tray', label: '托盘需求计划子表名', def: 'Sheet1', unit: '', type: 'text' },
+      { key: 'header_row', label: '表头行', def: 3, unit: '行', type: 'int', min: 1, max: 20 },
+      { key: 'data_row', label: '数据起始行', def: 4, unit: '行', type: 'int', min: 2, max: 50 },
+      { key: 'tray_prefix_len', label: '托盘号取图号前几位', def: 4, unit: '位', type: 'int', min: 1, max: 20 },
+      { key: 'spool_separator', label: '成品管段号分隔符', def: '-', unit: '', type: 'text' },
+      { key: 'spool_segment', label: '成品管段号取第几段前', def: 2, unit: '', type: 'int', min: 1, max: 10, note: '取第二个分隔符之前的字符' },
+      { key: 'nps_fraction', label: 'NPS 支持分数形式', def: true, unit: '', type: 'bool', note: 'NPS 3/4→0.75、NPS 1 1/2→1.5' },
+      { key: 'excel_epoch', label: 'Excel 序列号基准', def: '1899-12-30', unit: '', type: 'text' },
+      { key: 'tray_rank', label: '托盘排名依据', def: '需求日期升序', unit: '', type: 'select', options: ['需求日期升序', '需求计划自带排名列', '按托盘号升序'] }
+    ]
+  },
+  {
+    id: 'solver', title: '求解器', desc: '随排产规模与收敛要求变动',
+    params: [
+      { key: 'ga_generations', label: '遗传算法最大代数', def: 200, unit: '代', type: 'int', min: 10, max: 5000 },
+      { key: 'ga_patience', label: '连续无改进停止代数', def: 25, unit: '代', type: 'int', min: 1, max: 500 },
+      { key: 'ga_population', label: '种群规模', def: 100, unit: '', type: 'int', min: 10, max: 2000 },
+      { key: 'solver_engine', label: '求解引擎', def: '遗传算法', unit: '', type: 'select', options: ['遗传算法', '局部搜索', '规则法'] }
+    ]
+  }
+];
+
+/* 全部参数项：设备分组按设备分类展开，其余分组取静态 params */
+function allParams() {
+  const out = [];
+  DEVICES.forEach(d => DEVICE_FIELDS.forEach(f => out.push({
+    key: devKey(d, f.key), label: d.name + ' · ' + f.label, cat: d.cat, dev: d.name,
+    def: d.vals[f.key] !== undefined ? d.vals[f.key] : f.def,
+    unit: f.unit, type: f.type, min: f.min, max: f.max, options: f.options
+  })));
+  PARAM_GROUPS.filter(g => g.id !== 'device').forEach(g => g.params.forEach(p => out.push(Object.assign({ cat: '', dev: '' }, p))));
+  return out;
+}
+function paramsOfGroup(gid) {
+  if (gid !== 'device') return (PARAM_GROUPS.find(g => g.id === gid) || { params: [] }).params;
+  return allParams().filter(p => p.cat);
+}
+
+/* 工艺硬口径：不可在本页设置，改动需走技能口径更新流程 */
+const LOCKED_RULES = LOCKED_RULES_BY_WS.carbon;
+
+/* ---------- 工序管道注册表：后续工序 APS 排产扩展的核心 ---------- */
+const PIPELINE = [
+  {
+    id: 'column-prep', name: '列准备', engine: 'prepare_columns.py', order: 1, ws: ['ws_carbon'],
+    desc: '从原始套料清单补出 d、托盘号、优先级等追加列：按母料组从 C 列 NPS 提取 d、从 G 列图号取前 4 位得托盘号、按托盘需求计划推优先级。',
+    input: ['原始套料清单（切割计划子表 A~N 列）', '托盘需求计划'],
+    output: ['列已准备工作簿（O/T/U 已填，P/Q/R/S 留空）'],
+    deliverables: [
+      { name: 'F502套料清单J001_列已准备.xlsx', desc: '8 个子表，切割计划 211 行 21 列，O/T/U 各 208 行。', tag: '列准备结果',
+        ext: '后续工序扩展：列准备阶段的输出即全流程统一中间表，新增工序应在此表上追加字段而非另起表结构。' }
+    ]
+  },
+  {
+    id: 'din-calc', name: 'DIN 核算', engine: 'calc_din.py', order: 2, ws: ['ws_carbon'],
+    desc: '按最少切割段序口径计算 P 列 DIN，产出逐行核算清单与分组汇总；无齿锯组 BE 按 PE 规则计。',
+    input: ['列已准备工作簿'],
+    output: ['DIN 已计算工作簿', 'DIN 逐行核算清单'],
+    deliverables: [
+      { name: 'F502套料清单J001_DIN已计算_直切口径.xlsx', desc: 'P 列已填，DIN 合计 620.0。', tag: 'DIN 结果',
+        ext: '后续工序扩展：DIN 是产能折算的工程量基准，新增工序若涉及设备产能，应复用本阶段口径。' },
+      { name: 'F502套料清单J001_DIN核算清单_直切口径.xlsx', desc: '含逐行核算与分组汇总两个子表，可反查每行承担次数。', tag: '核算底稿',
+        ext: '后续工序扩展：核算清单是审计追溯依据，报工与结算环节建议按原料编号关联。' }
+    ]
+  },
+  {
+    id: 'aps-schedule', name: 'APS 排程', engine: '遗传算法 / 局部搜索', order: 3, ws: ['ws_carbon'],
+    desc: '设备分流与产能折算，硬约束 C0-C8 全通过，软目标 G1-G5 字典序优化，产出多子表结果文件。',
+    input: ['DIN 已计算工作簿', '托盘需求计划', '设备参数'],
+    output: ['APS 结果文件（7 子表）'],
+    deliverables: [
+      { name: 'F502碳钢管下料作业APS.xlsx', desc: '7 子表：排产明细、设备负荷、托盘齐套、约束校验、原料级排程、汇总、不可行清单。', tag: '排产工程师复核底稿',
+        ext: '后续工序扩展：排产明细的「实例完工时间」是下游工序的最早可开工时间，新增工序可据此做工序衔接排程。' },
+      { name: 'aps_result.json', desc: '结构化求解结果，供网页与后续工序程序直接消费。', tag: '机器可读结果',
+        ext: '后续工序扩展：建议把新增工序的约束与目标也序列化到同一结果结构，保持看板字段一致。' }
+    ]
+  },
+  {
+    id: 'worker-sheet', name: '工人版派工单', engine: 'J001 式排版规则', order: 4, ws: ['ws_carbon'],
+    desc: '两级表头 + 原料块 + 现场签认分组，派工与原料切割卡合并，每台设备一张下发单，规范编号命名。',
+    input: ['APS 结果文件'],
+    output: ['工人版派工单（下发版）'],
+    deliverables: [
+      { name: 'F502-C-J001管道下料派工单.xlsx', desc: '最终下发版：23 列、137 条明细行、四张设备派工单 + 托盘齐套交接单 + 使用说明。', tag: '下发版',
+        ext: '后续工序扩展：现场签认的回填列（实际开始/结束、完工签字、异常记录）按刀次回填；余料入库编号按原料一根一个，是原料级字段。' },
+      { name: 'F502碳钢管下料作业_工人版切割计划_J001式排版.xlsx', desc: '排版演进的中间版本，保留作版式对照。', tag: '版式对照',
+        ext: '后续工序扩展：新增工序的下发单建议沿用两级表头与原料块结构，工人无需重新学习。' }
+    ]
+  }
+];
+
+const IMPORT_SOURCES = [
+  { id: 'nesting', name: '原始套料清单', file: 'F502套料清单J001.xls',
+    desc: '切割计划子表 O 列往后都是后加的、为空。包含零部件、材料表、材料规格、切割计划、切割清单、切割汇总、余料等子表。',
+    meta: '关键列位：A 序号 / C 材质（含 NPS）/ G 图号 / H 坡口代码；表头第 3 行，数据第 4 行起。',
+    accept: '.xls,.xlsx' },
+  { id: 'tray', name: '托盘需求计划', file: 'F502托盘需求计划.xlsx',
+    desc: '只有「托盘号 / 需求日期」两列，仅前 4 行有数据；日期为 Excel 序列号，按 1899-12-30 基准换算。',
+    meta: 'E201 2026-12-20（权重 3）、L331 2026-12-25（权重 2）、K000 2026-12-30（权重 1）。',
+    accept: '.xls,.xlsx' }
+];
+
+/* ---------- 状态 ---------- */
+function load(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; } }
+const PARAM_DEFAULTS = (() => {
+  const d = {};
+  allParams().forEach(p => d[p.key] = p.def);
+  return d;
+})();
+function getParams() {
+  const stored = load(wsParamsKey(), {});
+  return Object.assign({}, PARAM_DEFAULTS, stored);
+}
+function paramDiff() {
+  const saved = load(wsParamsKey(), {}), out = [];
+  allParams().forEach(p => {
+    if (Object.prototype.hasOwnProperty.call(saved, p.key) && saved[p.key] !== p.def) {
+      out.push({ group: p.cat ? '设备与产能' : '车间级', label: p.label, value: saved[p.key], def: p.def, unit: p.unit });
+    }
+  });
+  return out;
+}
+/* 车间与设备的自定义新增项，存本地 */
+const LS_CUSTOM = 'aps_fullflow_custom_v1';
+function loadCustom() {
+  const c = load(LS_CUSTOM, { workshops: [], devices: [], deviceVals: {} });
+  return { workshops: c.workshops || [], devices: c.devices || [], deviceVals: c.deviceVals || {} };
+}
+function saveCustom(c) { localStorage.setItem(LS_CUSTOM, JSON.stringify(c)); }
+function activeCustom() {
+  const c = loadCustom();
+  c.workshops.forEach(w => { if (!WORKSHOPS.some(x => x.id === w.id)) WORKSHOPS.push(w); });
+  c.devices.forEach(d => {
+    if (!DEVICES.some(x => x.id === d.id)) DEVICES.push(Object.assign({}, d, { vals: c.deviceVals[d.id] || {} }));
+  });
+  return c;
+}
+activeCustom();
+const state = {
+  reports: load(LS_KEY, {}),
+  remnants: load(LS_REMNANT, {}),
+  imports: load(LS_IMPORT, []),
+  params: getParams(),
+  activeParamGroup: PARAM_GROUPS[0].id,
+  activeWorkshop: WORKSHOPS[0].id,
+  paramEdit: false,
+  activeStage: PIPELINE[0].id,
+  reportDevice: '',
+  reportKeyword: ''
+};
+
+/* ---------- 工具 ---------- */
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+const fmt = (n, d = 0) => Number(n).toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d });
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('show'), 2200); }
+function nowStr() { const d = new Date(); const p = (x) => String(x).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; }
+function tag(text, kind) { return `<span class="tag tag-${kind || 'gray'}">${esc(text)}</span>`; }
+function table(headers, rows) {
+  if (!rows.length) return '<div class="empty">暂无数据</div>';
+  return `<table><thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
+function renderTopWs() {
+  const sel = $('#topWsSelect');
+  if (sel) { sel.innerHTML = WORKSHOPS.map(w => `<option value="${esc(w.id)}" ${w.id === state.activeWorkshop ? 'selected' : ''}>${esc(w.name)}</option>`).join(''); }
+  else return;
+  sel.addEventListener('change', e => switchWorkshop(e.target.value));
+}
+function switchWorkshop(id) {
+  state.activeWorkshop = id;
+  state.params = getParams();
+  state.paramEdit = false;
+  state.reportDevice = ''; state.reportKeyword = '';
+  addParamEvent('切换车间：' + workshopName());
+  renderAll();
+  toast('已切换到 ' + workshopName() + (hasData() ? '' : '（暂无排产数据）'));
+}
+function renderAll() {
+  renderTopWs(); renderDashboard(); renderImport(); renderOutput(); renderPipeline();
+  renderHistory(); renderParamForm(); renderLockedRules();
+}
+
+/* ---------- 导航 ---------- */
+const VIEW_TITLES = { dashboard: '看板', import: '原始表导入', output: '交付表输出', report: '工人报工', history: '历史记录', pipeline: '工序管道' };
+function switchView(v) {
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === v));
+  document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
+  $('#viewTitle').textContent = VIEW_TITLES[v] || v;
+  $('#crumb').textContent = '工作台 / ' + (VIEW_TITLES[v] || v);
+  $('#chipStage').textContent = '工序：切割下料 · ' + workshopName();
+  if (v === 'report') renderReport();
+  if (v === 'history') renderHistory();
+  if (v === 'dashboard') renderDashboard();
+  if (v === 'import') renderParamForm();
+}
+
+/* ---------- 看板 ---------- */
+function renderDashboard() {
+  const s = activeSeed()['汇总'] || {};
+  const kpis = [
+    { label: '原料数', value: fmt(s['原料数']), sub: '根母料' },
+    { label: '下料段实例数', value: fmt(s['下料段实例数']), sub: '段实例' },
+    { label: '总切割次数', value: fmt(s['总切割次数']), sub: '工艺硬约束 C0' },
+    { label: '总计算 DIN', value: fmt(s['总计算DIN']), sub: 'P 预估 ' + fmt(s['总P预估DIN']) + '，差异 ' + fmt(s['计算DIN与P合计差异']), accent: true },
+    { label: '加权逾期', value: fmt(s['总加权逾期分钟']), sub: '分钟，逾期托盘 ' + fmt(s['加权逾期托盘数']) + ' 个' },
+    { label: '人员峰值', value: fmt(s['人员峰值']), sub: '定员 7 人，总加班 ' + fmt(s['总加班分钟']) + ' 分钟' },
+    { label: '最大完工', value: (s['最大完工时间'] || '').slice(11) || '-', sub: s['最大完工时间'] || '' },
+    { label: 'C0-C8 校验', value: (activeSeed()['约束校验'] || []).filter(c => c['结果'] === '通过').length + ' / 9', sub: '九条硬约束' }
+  ];
+  const dp = paramDiff();
+  if (dp.length) kpis.push({ label: '参数偏离默认', value: fmt(dp.length), sub: '项，导入页可设置', custom: true });
+  if (!hasData()) {
+    $('#kpis').innerHTML = `<div class="ws-empty"><div class="ws-empty-icon">◌</div>
+      <div class="ws-empty-title">${esc(workshopName())} 暂无排产数据</div>
+      <div class="ws-empty-desc">该车间为独立作用域，尚未导入原始表或执行 APS 排程；当前不会展示碳钢管车间的数据。</div></div>`;
+    $('#deviceLoad').innerHTML = '<div class="empty">暂无设备负荷数据</div>';
+    $('#trayStatus').innerHTML = '<div class="empty">暂无托盘齐套数据</div>';
+    $('#constraints').innerHTML = '<div class="empty">暂无约束校验结果</div>';
+    $('#constraintNote').textContent = '待排产';
+    $('#progressPanel').innerHTML = '<div class="empty">暂无报工数据</div>';
+    return;
+  }
+  $('#kpis').innerHTML = kpis.map(k => `<div class="kpi ${k.accent ? 'accent' : ''}${k.custom ? ' custom' : ''}"><div class="kpi-label">${esc(k.label)}</div><div class="kpi-value">${esc(k.value)}</div><div class="kpi-sub">${esc(k.sub)}</div></div>`).join('');
+  const win = num(state.params['shift_window']);
+  document.querySelector('#deviceLoad').parentElement.querySelector('.panel-note').textContent = '按计划工时 / ' + fmt(win) + ' 分钟可用';
+
+  $('#deviceLoad').innerHTML = (activeSeed()['设备负荷'] || []).map(d => {
+    const util = num(d['利用率']) * 100;
+    return `<div class="bar-row"><div class="bar-top"><b>${esc(d['设备'])}</b><span>${fmt(num(d['计划工时(分钟)']))} / ${fmt(num(d['可用工时(分钟/日)']))} 分钟 · ${fmt(util, 1)}%</span></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, util)}%;${util > 85 ? 'background:var(--orange)' : ''}"></div></div>
+      <div class="bar-meta">原料 ${fmt(num(d['原料数']))} 根 · 计算 DIN ${fmt(num(d['计算DIN合计']))} · 换模 ${fmt(num(d['换模次数']))} 次 · 并行时段 ${esc(d['并行时段'])}</div></div>`;
+  }).join('') || '<div class="empty">暂无数据</div>';
+
+  $('#trayStatus').innerHTML = (activeSeed()['托盘齐套'] || []).map(t => {
+    const late = num(t['加权逾期分钟']) > 0;
+    return `<div class="bar-row"><div class="bar-top"><b>${esc(t['托盘号'])} ${late ? tag('逾期', 'err') : tag('按期', 'ok')}</b><span>权重 ${fmt(num(t['权重']))}</span></div>
+      <div class="bar-meta">需求 ${esc(t['需求时间'])} → 齐套 ${esc(t['齐套时间'])} · 延误 ${fmt(num(t['延误小时']), 1)} 小时 · 加权逾期 ${fmt(num(t['加权逾期分钟']))} 分钟 · 超齐套窗 ${esc(t['是否超齐套窗'])}</div></div>`;
+  }).join('') || '<div class="empty">暂无数据</div>';
+
+  const cs = activeSeed()['约束校验'] || [];
+  $('#constraintNote').textContent = cs.filter(c => c['结果'] === '通过').length + ' / ' + cs.length + ' 通过';
+  $('#constraints').innerHTML = `<div class="table-wrap">${table(['约束', '结果', '内容', '失败位置/说明'], cs.map(c => [
+    `<b>${esc(c['约束'])}</b>`, tag(c['结果'], c['结果'] === '通过' ? 'ok' : 'err'), esc(c['内容']), esc(c['失败位置/说明'])
+  ]))}</div>`;
+
+  const total = (activeSeed()['派工明细'] || []).length;
+  const done = Object.keys(state.reports).length;
+  const remTotal = remnantGroups().length, remDone = Object.keys(state.remnants).length;
+  const byDev = {};
+  (activeSeed()['派工明细'] || []).forEach(r => { byDev[r['设备']] = (byDev[r['设备']] || 0) + 1; });
+  const doneDev = {};
+  Object.keys(state.reports).forEach(k => { const d = k.split('|')[0]; doneDev[d] = (doneDev[d] || 0) + 1; });
+  $('#progressPanel').innerHTML = `<div class="bar-row"><div class="bar-top"><b>整体报工进度</b><span>${done} / ${total} 刀次 · ${fmt(total ? done / total * 100 : 0, 1)}%</span></div>
+    <div class="bar-track"><div class="bar-fill" style="width:${total ? done / total * 100 : 0}%"></div></div></div>
+    <div class="bar-row"><div class="bar-top"><b>余料入库登记</b><span>${remDone} / ${remTotal} 根原料 · 每根原料一个编号</span></div>
+    <div class="bar-track"><div class="bar-fill" style="width:${remTotal ? remDone / remTotal * 100 : 0}%"></div></div></div>` +
+    Object.keys(byDev).map(d => `<div class="bar-row"><div class="bar-top"><b>${esc(d)}</b><span>${doneDev[d] || 0} / ${byDev[d]}</span></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${(doneDev[d] || 0) / byDev[d] * 100}%"></div></div></div>`).join('');
+}
+
+/* ---------- 参数设置 ---------- */
+const LS_PARAM_EVENTS = 'aps_fullflow_param_events_v1';
+function paramControl(p, val, edit) {
+  const common = `data-pkey="${esc(p.key)}"`;
+  const dis = edit ? '' : 'disabled';
+  if (p.type === 'bool') {
+    return `<div class="pf-ctl"><span class="pf-static">${val ? '启用' : '关闭'}</span>
+      <input class="${edit ? '' : 'hidden'}" type="checkbox" ${common} ${val ? 'checked' : ''} ${dis}></div>`;
+  }
+  if (p.type === 'select') {
+    return `<div class="pf-ctl"><span class="pf-static ${edit ? 'hidden' : ''}">${esc(val)}</span>
+      <select class="${edit ? '' : 'hidden'}" ${common} ${dis}>${p.options.map(o => `<option ${o === val ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></div>`;
+  }
+  const isNum = p.type === 'int' || p.type === 'num';
+  const attrs = isNum ? `type="number" step="${p.type === 'int' ? '1' : 'any'}"${p.min !== undefined ? ` min="${p.min}"` : ''}${p.max !== undefined ? ` max="${p.max}"` : ''}` : 'type="text"';
+  if (!edit) return `<div class="pf-ctl"><span class="pf-static">${esc(val)}</span>${p.unit ? `<span class="pf-unit">${esc(p.unit)}</span>` : ''}</div>`;
+  return `<div class="pf-ctl"><input class="pf-input" ${attrs} ${common} value="${esc(val)}">${p.unit ? `<span class="pf-unit">${esc(p.unit)}</span>` : ''}</div>`;
+}
+function paramItem(p, edit, saved) {
+  const v = state.params[p.key], changed = Object.prototype.hasOwnProperty.call(saved, p.key) && saved[p.key] !== p.def;
+  return `<div class="pf-item ${changed ? 'changed' : ''}">
+    <div class="pf-label"><span>${esc(p.label)}</span><span class="pf-def">默认 ${esc(p.def)}</span></div>
+    ${paramControl(p, v, edit)}
+    ${p.note ? `<div class="pf-note">${esc(p.note)}</div>` : ''}
+  </div>`;
+}
+function devCell(p, val, edit) {
+  const common = `data-pkey="${esc(p.key)}"`;
+  if (!edit) return `<span class="dt-val">${esc(val)}${p.unit ? `<span class="dt-unit">${esc(p.unit)}</span>` : ''}</span>`;
+  if (p.type === 'bool') return `<input type="checkbox" ${common} ${val ? 'checked' : ''}>`;
+  if (p.type === 'select') return `<select class="dt-sel" ${common}>${p.options.map(o => `<option ${o === val ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+  const isNum = p.type === 'int' || p.type === 'num';
+  const attrs = isNum ? `type="number" step="${p.type === 'int' ? '1' : 'any'}"${p.min !== undefined ? ` min="${p.min}"` : ''}${p.max !== undefined ? ` max="${p.max}"` : ''}` : 'type="text"';
+  return `<input class="dt-input" ${attrs} ${common} value="${esc(val)}">`;
+}
+function deviceCats() {
+  return [...new Set(DEVICES.filter(d => d.ws === state.activeWorkshop).map(d => d.cat))].sort((a, b) => a.localeCompare(b, 'zh'));
+}
+function renderParamTabs() {
+  $('#paramTabs').innerHTML = PARAM_GROUPS.map(g => `<div class="stage-tab ${g.id === state.activeParamGroup ? 'active' : ''}" data-pgroup="${g.id}">${esc(g.title)}</div>`).join('');
+  document.querySelectorAll('[data-pgroup]').forEach(t => t.addEventListener('click', () => { state.activeParamGroup = t.dataset.pgroup; renderParamForm(); }));
+}
+function renderWorkshopBar() {
+  const edit = state.paramEdit;
+  $('#workshopBar').innerHTML = `<span class="ws-label">车间</span>
+    <select id="wsSelect" ${edit ? '' : 'disabled'}>${WORKSHOPS.map(w => `<option value="${esc(w.id)}" ${w.id === state.activeWorkshop ? 'selected' : ''}>${esc(w.name)}</option>`).join('')}</select>
+    <button class="btn ${edit ? '' : 'hidden'}" id="addWorkshop">新增车间</button>
+    <button class="btn ${edit ? '' : 'hidden'}" id="addDevice">新增设备</button>
+    <span class="ws-note">${esc((WORKSHOPS.find(w => w.id === state.activeWorkshop) || {}).note || '')}</span>`;
+  $('#wsSelect').addEventListener('change', e => switchWorkshop(e.target.value));
+  const bind = (sel, fn) => { const el = $(sel); if (el) el.addEventListener('click', fn); };
+  bind('#addWorkshop', addWorkshop);
+  bind('#addDevice', addDevice);
+}
+function renderParamForm() {
+  renderParamTabs(); renderWorkshopBar();
+  const edit = state.paramEdit, saved = load(LS_PARAMS, {});
+  const gid = state.activeParamGroup;
+  let html = '';
+  if (gid === 'device') {
+    const ds = DEVICES.filter(d => d.ws === state.activeWorkshop);
+    const head = DEVICE_FIELDS.map(f => `<th>${esc(f.label)}${f.unit ? `<span class="dt-unit">${esc(f.unit)}</span>` : ''}</th>`).join('');
+    if (!ds.length) html = '<div class="empty">该车间暂无设备台账，点击「修改参数」后可新增设备；当前也无排产数据。</div>';
+    else html = `<div class="dev-table-wrap"><table class="dev-table">
+      <thead><tr><th class="dt-name">设备</th>${head}</tr></thead>
+      <tbody>${ds.map(d => {
+        const cells = DEVICE_FIELDS.map(f => {
+          const p = allParams().find(x => x.key === devKey(d, f.key));
+          if (!p) return '<td></td>';
+          const v = state.params[p.key], ch = Object.prototype.hasOwnProperty.call(saved, p.key) && saved[p.key] !== p.def;
+          return `<td class="${ch ? 'dt-changed' : ''}">${devCell(p, v, edit)}</td>`;
+        }).join('');
+        return `<tr><th class="dt-name"><b>${esc(d.name)}</b></th>${cells}</tr>`;
+      }).join('')}</tbody></table></div>`;
+  } else {
+    const ps = paramsOfGroup(gid);
+    html = `<div class="param-form">${ps.map(p => paramItem(p, edit, saved)).join('')}</div>`;
+  }
+  $('#paramForm').innerHTML = html;
+  renderParamSummary();
+  renderEditBar();
+}
+function renderEditBar() {
+  const edit = state.paramEdit;
+  $('#editBar').innerHTML = edit
+    ? `<span class="edit-hint">编辑中：全部参数可修改，可新增车间与设备</span>
+       <button class="btn btn-primary" id="paramSave">保存参数</button>
+       <button class="btn" id="paramCancel">取消编辑</button>
+       <button class="btn" id="paramReset">恢复默认</button>
+       <button class="btn" id="paramExport">导出配置</button>`
+    : `<span class="edit-hint">只读状态，点击右侧按钮进入整体编辑</span>
+       <button class="btn btn-primary" id="paramEdit">修改参数</button>
+       <button class="btn" id="paramExport">导出配置</button>`;
+  const bind = (sel, fn) => { const el = $(sel); if (el) el.addEventListener('click', fn); };
+  if (edit) {
+    bind('#paramSave', saveParams); bind('#paramCancel', cancelEdit);
+    bind('#paramReset', resetParams);
+  } else {
+    bind('#paramEdit', enterEdit);
+  }
+  bind('#paramExport', exportParams);
+}
+function enterEdit() { state.paramEdit = true; renderParamForm(); addParamEvent('进入参数编辑态'); toast('已进入整体编辑状态'); }
+function cancelEdit() { state.paramEdit = false; state.params = getParams(); renderParamForm(); toast('已取消编辑，参数未变更'); }
+function readParamForm() {
+  const out = {}, ps = allParams();
+  document.querySelectorAll('[data-pkey]').forEach(el => {
+    const p = ps.find(x => x.key === el.dataset.pkey);
+    if (!p) return;
+    let v;
+    if (p.type === 'bool') v = el.checked;
+    else if (p.type === 'int') v = Math.round(Number(el.value));
+    else if (p.type === 'num') v = Number(el.value);
+    else v = el.value;
+    if (p.type === 'int' || p.type === 'num') {
+      if (!Number.isFinite(v)) v = p.def;
+      if (p.min !== undefined) v = Math.max(p.min, v);
+      if (p.max !== undefined) v = Math.min(p.max, v);
+    }
+    out[p.key] = v;
+  });
+  return out;
+}
+function saveParams() {
+  const before = paramDiff().length;
+  localStorage.setItem(wsParamsKey(), JSON.stringify(readParamForm()));
+  state.params = getParams(); state.paramEdit = false;
+  addParamEvent('保存参数设置，偏离默认项由 ' + before + ' 项调整为 ' + paramDiff().length + ' 项');
+  renderParamForm(); renderDashboard(); toast('参数已保存，下次导入按新参数执行');
+}
+function resetParams() {
+  localStorage.removeItem(wsParamsKey());
+  state.params = getParams(); state.paramEdit = false;
+  addParamEvent('恢复全部参数为默认值');
+  renderParamForm(); renderDashboard(); toast('已恢复默认参数');
+}
+function exportParams() {
+  const cfg = { '批次': 'F502 / J001', '当前车间': workshopName(), '工艺口径版本': (WORKSHOPS.find(w => w.id === state.activeWorkshop) || WORKSHOPS[0]).rules, '车间清单': WORKSHOPS.map(w => w.name), '导出时间': nowStr(),
+    '设备': DEVICES.map(d => ({ '车间': (WORKSHOPS.find(w => w.id === d.ws) || {}).name, '名称': d.name, '参数': d.vals })),
+    '参数': getParams(), '工艺硬口径': LOCKED_RULES };
+  const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'aps_params.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  addParamEvent('导出参数配置 aps_params.json');
+  toast('配置已导出为 aps_params.json');
+}
+function addWorkshop() {
+  const name = prompt('新增车间名称');
+  if (!name || !name.trim()) return;
+  const id = 'ws_' + Date.now();
+  WORKSHOPS.push({ id: id, name: name.trim(), note: '自定义新增车间' });
+  const c = loadCustom(); c.workshops.push({ id: id, name: name.trim(), note: '自定义新增车间' }); saveCustom(c);
+  state.activeWorkshop = id;
+  addParamEvent('新增车间：' + name.trim());
+  renderAll(); toast('已新增车间：' + name.trim());
+}
+function addDevice() {
+  const name = prompt('新增设备名称');
+  if (!name || !name.trim()) return;
+  const id = 'dev_' + Date.now(), vals = {};
+  DEVICE_FIELDS.forEach(f => vals[f.key] = f.def);
+  const d = { id: id, ws: state.activeWorkshop, cat: '设备', name: name.trim(), vals: vals };
+  DEVICES.push(d);
+  const c = loadCustom(); c.devices.push({ id: id, ws: d.ws, cat: d.cat, name: d.name }); c.deviceVals[id] = vals; saveCustom(c);
+  DEVICE_FIELDS.forEach(f => { const p = allParams().find(x => x.key === devKey(d, f.key)); if (p) PARAM_DEFAULTS[devKey(d, f.key)] = f.def; });
+  state.activeParamGroup = 'device';
+  addParamEvent('新增设备：' + name.trim());
+  renderAll(); toast('已新增设备：' + name.trim());
+}
+function renderParamSummary() {
+  const d = paramDiff();
+  $('#paramSummary').innerHTML = d.length
+    ? `当前有 <b>${d.length}</b> 项偏离默认值：` + d.map(x => `${esc(x.label)} ${esc(x.value)}${esc(x.unit)}（默认 ${esc(x.def)}）`).join('；')
+    : '当前全部使用默认参数；点击「修改参数」进入整体编辑状态后可调整。';
+}
+function addParamEvent(text) {
+  const evs = load(LS_PARAM_EVENTS, []);
+  evs.unshift({ text: text, time: nowStr() });
+  localStorage.setItem(LS_PARAM_EVENTS, JSON.stringify(evs.slice(0, 200)));
+}
+function renderLockedRules() {
+  const w = WORKSHOPS.find(x => x.id === state.activeWorkshop) || WORKSHOPS[0];
+  const flag = w.rules === 'nonferrous' ? '<div class="rules-warn">口径待确认：以下条目未完整确定，不得直接套用碳钢管车间工艺规则输出排产结论。</div>' : '';
+  $('#lockedRules').innerHTML = `<div class="locked-list">${flag}${activeRules().map(r => `<div class="locked-item"><span class="lk">🔒</span><span>${esc(r)}</span></div>`).join('')}</div>`;
+}
+
+/* ---------- 原始表导入 ---------- */
+function renderImport() {
+  $('#importGrid').innerHTML = IMPORT_SOURCES.map(s => `<div class="import-card">
+    <h3>${esc(s.name)}</h3>
+    <div class="ic-desc">${esc(s.desc)}</div>
+    <div class="drop" data-src="${s.id}" tabindex="0">
+      <div class="drop-icon">⇩</div>
+      <div class="drop-text">点击选择文件，或拖拽到此处　<b>选择文件</b></div>
+      <div class="drop-file" id="dropfile-${s.id}">当前样本：${esc(s.file)}</div>
+      <input type="file" accept="${s.accept}" hidden id="file-${s.id}">
+    </div>
+    <div class="ic-meta">${esc(s.meta)}</div>
+  </div>`).join('');
+
+  IMPORT_SOURCES.forEach(s => {
+    const drop = $(`.drop[data-src="${s.id}"]`), input = $('#file-' + s.id);
+    drop.addEventListener('click', () => input.click());
+    drop.addEventListener('keydown', e => { if (e.key === 'Enter') input.click(); });
+    ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+    const handle = (f) => {
+      if (!f) return;
+      $('#dropfile-' + s.id).textContent = '已选：' + f.name;
+      state.imports.unshift({ source: s.name, file: f.name, size: f.size, time: nowStr() });
+      localStorage.setItem(LS_IMPORT, JSON.stringify(state.imports));
+      renderImportLog(); toast(s.name + ' 已登记导入：' + f.name);
+    };
+    input.addEventListener('change', e => handle(e.target.files[0]));
+    drop.addEventListener('drop', e => handle(e.dataTransfer.files[0]));
+  });
+  renderImportLog();
+}
+function renderImportLog() {
+  $('#importLog').innerHTML = table(['时间', '原始表', '文件名', '大小', '状态'], state.imports.length
+    ? state.imports.map(i => [esc(i.time), esc(i.source), esc(i.file), fmt(i.size / 1024, 1) + ' KB', tag('已登记', 'info')])
+    : [['—', '尚未导入新文件', '当前展示为 F502 / J001 样本数据', '—', tag('样本', 'gray')]]);
+}
+
+/* ---------- 交付表输出 ---------- */
+function renderOutput() {
+  $('#outputTabs').innerHTML = PIPELINE.map(p => `<div class="stage-tab ${p.id === state.activeStage ? 'active' : ''}" data-stage="${p.id}">${p.order}. ${esc(p.name)}</div>`).join('');
+  document.querySelectorAll('.stage-tab').forEach(t => t.addEventListener('click', () => { state.activeStage = t.dataset.stage; renderOutput(); }));
+  const p = PIPELINE.find(x => x.id === state.activeStage) || PIPELINE[0];
+  $('#outputCards').innerHTML = `<div class="cards">${p.deliverables.map(d => `<div class="card">
+    <div class="card-head"><h3>${esc(d.name)}</h3>${tag(d.tag, 'info')}</div>
+    <div class="card-desc">${esc(d.desc)}</div>
+    <div class="card-actions"><button class="btn btn-primary" data-act="preview" data-name="${esc(d.name)}">预览结构</button><button class="btn" data-act="path" data-name="${esc(d.name)}">复制路径</button></div>
+    <div class="ext-line">扩展点：${esc(d.ext)}</div>
+  </div>`).join('')}</div>`;
+  document.querySelectorAll('[data-act="path"]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText('E:\\AI\\APS\\' + b.dataset.name); toast('已复制路径：' + b.dataset.name); }));
+  document.querySelectorAll('[data-act="preview"]').forEach(b => b.addEventListener('click', () => toast(b.dataset.name + '：当前为本地文件，预览请在 Excel 中打开')));
+}
+
+/* ---------- 工人报工 ---------- */
+function reportKey(r) { return r['设备'] + '|' + r['原料编号'] + '|' + r['刀次']; }
+function remnantKey(r) { return r['设备'] + '|' + r['原料编号']; }
+/* 每根原料只有一根余料：所有下料段切完后剩下的那根，取该原料末刀的剩余长度 */
+function remnantGroups() {
+  const m = {};
+  (activeSeed()['派工明细'] || []).forEach(r => {
+    const k = remnantKey(r);
+    if (!m[k]) m[k] = { '设备': r['设备'], '原料编号': r['原料编号'], '材质': r['材质'], 'd': r['d'], '母料长': r['母料长'], '刀次数': 0, '余料长度': 0 };
+    m[k]['刀次数']++;
+    if (num(r['刀次']) >= m[k]['刀次数']) m[k]['余料长度'] = num(r['剩余长度']);
+  });
+  return Object.keys(m).map(k => ({ ...m[k], key: k }));
+}
+function renderReport() {
+  const devs = [...new Set((activeSeed()['派工明细'] || []).map(r => r['设备']))];
+  $('#reportFilters').innerHTML = `<select id="fDevice"><option value="">全部设备</option>${devs.map(d => `<option ${d === state.reportDevice ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
+    <input type="text" id="fKeyword" placeholder="按原料编号 / 图号筛选" value="${esc(state.reportKeyword)}">
+    <span class="chip" id="fCount"></span>`;
+  $('#fDevice').addEventListener('change', e => { state.reportDevice = e.target.value; renderReport(); });
+  $('#fKeyword').addEventListener('input', e => { state.reportKeyword = e.target.value; renderReportTable(); });
+  renderReportTable();
+}
+function reportRows() {
+  const kw = state.reportKeyword.trim().toLowerCase();
+  return (activeSeed()['派工明细'] || []).filter(r =>
+    (!state.reportDevice || r['设备'] === state.reportDevice) &&
+    (!kw || String(r['原料编号']).toLowerCase().includes(kw) || String(r['图号']).toLowerCase().includes(kw)));
+}
+function renderReportTable() {
+  const rows = reportRows();
+  $('#fCount').textContent = '显示 ' + rows.length + ' 刀次';
+  $('#reportCount').textContent = '共 ' + rows.length + ' 条，已报工 ' + rows.filter(r => state.reports[reportKey(r)]).length + ' 条';
+  const headers = ['设备', '原料编号', '刀次', '图号', '下料长度', '左端', '右端', '朝向', '计划开始', '计划结束', '实际开始', '实际结束', '完工签字', '异常记录', '操作'];
+  const body = rows.map(r => {
+    const k = reportKey(r), cur = state.reports[k] || {};
+    const done = !!state.reports[k];
+    const inp = (f, v, type) => `<input class="report-input" type="${type || 'text'}" data-key="${esc(k)}" data-field="${f}" value="${esc(v || '')}" placeholder="${f === '异常记录' ? '选填' : ''}">`;
+    return `<tr class="${done ? 'done-row' : ''}" data-row="${esc(k)}">
+      <td>${esc(r['设备'])}</td><td>${esc(r['原料编号'])}</td><td>${fmt(num(r['刀次']))}</td><td>${esc(r['图号'])}</td>
+      <td>${fmt(num(r['下料长度']))}</td><td>${esc(r['左端'])}</td><td>${esc(r['右端'])}</td><td>${esc(r['朝向'])}</td>
+      <td>${esc(r['计划开始'])}</td><td>${esc(r['计划结束'])}</td>
+      <td>${inp('实际开始', cur['实际开始'], 'time')}</td><td>${inp('实际结束', cur['实际结束'], 'time')}</td>
+      <td>${inp('完工签字', cur['完工签字'])}</td>
+      <td>${inp('异常记录', cur['异常记录'])}</td>
+      <td><button class="btn ${done ? '' : 'btn-primary'}" data-save="${esc(k)}">${done ? '更新' : '报工'}</button></td></tr>`;
+  });
+  $('#reportTable').innerHTML = `<thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body.join('') || '<tr><td colspan="15" class="empty">没有匹配的刀次</td></tr>'}</tbody>`;
+  document.querySelectorAll('[data-save]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.save, tr = document.querySelector(`tr[data-row="${CSS.escape(k)}"]`);
+    const rec = { time: nowStr() };
+    tr.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
+    state.reports[k] = rec;
+    localStorage.setItem(LS_KEY, JSON.stringify(state.reports));
+    renderReportTable(); renderDashboard(); toast('报工已保存');
+  }));
+  renderRemnantTable();
+}
+
+/* ---------- 余料入库（每根原料一根余料，编号只有一个） ---------- */
+function renderRemnantTable() {
+  const kw = state.reportKeyword.trim().toLowerCase();
+  let gs = remnantGroups();
+  if (state.reportDevice) gs = gs.filter(g => g['设备'] === state.reportDevice);
+  if (kw) gs = gs.filter(g => String(g['原料编号']).toLowerCase().includes(kw));
+  const done = gs.filter(g => state.remnants[g.key]).length;
+  $('#remnantCount').textContent = '共 ' + gs.length + ' 根原料，已登记 ' + done + ' 个余料编号';
+  const headers = ['设备', '原料编号', 'd', '母料长', '刀次数', '末刀剩余长度', '余料入库编号', '操作'];
+  const body = gs.map(g => {
+    const cur = state.remnants[g.key];
+    return `<tr class="${cur ? 'done-row' : ''}" data-rem="${esc(g.key)}">
+      <td>${esc(g['设备'])}</td><td>${esc(g['原料编号'])}</td><td>${esc(g['d'])}</td>
+      <td>${fmt(num(g['母料长']))}</td><td>${g['刀次数']}</td><td>${fmt(num(g['余料长度']))}</td>
+      <td><input class="report-input" data-rem-field="余料入库编号" value="${esc(cur ? cur['余料入库编号'] : '')}" placeholder="一根一个编号"></td>
+      <td><button class="btn ${cur ? '' : 'btn-primary'}" data-remsave="${esc(g.key)}">${cur ? '更新' : '登记'}</button></td></tr>`;
+  });
+  $('#remnantTable').innerHTML = `<thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body.join('') || '<tr><td colspan="8" class="empty">没有匹配的原料</td></tr>'}</tbody>`;
+  document.querySelectorAll('[data-remsave]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.remsave, tr = document.querySelector(`tr[data-rem="${CSS.escape(k)}"]`);
+    const val = tr.querySelector('[data-rem-field="余料入库编号"]').value.trim();
+    if (!val) { toast('请填写余料入库编号'); return; }
+    state.remnants[k] = { '余料入库编号': val, time: nowStr() };
+    localStorage.setItem(LS_REMNANT, JSON.stringify(state.remnants));
+    renderRemnantTable(); renderDashboard(); toast('余料入库编号已登记');
+  }));
+}
+
+/* ---------- 历史记录 ---------- */
+function renderHistory() {
+  const runs = [
+    { title: 'F502 / J001 全流程批次完成', meta: '列准备 → DIN 核算 → APS 排程 → 工人版派工单；遗传算法 48 代，连续 25 代无改进停止', time: '2026-12-09 12:15', dot: 'g' },
+    { title: '工人版派工单规范化命名', meta: 'F502-C-J001管道下料派工单.xlsx 另存，原精简版保留', time: '2026-12-09 16:05', dot: '' },
+    { title: '碳钢管下料全流程技能形成', meta: '四个阶段与两份可执行脚本、四份口径文档合并为单一技能', time: '2026-12-09 16:11', dot: '' },
+    { title: '切割寸径口径更正', meta: '无齿锯只能直切，BE 端面按 PE 规则计；DIN 合计 620.0', time: '2026-12-09 11:40', dot: 'o' }
+  ];
+  const evs = Object.keys(state.reports).map(k => {
+    const [dev, mat, cut] = k.split('|'), r = state.reports[k];
+    return { title: '报工：' + dev + ' / ' + mat + ' 第 ' + cut + ' 刀',
+      meta: '实际 ' + (r['实际开始'] || '—') + '~' + (r['实际结束'] || '—') + ' · 签字 ' + (r['完工签字'] || '—') + (r['异常记录'] ? ' · 异常 ' + r['异常记录'] : ''),
+      time: r.time, dot: 'g' };
+  }).concat(state.imports.map(i => ({ title: '导入：' + i.source, meta: i.file, time: i.time, dot: '' })))
+    .concat(Object.keys(state.remnants).map(k => {
+      const [dev, mat] = k.split('|'), r = state.remnants[k];
+      return { title: '余料入库：' + dev + ' / ' + mat, meta: '余料入库编号 ' + r['余料入库编号'] + '（每根原料一个编号）', time: r.time, dot: 'g' };
+    }))
+    .concat(load(LS_PARAM_EVENTS, []).map(e => ({ title: '参数变更', meta: e.text, time: e.time, dot: 'o' })));
+  const all = evs.concat(runs).sort((a, b) => String(b.time).localeCompare(String(a.time)));
+  $('#historyList').innerHTML = `<div class="timeline">${all.map(e => `<div class="tl-item"><div class="tl-dot ${e.dot}"></div>
+    <div class="tl-body"><div class="tl-title">${esc(e.title)}</div><div class="tl-meta">${esc(e.meta)}</div></div>
+    <div class="tl-time">${esc(e.time)}</div></div>`).join('')}</div>`;
+}
+
+/* ---------- 工序管道 ---------- */
+function renderPipeline() {
+  $('#pipelineList').innerHTML = PIPELINE.map(p => `<div class="pipe-item"><div class="pipe-idx">${p.order}</div>
+    <div class="pipe-main"><div class="pipe-title">${esc(p.name)} ${tag(p.engine, 'info')}</div>
+      <div class="pipe-desc">${esc(p.desc)}</div>
+      <div class="pipe-io">输入：${esc(p.input.join('、'))}　→　输出：${esc(p.output.join('、'))}　·　适用车间：${esc((p.ws || []).map(id => (WORKSHOPS.find(w => w.id === id) || {}).name).join('、'))}</div></div></div>`).join('');
+  $('#extensionSpec').innerHTML = `<div class="spec">
+    新增后续工序（例如坡口、组对、焊接的 APS 排产）只需在 <code>PIPELINE</code> 注册表中追加一个阶段定义，字段为：
+    <code>id</code>、<code>name</code>、<code>engine</code>、<code>order</code>、<code>desc</code>、<code>input</code>、<code>output</code>、<code>deliverables</code>。
+    追加后，交付表输出口会自动出现新阶段的分页与交付项，看板与历史记录通过 <code>SEED</code> 数据层取数，无需改动页面结构。<br>
+    数据约定：全流程以「列已准备工作簿」为统一中间表；APS 结果以 <code>aps_result.json</code> 结构化序列化；
+    派工单的现场签认列是工人报工的数据源，报工记录存浏览器本地存储，键为 <code>${LS_KEY}</code>；
+    余料入库编号按原料一根一个，存于 <code>${LS_REMNANT}</code>，取该原料末刀的剩余长度作为余料长度。<br>
+    口径约定：P 列 DIN 为预估值仅作参考，产能一律用计算 DIN；顺序号仅作执行排序依据，不是日期时间；
+    无齿锯段 BE 按 PE 规则计；新增工序若涉及产能折算，应复用同一套端面规则与最少切割段序口径。<br>
+    参数约定：车间管预制中会变动的参数集中放在 <code>PARAM_GROUPS</code> 注册表，分组为设备与产能、班次与人员、交付与目标、解析规则、求解器；
+    追加一项参数即可在导入页设置区自动生成控件，配置存于 <code>${LS_PARAMS}</code>；不可改的工艺硬口径列在 <code>LOCKED_RULES</code>，改动需走技能口径更新流程。
+  </div>`;
+}
+
+/* ---------- 启动 ---------- */
+document.querySelectorAll('.nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));
+renderAll();

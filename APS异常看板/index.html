@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>作业异常登记与关闭看板</title>
+<style>
+:root{
+  --wecom-blue:#2B7FFF;--wecom-blue-d:#1668DB;--wecom-blue-l:#E8F1FF;--wecom-blue-2:#F3F8FF;
+  --bg:#F5F6F7;--surface:#FFFFFF;--surface-2:#FAFBFC;--surface-3:#F2F4F7;
+  --ink:#1F2329;--ink-2:#4E5969;--ink-3:#86909C;
+  --line:#E5E6EB;--line-2:#EFF0F3;--line-3:#C9CDD4;
+  --green:#00B42A;--green-l:#E8FFEA;--green-d:#009A29;
+  --orange:#FF7D00;--orange-l:#FFF3E8;--orange-d:#D25F00;
+  --red:#F53F3F;--red-l:#FFECE8;--red-d:#CB2634;
+  --shadow:0 1px 3px rgba(31,35,41,.05);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:14px/1.5 "微软雅黑","PingFang SC",-apple-system,BlinkMacSystemFont,sans-serif;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased}
+header{background:var(--surface);color:var(--ink);padding:14px 24px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;border-bottom:1px solid var(--line)}
+header h1{font-size:17px;font-weight:600;color:var(--ink)}
+header .sub{font-size:12px;color:var(--ink-3);margin-left:12px}
+.hd-right{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-3)}
+.who{background:var(--surface);border:1px solid var(--line-3);color:var(--ink);border-radius:4px;padding:5px 9px;width:110px;outline:none}
+.who::placeholder{color:var(--ink-3)}
+.wrap{max-width:1700px;margin:0 auto;padding:16px 20px 40px}
+.cards{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:13px 15px;box-shadow:var(--shadow)}
+.card .lb{font-size:12px;color:var(--ink-3);margin-bottom:6px}
+.card .v{font-size:25px;font-weight:600;line-height:1.1;color:var(--ink)}
+.card .ft{font-size:11px;color:var(--ink-3);margin-top:6px}
+.c-red .v{color:var(--red-d)}.c-amber .v{color:var(--orange-d)}.c-green .v{color:var(--green-d)}.c-blue .v{color:var(--wecom-blue-d)}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:6px;margin-bottom:14px;overflow:hidden;box-shadow:var(--shadow)}
+.panel-h{padding:11px 15px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.panel-h h2{font-size:14px;font-weight:600;color:var(--ink)}
+.panel-b{padding:14px 15px}
+.chart{display:flex;align-items:flex-end;gap:6px;height:150px;padding:8px 4px 0;border-bottom:1px solid var(--line)}
+.chart.solver{height:auto;min-height:230px;align-items:stretch;gap:10px;overflow-x:auto;overflow-y:hidden;padding:8px 4px 10px;border-bottom:1px solid var(--line)}
+.chart.solver .bar-wrap{flex:0 0 76px;width:76px;min-width:76px;justify-content:flex-end;gap:6px;padding-top:2px}
+.chart.solver .bar-stack{height:150px;flex:0 0 150px;overflow:hidden}
+.chart.solver .bar-lb{font-size:11px;line-height:1.25;white-space:normal;overflow:visible;text-overflow:clip;max-width:76px;word-break:break-all;text-align:center;max-height:56px;flex:0 0 56px;display:flex;align-items:flex-start;justify-content:center;color:var(--ink-2)}
+.chart.solver .bar-val{flex:0 0 14px;text-align:center}
+.bar-wrap{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px;min-width:0}
+.bar-stack{width:100%;max-width:48px;display:flex;flex-direction:column-reverse;justify-content:flex-start;height:100%;border-radius:2px 2px 0 0;overflow:hidden;background:var(--surface-3)}
+.seg{width:100%;min-height:0;transition:height .2s}
+.seg-待处理{background:var(--wecom-blue)}.seg-已关闭{background:var(--green)}.seg-已延期{background:var(--orange)}
+.bar-lb{font-size:10px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;text-align:center}
+.bar-val{font-size:10px;color:var(--ink-2);font-weight:600}
+.b-new{background:var(--wecom-blue)}.b-close{background:var(--green)}
+.legend{display:flex;gap:16px;font-size:11px;color:var(--ink-3);margin-top:10px;flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button{font:12px "微软雅黑",sans-serif;border:1px solid var(--line-3);background:var(--surface);color:var(--ink-2);border-radius:4px;padding:6px 12px;cursor:pointer;transition:border-color .15s,color .15s,background .15s}
+button:hover{border-color:var(--wecom-blue);color:var(--wecom-blue);background:var(--wecom-blue-2)}
+button.primary{background:var(--wecom-blue);border-color:var(--wecom-blue);color:#fff;font-weight:500}
+button.primary:hover{background:var(--wecom-blue-d);border-color:var(--wecom-blue-d);color:#fff}
+button.danger{color:var(--red-d);border-color:#F3C6C2}
+button.danger:hover{background:var(--red-l);border-color:var(--red);color:var(--red-d)}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select,textarea{font:12px "微软雅黑",sans-serif;border:1px solid var(--line-3);border-radius:4px;padding:6px 9px;outline:none;background:var(--surface);color:var(--ink)}
+input:focus,select:focus,textarea:focus{border-color:var(--wecom-blue);box-shadow:0 0 0 2px rgba(43,127,255,.12)}
+.search{width:190px}
+.tbl-note{font-size:11px;color:var(--ink-3);background:var(--surface-2);border-bottom:1px solid var(--line);padding:7px 16px;line-height:1.6}
+.tbl-scroll{overflow:auto;max-height:620px}
+table{width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap;table-layout:fixed}
+th{background:var(--surface-3);color:var(--ink-2);font-weight:600;text-align:left;padding:0;position:sticky;top:0;z-index:3;border-bottom:1px solid var(--line-3);border-right:1px solid var(--line)}
+th .thname{display:block;padding:7px 8px 3px}
+th .fbox{padding:0 6px 6px}
+th .fbox input,th .fbox select{width:100%;height:24px;padding:3px 6px;font-size:11px;font-weight:400;background:var(--surface);color:var(--ink-2)}
+th.ckcol{width:36px;text-align:center;z-index:4;padding:8px 4px}
+th.seqcol{width:56px;z-index:4}
+th.seqcol .thname{padding:14px 6px}
+th.opcol{width:52px;text-align:center;z-index:4;padding:8px 4px}
+td{padding:0;border-bottom:1px solid var(--line-2);border-right:1px solid var(--line-2);height:30px;position:relative}
+td.ckcell,td.opcell,td.seqcell{text-align:center;padding:0;background:var(--surface-2);position:sticky;z-index:2;color:var(--ink-3);font-size:11px}
+td.ckcell{left:0}td.opcell{right:0}
+td.seqcell{left:36px;background:var(--surface-2)}
+.cell{padding:6px 8px;height:100%;overflow:hidden;text-overflow:ellipsis;cursor:cell;min-width:0}
+.cell:hover{background:var(--surface-2)}
+.cell.sel{outline:2px solid var(--wecom-blue);outline-offset:-2px;background:var(--wecom-blue-2);z-index:1}
+.cell.editing{padding:0;outline:2px solid var(--wecom-blue);outline-offset:-2px}
+.cell input,.cell select{width:100%;height:28px;border:none;border-radius:0;padding:4px 7px;font-size:12px;background:var(--surface);color:var(--ink)}
+.cell input:focus,.cell select:focus{border:none;outline:none;box-shadow:none}
+.cell.auto{color:var(--ink-3);background:var(--surface-2);cursor:not-allowed}
+tr:hover td:not(.ckcell):not(.opcell):not(.seqcell){background:#F7F9FC}
+tr:hover td .cell.auto{background:var(--surface-2)}
+.badge{display:inline-block;padding:1px 8px;border-radius:3px;font-size:11px;font-weight:500}
+.s-待处理{background:var(--wecom-blue-l);color:var(--wecom-blue-d)}.s-已关闭{background:var(--green-l);color:var(--green-d)}.s-已延期{background:var(--orange-l);color:var(--orange-d)}
+.overdue{color:var(--orange-d);font-weight:600}
+.rowbtn{border:none;background:none;color:var(--wecom-blue);padding:2px 4px;font-size:11px}
+.rowbtn:hover{text-decoration:underline;color:var(--wecom-blue-d);background:none}
+.empty{text-align:center;color:var(--ink-3);padding:34px;font-size:13px}
+.saving{color:var(--wecom-blue);font-size:11px}
+.mask{display:none;position:fixed;inset:0;background:rgba(31,35,41,.35);z-index:20;align-items:center;justify-content:center;padding:20px}
+.mask.on{display:flex}
+.modal{background:var(--surface);border-radius:8px;width:720px;max-width:100%;max-height:88vh;overflow:auto;box-shadow:0 12px 40px rgba(31,35,41,.18)}
+.modal-h{padding:13px 18px;border-bottom:1px solid var(--line);font-weight:600;color:var(--ink);display:flex;justify-content:space-between}
+.modal-b{padding:16px 18px}
+.modal-f{padding:12px 18px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+.fld label{display:block;font-size:11px;color:var(--ink-3);margin-bottom:4px}
+.fld input,.fld select,.fld textarea{width:100%}
+.fld.full{grid-column:1/-1}
+.fld textarea{resize:vertical;min-height:56px}
+.fld .ro{background:var(--surface-2);color:var(--ink-3)}
+.hint{font-size:11px;color:var(--ink-2);line-height:1.7;background:var(--wecom-blue-2);border:1px solid #D6E6FF;border-radius:4px;padding:10px 12px;margin-bottom:12px}
+.paste{width:100%;min-height:130px;font-family:Consolas,monospace;font-size:11px}
+.err{color:var(--red-d);font-size:11px;margin-top:8px;white-space:pre-line}
+.failbox{margin-top:12px;border:1px solid #F3C6C2;border-radius:4px;overflow:hidden}
+.fail-h{background:var(--red-l);color:var(--red-d);font-weight:600;padding:8px 12px;font-size:12px;display:flex;justify-content:space-between;align-items:center}
+.fail-tbl{width:100%;border-collapse:collapse;font-size:11px;white-space:normal}
+.fail-tbl th{background:#FFF5F4;color:var(--red-d);position:static;padding:6px 8px;border-bottom:1px solid #F3C6C2}
+.fail-tbl td{padding:6px 8px;border-bottom:1px solid var(--line-2);height:auto;position:static;vertical-align:top;color:var(--ink-2)}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--ink);color:#fff;padding:10px 16px;border-radius:6px;font-size:12px;z-index:40;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none;box-shadow:var(--shadow)}
+.toast.on{opacity:1;transform:none}
+.toast.bad{background:var(--red-d)}
+.foot{font-size:11px;color:var(--ink-3);text-align:center;margin-top:8px}
+@media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>作业异常登记与关闭看板</h1><span class="sub">管道预制车间 · 日计划滚动工单配套 · 多人共享</span></div>
+  <div class="hd-right"><span>当前登记人</span><input id="who" class="who" placeholder="填你的姓名"><span id="sync">数据已同步</span></div>
+</header>
+
+<div class="wrap">
+  <div class="cards" id="cards"></div>
+
+  <div class="panel">
+    <div class="panel-h"><h2>各解决人处理状态堆积图</h2><span id="solverSum" style="font-size:11px;color:var(--muted)"></span></div>
+    <div class="panel-b"><div class="chart solver" id="chartSolver"></div>
+      <div class="legend" id="legendSolver"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-h"><h2>近 14 天异常趋势（提出 / 关闭）</h2><span id="range" style="font-size:11px;color:var(--muted)"></span></div>
+    <div class="panel-b"><div class="chart" id="chart"></div>
+      <div class="legend"><span><i class="b-new"></i>当日提出</span><span><i class="b-close"></i>当日关闭</span><span id="chartSum" style="margin-left:auto"></span></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-h">
+      <h2>异常明细</h2>
+      <div class="toolbar">
+        <input id="q" class="search" placeholder="搜索管段号/描述/提出人/解决人">
+        <select id="fStatus"><option value="">全部处理状态</option></select>
+        <select id="fCat"><option value="">全部异常大类</option></select>
+        <select id="fSolver"><option value="">全部解决人</option></select>
+        <button id="btnNew" class="primary">＋ 登记异常</button>
+        <button id="btnImport">粘贴 Excel 批量导入</button>
+        <button id="btnClose" class="primary" disabled>批量处理关闭</button>
+        <button id="btnDel" class="danger" disabled>删除</button>
+        <button id="btnExport">导出异常明细</button>
+        <button id="btnTemplate">导出表头模板</button>
+        <button id="btnSync">同步在线表格</button>
+        <button id="btnClearFilter">清空表头筛选</button>
+        <span id="saveTip" class="saving"></span>
+      </div>
+    </div>
+    <div class="tbl-note">像 Excel 一样用：单击选中单元格，双击或直接输入开始编辑，回车 / Tab 移动并自动保存；异常大类为下拉；处理状态由要求完成日期与实际完成日期自动推导、不可手改；可从 Excel 复制一块区域，选中左上角单元格后按 Ctrl+V 批量粘贴；序号与解决天数自动计算、不可改。表头首行每列均为下拉筛选菜单，选项按该列现有数据自动去重，与顶部工具栏并用。</div>
+    <div class="tbl-scroll">
+      <table id="grid"><colgroup id="cg"></colgroup>
+      <thead><tr id="th"></tr></thead><tbody id="tb"></tbody></table>
+      <div id="empty" class="empty" style="display:none">暂无异常记录，点「登记异常」或「粘贴 Excel 批量导入」开始。</div>
+    </div>
+  </div>
+  <div class="foot">数据保存在服务端共享库，多人打开同一地址即可实时看到彼此登记与关闭的结果 · 每 8 秒自动刷新 · 处理状态与解决天数由服务端按日期自动推导</div>
+</div>
+
+<div class="mask" id="mask"><div class="modal">
+  <div class="modal-h"><span id="mTitle">登记异常</span><button onclick="closeModal()" style="border:none;background:none;font-size:18px;cursor:pointer">×</button></div>
+  <div class="modal-b" id="mBody"></div>
+  <div class="modal-f" id="mFoot"></div>
+</div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+let META={fields:[],cats:[],statuses:[]}, ROWS=[], SEL=new Set(), EDIT=null;
+let CUR=null, BUSY=false, DIRTY=false, HF={}, FAILTEXT='';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const me=()=>$('who').value.trim()||'未署名';
+const COLS=[
+ {k:'seq',n:'序号',w:56,t:'auto'},
+ {k:'raise_date',n:'提出日期',w:110,t:'date'},
+ {k:'raiser',n:'提出人',w:90},
+ {k:'pipe_no',n:'管段号',w:110},
+ {k:'cat1',n:'异常大类',w:90,t:'cats'},
+ {k:'cat2',n:'异常小类',w:100},
+ {k:'descr',n:'异常描述',w:220},
+ {k:'solver',n:'解决人',w:100},
+ {k:'due_date',n:'要求完成日期',w:118,t:'date'},
+ {k:'status',n:'处理状态',w:96,t:'auto'},
+ {k:'done_date',n:'实际完成日期',w:118,t:'date'},
+ {k:'solve_days',n:'解决天数',w:84,t:'auto'},
+ {k:'progress',n:'进展',w:200},
+ {k:'note',n:'备注',w:160},
+];
+const F2K={'提出日期':'raise_date','提出人':'raiser','管段号':'pipe_no','异常大类':'cat1','异常小类':'cat2','异常描述':'descr','解决人':'solver','要求完成日期':'due_date','处理状态':'status','实际完成日期':'done_date','解决天数':'solve_days','进展':'progress','备注':'note'};
+const HDROPTS=k=>{
+  if(k==='cat1')return META.cats.slice();
+  if(k==='status')return META.statuses.slice();
+  if(k==='seq')return [];
+  const seen=new Set(),out=[];
+  ROWS.forEach(r=>{
+    const v=normCell(r[k]);
+    if(v&&!seen.has(v)){seen.add(v);out.push(v)}
+  });
+  out.sort((a,b)=>a.localeCompare(b,'zh-CN'));
+  return out;
+};
+function normCell(v){return v==null?'':String(v).trim()}
+function toast(msg,bad){const t=$('toast');t.textContent=msg;t.className='toast on'+(bad?' bad':'');setTimeout(()=>t.className='toast',2200)}
+async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{});return r.json()}
+function today(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`}
+function localNow(){return today()+' '+new Date().toTimeString().slice(0,8)}
+function d10(s){return (s||'').slice(0,10)}
+function disp(r,c){
+  if(c.k==='status')return `<span class="badge s-${esc(r.status)}">${esc(r.status)}</span>`;
+  if(c.k==='due_date'&&r.status==='已延期')return `<span class="overdue">${esc(r.due_date)} ⚠</span>`;
+  return esc(r[c.k]==null?'':r[c.k]);
+}
+
+async function load(){
+  if(BUSY||DIRTY)return;
+  const [m,d]=await Promise.all([api('/api/meta'),api('/api/list?q='+encodeURIComponent($('q').value.trim()))]);
+  META=m; ROWS=d.rows||[];
+  const solvers=[...new Set(ROWS.map(r=>r.solver).filter(Boolean))].sort();
+  const set=(id,arr,label)=>{const e=$(id),v=e.value;e.innerHTML='<option value="">'+label+'</option>'+arr.map(x=>`<option${x===v?' selected':''}>${esc(x)}</option>`).join('')};
+  set('fStatus',META.statuses,'全部处理状态');set('fCat',META.cats,'全部异常大类');set('fSolver',solvers,'全部解决人');
+  render(); $('sync').textContent='已同步 '+localNow().slice(11,19);
+}
+function filtered(){
+  const s=$('fStatus').value,c=$('fCat').value,o=$('fSolver').value;
+  return ROWS.filter(r=>{
+    if(s&&r.status!==s)return false;
+    if(c&&r.cat1!==c)return false;
+    if(o&&r.solver!==o)return false;
+    for(const k in HF){
+      const v=HF[k];if(!v)continue;
+      if(String(r[k]==null?'':r[k])!==v)return false;
+    }
+    return true;
+  });
+}
+function render(){
+  const n=ROWS.length, wait=ROWS.filter(r=>r.status==='待处理').length,
+    closed=ROWS.filter(r=>r.status==='已关闭').length, late=ROWS.filter(r=>r.status==='已延期').length,
+    done=ROWS.filter(r=>r.status==='已关闭'&&r.solve_days!==''&&r.solve_days!=null),
+    avg=done.length?(done.reduce((s,r)=>s+Number(r.solve_days),0)/done.length).toFixed(1):'—';
+  $('cards').innerHTML=[
+    ['异常总数',n,'累计登记记录',''],['待处理',wait,'未到要求完成日期','c-blue'],
+    ['已延期',late,'要求完成日期已过且未完成','c-red'],
+    ['已关闭',closed,'关闭率 '+(n?Math.round(closed/n*100):0)+'% · 平均 '+avg+' 天','c-green'],
+    ['当前筛选行数',filtered().length,'受工具栏与表头筛选共同影响','c-amber'],
+  ].map(([lb,v,ft,c])=>`<div class="card ${c}"><div class="lb">${lb}</div><div class="v">${v}</div><div class="ft">${ft}</div></div>`).join('');
+  drawSolverChart(); drawChart(); renderTable();
+}
+function drawSolverChart(){
+  const names=[...new Set(ROWS.map(r=>(r.solver||'').trim()).filter(Boolean))].sort();
+  const S=META.statuses, data=names.map(nm=>{
+    const rs=ROWS.filter(r=>(r.solver||'').trim()===nm);
+    const o={};S.forEach(s=>o[s]=rs.filter(r=>r.status===s).length);
+    return {nm,o,total:rs.length};
+  });
+  const mx=Math.max(1,...data.map(d=>d.total));
+  $('chartSolver').innerHTML=data.length?data.map(d=>`<div class="bar-wrap">
+    <div class="bar-val">${d.total}</div>
+    <div class="bar-stack">${S.map(s=>`<div class="seg seg-${esc(s)}" style="height:${(d.o[s]||0)/mx*100}%" title="${esc(d.nm)} · ${esc(s)} ${d.o[s]||0} 条"></div>`).join('')}</div>
+    <div class="bar-lb" title="${esc(d.nm)}">${esc(d.nm)}</div></div>`).join(''):'<div class="empty" style="width:100%">暂无解决人数据，登记或导入后自动生成堆积图</div>';
+  $('legendSolver').innerHTML=S.map(s=>`<span><i class="seg-${esc(s)}"></i>${esc(s)}</span>`).join('')+`<span style="margin-left:auto">共 ${names.length} 位解决人 / ${ROWS.length} 条异常</span>`;
+  $('solverSum').textContent=names.length?names.length+' 位解决人':'';
+}
+function drawChart(){
+  const t=new Date(), days=[];
+  for(let i=13;i>=0;i--){const d=new Date(t);d.setDate(d.getDate()-i);days.push(d.toISOString().slice(0,10))}
+  const news={},clo={},valid=Object.fromEntries(days.map(d=>[d,0]));
+  ROWS.forEach(r=>{const a=d10(r.raise_date);if(a in valid)news[a]=(news[a]||0)+1;
+    const b=d10(r.done_date);if(b in valid)clo[b]=(clo[b]||0)+1});
+  const mx=Math.max(1,...days.map(d=>Math.max(news[d]||0,clo[d]||0)));
+  $('chart').innerHTML=days.map(d=>`<div class="bar-wrap"><div class="bar-stack" style="background:none">
+      <div class="bar b-new" style="height:${(news[d]||0)/mx*100}%" title="${d} 提出 ${news[d]||0}"></div>
+      <div class="bar b-close" style="height:${(clo[d]||0)/mx*100}%" title="${d} 关闭 ${clo[d]||0}"></div>
+    </div><div class="bar-lb">${d.slice(5)}</div></div>`).join('');
+  $('range').textContent=days[0]+' ~ '+days[13];
+  $('chartSum').textContent='区间提出 '+days.reduce((s,d)=>s+(news[d]||0),0)+' 条 / 关闭 '+days.reduce((s,d)=>s+(clo[d]||0),0)+' 条';
+}
+function renderTable(){
+  const rows=filtered();
+  $('cg').innerHTML='<col style="width:36px">'+COLS.map(c=>`<col style="width:${c.w}px">`).join('')+'<col style="width:52px">';
+  $('th').innerHTML='<th class="ckcol"><input type="checkbox" id="ckAll"></th>'+COLS.map(c=>{
+    const v=HF[c.k]||'';
+    const opts=HDROPTS(c.k);
+    const box=c.k==='seq'?'':
+      `<div class="fbox"><select data-hf="${c.k}" title="按${esc(c.n)}下拉筛选"><option value="">全部</option>`+
+      opts.map(o=>`<option value="${esc(o)}"${o===v?' selected':''}>${esc(o)}</option>`).join('')+
+      (v&&!opts.includes(v)?`<option value="${esc(v)}" selected>${esc(v)}（当前值）</option>`:'')+
+      `</select></div>`;
+    return `<th${c.k==='seq'?' class="seqcol"':''}><span class="thname">${esc(c.n)}</span>${box}</th>`;
+  }).join('')+'<th class="opcol">操作</th>';
+  $('tb').innerHTML=rows.map(r=>`<tr data-id="${esc(r.id)}">
+    <td class="ckcell"><input type="checkbox" class="ck" data-id="${esc(r.id)}" ${SEL.has(r.id)?'checked':''}></td>
+    ${COLS.map((c,i)=>{
+      const cls=c.k==='seq'?'seqcell':'';
+      return `<td class="${cls}">${c.k==='seq'?esc(r.seq):`<div class="cell${c.t==='auto'?' auto':''}${CUR&&CUR.id===r.id&&CUR.ci===i?' sel':''}" data-id="${esc(r.id)}" data-ci="${i}" data-k="${c.k}" title="${esc(r[c.k]==null?'':r[c.k])}">${disp(r,c)}</div>`}</td>`;
+    }).join('')}
+    <td class="opcell"><button class="rowbtn" onclick="openEdit('${esc(r.id)}')">编辑</button></td>
+  </tr>`).join('');
+  $('empty').style.display=rows.length?'none':'block';
+  $('ckAll').checked=rows.length>0&&rows.every(r=>SEL.has(r.id));
+  const cnt=[...SEL].length;
+  $('btnClose').disabled=!cnt;$('btnDel').disabled=!cnt;
+  $('btnClose').textContent=cnt?`批量处理关闭 (${cnt})`:'批量处理关闭';
+  document.querySelectorAll('.ck').forEach(c=>c.onchange=e=>{e.target.checked?SEL.add(c.dataset.id):SEL.delete(c.dataset.id);renderTable()});
+  $('ckAll').onchange=e=>{rows.forEach(r=>e.target.checked?SEL.add(r.id):SEL.delete(r.id));renderTable()};
+  document.querySelectorAll('#th [data-hf]').forEach(el=>{
+    el.onclick=e=>e.stopPropagation();
+    el.onchange=()=>{HF[el.dataset.hf]=el.value.trim();render()};
+  });
+  bindCells();
+}
+$('btnClearFilter').onclick=()=>{HF={};for(const id of ['fStatus','fCat','fSolver','q'])$(id).value='';render()};
+function bindCells(){
+  document.querySelectorAll('#tb .cell:not(.auto)').forEach(el=>{
+    el.onclick=()=>selectCell(el.dataset.id,+el.dataset.ci);
+    el.ondblclick=()=>startEdit(el);
+  });
+}
+function selectCell(id,ci){
+  CUR={id,ci};
+  document.querySelectorAll('#tb .cell').forEach(e=>e.classList.toggle('sel',e.dataset.id===id&&+e.dataset.ci===ci));
+}
+function startEdit(el){
+  const id=el.dataset.id,ci=+el.dataset.ci,c=COLS[ci];
+  if(c.t==='auto')return;
+  const r=ROWS.find(x=>x.id===id);if(!r)return;
+  selectCell(id,ci);
+  const val=r[c.k]==null?'':r[c.k];
+  let inp;
+  if(c.t==='cats'){
+    inp=`<select>${META.cats.map(o=>`<option${o===val?' selected':''}>${esc(o)}</option>`).join('')}</select>`;
+  }else{
+    inp=`<input type="${c.t==='date'?'date':'text'}" value="${esc(val)}">`;
+  }
+  el.classList.add('editing');el.innerHTML=inp;
+  const f=el.querySelector('input,select');f.focus();if(f.select)f.select();
+  let done=false;
+  const finish=async(ok,move)=>{
+    if(done)return;done=true;
+    const nv=f.value.trim();
+    if(ok&&nv!==String(val))await saveCell(id,c.k,nv,c.t);
+    await reloadQuiet();
+    if(move)moveCursor(id,ci,move);
+  };
+  f.onblur=()=>finish(true,0);
+  f.onkeydown=e=>{
+    if(e.key==='Enter'){e.preventDefault();finish(true,'down')}
+    else if(e.key==='Tab'){e.preventDefault();finish(true,e.shiftKey?'left':'right')}
+    else if(e.key==='Escape'){e.preventDefault();finish(false,0)}
+  };
+  el.onclick=e=>e.stopPropagation();
+}
+async function saveCell(id,k,v,t){
+  DIRTY=true;BUSY=true;$('saveTip').textContent='保存中…';
+  const patch={};patch[Object.keys(F2K).find(f=>F2K[f]===k)]=v;
+  const r=await api('/api/update',{id,patch});
+  BUSY=false;DIRTY=false;
+  $('saveTip').textContent=r.ok?'已保存':'';
+  if(!r.ok)toast((r.errs||['保存失败']).join('\n'),true);
+  setTimeout(()=>{$('saveTip').textContent=''},1800);
+}
+async function reloadQuiet(){
+  const d=await api('/api/list?q='+encodeURIComponent($('q').value.trim()));
+  ROWS=d.rows||[];render();
+}
+function moveCursor(id,ci,dir){
+  const rows=filtered(),ri=rows.findIndex(r=>r.id===id);if(ri<0)return;
+  let nr=ri,nc=ci;
+  if(dir==='down')nr=Math.min(rows.length-1,ri+1);
+  else if(dir==='up')nr=Math.max(0,ri-1);
+  else if(dir==='right'){if(nc<COLS.length-1)nc++;else if(nr<rows.length-1){nr++;nc=1}}
+  else if(dir==='left'){if(nc>1)nc--;else if(nr>0){nr--;nc=COLS.length-1}}
+  while(COLS[nc].t==='auto'&&dir==='right'&&nc<COLS.length-1)nc++;
+  while(COLS[nc].t==='auto'&&dir==='left'&&nc>1)nc--;
+  const nid=rows[nr]&&rows[nr].id;if(!nid)return;
+  selectCell(nid,nc);
+  const el=document.querySelector(`#tb .cell[data-id="${CSS.escape(nid)}"][data-ci="${nc}"]`);
+  if(el){el.scrollIntoView({block:'nearest',inline:'nearest'});if(COLS[nc].t!=='auto')setTimeout(()=>startEdit(el),0)}
+}
+document.addEventListener('keydown',e=>{
+  if(!CUR||BUSY)return;
+  const tag=(e.target.tagName||'').toLowerCase();
+  if(tag==='input'||tag==='select'||tag==='textarea')return;
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='v')return;
+  if(e.key==='Enter'){e.preventDefault();const el=cellEl(CUR.id,CUR.ci);if(el&&COLS[CUR.ci].t!=='auto')startEdit(el)}
+  else if(e.key==='ArrowDown'){e.preventDefault();moveCursor(CUR.id,CUR.ci,'down');renderTable()}
+  else if(e.key==='ArrowUp'){e.preventDefault();moveCursor(CUR.id,CUR.ci,'up');renderTable()}
+  else if(e.key==='ArrowRight'){e.preventDefault();moveCursor(CUR.id,CUR.ci,'right');renderTable()}
+  else if(e.key==='ArrowLeft'){e.preventDefault();moveCursor(CUR.id,CUR.ci,'left');renderTable()}
+  else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+    if(COLS[CUR.ci].t==='auto')return;
+    const el=cellEl(CUR.id,CUR.ci);if(!el)return;
+    startEdit(el);const f=el.querySelector('input');if(f){f.value=e.key;f.focus()}
+  }
+});
+function cellEl(id,ci){return document.querySelector(`#tb .cell[data-id="${CSS.escape(id)}"][data-ci="${ci}"]`)}
+document.addEventListener('paste',async e=>{
+  if(!CUR||BUSY)return;
+  const tag=(e.target.tagName||'').toLowerCase();
+  if(tag==='input'||tag==='select'||tag==='textarea')return;
+  const txt=(e.clipboardData||window.clipboardData).getData('text');
+  if(!txt||!txt.includes('\t')&&!txt.includes('\n'))return;
+  e.preventDefault();
+  const lines=txt.replace(/\r/g,'').split('\n').filter(l=>l.trim());
+  if(!lines.length)return;
+  let start=0;
+  const head=lines[0].split('\t').map(s=>s.replace(/^\ufeff/,'').trim());
+  if(head.some(h=>META.fields.includes(h)))start=1;
+  const colMap=start?head.map(h=>F2K[h]||null):COLS.slice(CUR.ci).map(c=>c.k);
+  const rows=filtered(),ri=rows.findIndex(r=>r.id===CUR.id);if(ri<0)return;
+  const tasks=[];
+  for(let i=start;i<lines.length;i++){
+    const rr=rows[ri+i-start];if(!rr)break;
+    const vals=lines[i].split('\t');
+    const patch={};
+    colMap.forEach((k,j)=>{
+      if(!k||k==='seq'||k==='status'||k==='solve_days'||vals[j]===undefined)return;
+      const f=Object.keys(F2K).find(x=>F2K[x]===k);
+      patch[f]=vals[j].trim();
+    });
+    if(Object.keys(patch).length)tasks.push({id:rr.id,patch});
+  }
+  if(!tasks.length){toast('没有可粘贴的数据',true);return}
+  DIRTY=true;BUSY=true;$('saveTip').textContent=`粘贴保存中 0/${tasks.length}`;
+  let ok=0,fail=[];
+  for(let i=0;i<tasks.length;i++){
+    const r=await api('/api/update',tasks[i]);
+    if(r.ok)ok++;else fail.push(`第${i+1}行 ${(r.errs||['失败']).join('、')}`);
+    $('saveTip').textContent=`粘贴保存中 ${i+1}/${tasks.length}`;
+  }
+  BUSY=false;DIRTY=false;
+  $('saveTip').textContent='';await reloadQuiet();
+  toast(`已粘贴更新 ${ok} 行`+(fail.length?`，${fail.length} 行失败`:''),!!fail.length);
+  if(fail.length)console.warn(fail.join('\n'));
+});
+
+function openModal(title,body,foot){$('mTitle').textContent=title;$('mBody').innerHTML=body;$('mFoot').innerHTML=foot;$('mask').classList.add('on')}
+function closeModal(){$('mask').classList.remove('on');EDIT=null}
+function fld(label,name,val,type='text',full=false,opts=null,readonly=false){
+  const inp=opts?`<select name="${name}"${readonly?' disabled':''}>${opts.map(o=>`<option${o===val?' selected':''}>${esc(o)}</option>`).join('')}</select>`
+    :type==='textarea'?`<textarea name="${name}">${esc(val)}</textarea>`
+    :`<input name="${name}" type="${type}" value="${esc(val)}"${readonly?' readonly class="ro"':''}>`;
+  return `<div class="fld${full?' full':''}"><label>${label}</label>${inp}</div>`;
+}
+function formVals(){const o={};document.querySelectorAll('#mBody [name]').forEach(e=>o[e.name]=e.value.trim());return o}
+function form(rec){
+  const g=k=>rec[k]==null?'':rec[k];
+  return `<div class="grid">
+    ${fld('提出日期 *','提出日期',g('raise_date')||today(),'date')}
+    ${fld('提出人 *','提出人',g('raiser')||me())}
+    ${fld('管段号 *','管段号',g('pipe_no'))}
+    ${fld('异常大类 *','异常大类',g('cat1')||META.cats[0],'text',false,META.cats)}
+    ${fld('异常小类 *','异常小类',g('cat2'))}
+    ${fld('解决人 *','解决人',g('solver'))}
+    ${fld('要求完成日期 *','要求完成日期',g('due_date'),'date')}
+    ${fld('处理状态（自动）','处理状态',g('status')||'待处理','text',false,null,true)}
+    ${fld('实际完成日期','实际完成日期',g('done_date'),'date')}
+    ${fld('解决天数（自动）','解决天数',g('solve_days'),'text',false,null,true)}
+    ${fld('异常描述 *','异常描述',g('descr'),'textarea',true)}
+    ${fld('进展','进展',g('progress'),'textarea',true)}
+    ${fld('备注','备注',g('note'),'textarea',true)}
+  </div><div class="hint">处理状态由服务端自动推导：有实际完成日期为已关闭；要求完成日期已过且未填实际完成日期为已延期；其余为待处理。导入时处理状态可留空，填了也仅做合法性校验、最终仍按日期重算。解决天数 = 实际完成日期 − 提出日期。日期支持 YYYY-MM-DD、YYYY/M/D、11月30日、12/10；不带年份按该条记录提出日期的年份补全，若要求完成月份早于提出月份则按次年（例如 2026-10-23 提出、要求 1月8日 → 2027-01-08），展示与导出统一成 YYYY-MM-DD。</div><div class="err" id="frmErr"></div>`;
+}
+function openNew(){EDIT=null;openModal('登记作业异常',form({}),'<button onclick="closeModal()">取消</button><button class="primary" onclick="saveNew()">提交登记</button>')}
+function openEdit(id){const r=ROWS.find(x=>x.id===id);if(!r)return;EDIT=id;
+  openModal('编辑异常 · '+r.pipe_no,form(r),'<button onclick="closeModal()">取消</button><button class="primary" onclick="saveEdit()">保存修改</button>')}
+async function saveNew(){const v=formVals();v['登记人']=me();delete v['处理状态'];delete v['解决天数'];const r=await api('/api/create',{rec:v});
+  if(!r.ok){$('frmErr').textContent=r.errs.join('\n');return}closeModal();toast('已登记');SEL.clear();await load()}
+async function saveEdit(){const v=formVals();delete v['处理状态'];delete v['解决天数'];const r=await api('/api/update',{id:EDIT,patch:v});
+  if(!r.ok){$('frmErr').textContent=r.errs.join('\n');return}closeModal();toast('已保存');await load()}
+function openImport(){
+  const b=`<div class="hint">从 Excel 直接复制整块区域粘贴到下方（含表头行）。列顺序：<br>
+  <b>${META.fields.join(' / ')}</b><br>
+  以下 8 列导入时不允许为空：提出日期、提出人、管段号、异常大类、异常小类、异常描述、解决人、要求完成日期；缺少任意一列整行都不会导入，并在失败清单里列出具体列名。处理状态可留空，系统按「要求完成日期 / 实际完成日期」自动推导；解决天数可留空，系统自动计算。异常大类限 ${META.cats.join(' / ')}。日期支持 YYYY-MM-DD、YYYY/M/D、11月30日、12/10；不带年份按提出日期年份补全，若要求完成月份早于提出月份则按次年（如 10 月提出、要求 1月8日 → 次年 1 月），展示与导出统一为 YYYY-MM-DD。导入失败的行会完整列出，可一键复制清单。</div>
+  <textarea id="paste" class="paste" placeholder="在此粘贴 Excel 数据（Tab 分隔）"></textarea><div id="impResult"></div><div class="err" id="impErr"></div>`;
+  openModal('粘贴 Excel 批量导入',b,'<button onclick="closeModal()">取消</button><button class="primary" onclick="doImport()">解析并导入</button>');
+}
+async function copyFail(){
+  if(!FAILTEXT)return;
+  try{await navigator.clipboard.writeText(FAILTEXT);toast('失败清单已复制')}
+  catch(e){const t=document.createElement('textarea');t.value=FAILTEXT;document.body.appendChild(t);t.select();document.execCommand('copy');t.remove();toast('失败清单已复制')}
+}
+function renderFail(fail){
+  if(!fail.length)return '';
+  FAILTEXT=['行号\t管段号\t提出日期\t失败原因',...fail.map(f=>`${f.row}\t${f.pipe_no||''}\t${f.raise_date||''}\t${(f.errs||[]).join('；')}`)].join('\n');
+  return `<div class="failbox"><div class="fail-h"><span>未导入成功清单（${fail.length} 行）</span><button onclick="copyFail()">一键复制清单</button></div>
+  <table class="fail-tbl"><thead><tr><th style="width:56px">行号</th><th style="width:120px">管段号</th><th style="width:110px">提出日期</th><th>失败原因</th></tr></thead>
+  <tbody>${fail.map(f=>`<tr><td>${esc(f.row)}</td><td>${esc(f.pipe_no||'')}</td><td>${esc(f.raise_date||'')}</td><td>${esc((f.errs||[]).join('；'))}</td></tr>`).join('')}</tbody></table></div>`;
+}
+async function doImport(){
+  const txt=$('paste').value.replace(/\r/g,'').trim();
+  if(!txt){$('impErr').textContent='请先粘贴数据';return}
+  const lines=txt.split('\n').filter(l=>l.trim()), F=META.fields;
+  let start=0;
+  const head=lines[0].split('\t').map(s=>s.replace(/^\ufeff/,'').trim());
+  if(head[0]===F[0]||head.some(h=>F.includes(h)))start=1;
+  const recs=lines.slice(start).map(l=>{
+    const c=l.split('\t'),o={};
+    const map=start?head.map(h=>F.indexOf(h)):F.map((f,i)=>i);
+    F.forEach((f,i)=>o[f]=(c[map[i]]||'').trim());
+    return o;
+  });
+  if(!recs.length){$('impErr').textContent='没有解析到数据行';return}
+  const r=await api('/api/import',{recs});
+  if(!r.ok){$('impErr').textContent=(r.errs||[]).join('\n');return}
+  $('impResult').innerHTML=`<div class="hint" style="margin:12px 0 0">成功导入 ${r.added} 条${r.failed.length?'，未导入 '+r.failed.length+' 条':''}。</div>`+renderFail(r.failed);
+  $('impErr').textContent='';
+  toast(r.failed.length?`导入完成，${r.failed.length} 行未成功`:`成功导入 ${r.added} 条`,!!r.failed.length);
+  SEL.clear();await load();
+}
+function openClose(){
+  const n=SEL.size;
+  const b=`<div class="hint">将选中的 <b>${n}</b> 条异常补上实际完成日期（今天），处理状态会自动变为「已关闭」。已有实际完成日期的记录不重复修改。</div>
+    <div class="grid">${fld('统一进展说明（可选，追加到进展列）','note','','textarea',true)}${fld('统一解决人（可选，留空则保留原值）','owner','')}</div><div class="err" id="clErr"></div>`;
+  openModal('批量处理关闭',b,'<button onclick="closeModal()">取消</button><button class="primary" onclick="doClose()">确认关闭</button>');
+}
+async function doClose(){
+  const note=document.querySelector('#mBody [name=note]').value.trim(),owner=document.querySelector('#mBody [name=owner]').value.trim();
+  const r=await api('/api/close',{ids:[...SEL],note,owner});
+  if(!r.ok){$('clErr').textContent=r.errs.join('\n');return}
+  closeModal();toast(`已关闭 ${r.closed} 条`);SEL.clear();await load();
+}
+async function doDel(){
+  if(!confirm(`确认删除选中的 ${SEL.size} 条异常记录？删除后不可恢复。`))return;
+  const r=await api('/api/delete',{ids:[...SEL]});
+  if(r.ok){toast('已删除');SEL.clear();await load()}
+}
+$('btnNew').onclick=openNew;$('btnImport').onclick=openImport;
+$('btnClose').onclick=openClose;$('btnDel').onclick=doDel;
+$('btnExport').onclick=()=>location.href='/api/export';
+$('btnTemplate').onclick=()=>location.href='/api/template';
+$('btnSync').onclick=async()=>{const b=$('btnSync');b.disabled=true;b.textContent='同步中…';toast('正在读取在线表格并同步');try{const r=await api('/api/sync_online',{});if(!r.ok){toast((r.errs||['同步失败']).join('\n'),true);return}const f=(r.failed||[]).length;toast(`同步完成：新增 ${r.added||0} 条，更新 ${r.updated||0} 条，未变 ${r.unchanged||0} 条${f?'，失败 '+f+' 条':''}`,!!f);await load()}catch(e){toast('同步失败：'+(e.message||e),true)}finally{b.disabled=false;b.textContent='同步在线表格'}};
+['q','fStatus','fCat','fSolver'].forEach(id=>$(id).addEventListener('input',render));
+$('who').value=localStorage.getItem('aps_who')||'';
+$('who').addEventListener('change',e=>localStorage.setItem('aps_who',e.target.value.trim()));
+$('mask').onclick=e=>{if(e.target===$('mask'))closeModal()};
+load();setInterval(load,8000);
+</script>
+</body>
+</html>

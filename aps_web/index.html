@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>碳钢管下料全流程 · APS 工作台</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">APS</div>
+      <div>
+        <div class="brand-title">下料全流程工作台</div>
+        <div class="brand-sub">F502 · 集萃502 · J001</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav">
+      <div class="nav-group">工作台</div>
+      <a class="nav-item active" data-view="dashboard"><span class="ni">▦</span>看板</a>
+      <a class="nav-item" data-view="import"><span class="ni">⇩</span>原始表导入</a>
+      <a class="nav-item" data-view="output"><span class="ni">⇧</span>交付表输出</a>
+      <div class="nav-group">执行</div>
+      <a class="nav-item" data-view="report"><span class="ni">✎</span>工人报工</a>
+      <a class="nav-item" data-view="history"><span class="ni">◷</span>历史记录</a>
+      <div class="nav-group">扩展</div>
+      <a class="nav-item" data-view="pipeline"><span class="ni">⌘</span>工序管道</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="foot-label">当前批次</div>
+      <div class="foot-value" id="footBatch">F502 / J001</div>
+      <div class="foot-status"><i></i><span id="footStatus">已加载样本数据</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <div class="crumb" id="crumb">工作台 / 看板</div>
+        <h1 id="viewTitle">看板</h1>
+      </div>
+      <div class="top-actions">
+        <div class="ws-switch"><span class="ws-switch-label">车间</span><select id="topWsSelect"></select></div>
+        <span class="chip" id="chipStage">工序：切割下料</span>
+        <span class="chip chip-blue" id="chipDate">班次日 2026-12-09</span>
+      </div>
+    </header>
+
+    <section class="view active" id="view-dashboard">
+      <div class="kpis" id="kpis"></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>设备负荷</h2><span class="panel-note">按计划工时 / 可用窗口</span></div>
+          <div id="deviceLoad"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>托盘齐套</h2><span class="panel-note">齐套时间 vs 需求时间</span></div>
+          <div id="trayStatus"></div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>硬约束校验 C0-C8</h2><span class="panel-note" id="constraintNote"></span></div>
+          <div id="constraints"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>报工进度</h2><span class="panel-note">已报工刀次 / 总刀次</span></div>
+          <div id="progressPanel"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-import">
+      <div class="lead">
+        两个原始表是全流程的输入。导入后按工序管道依次执行：列准备 → DIN 核算 → APS 排程 → 派工单生成。
+        下方参数设置用于配置车间管预制中会变动的参数与规则；当前为浏览器本地演示，实际计算由对应工序引擎执行。
+      </div>
+      <div class="import-grid" id="importGrid"></div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>参数设置</h2>
+          <span class="panel-note">车间参数独立作用域，默认只读，点击「修改参数」进入整体编辑态</span>
+        </div>
+        <div class="param-bar">
+          <div class="stage-tabs" id="paramTabs"></div>
+          <div class="param-actions" id="editBar"></div>
+        </div>
+        <div class="workshop-bar" id="workshopBar"></div>
+        <div id="paramForm"></div>
+        <div class="param-summary" id="paramSummary"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>工艺硬口径（锁定）</h2>
+          <span class="panel-note">不可在本页设置，改动需走技能口径更新流程</span>
+        </div>
+        <div id="lockedRules"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>导入登记</h2><span class="panel-note">本次会话内的导入流水</span></div>
+        <div id="importLog"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-output">
+      <div class="lead">
+        交付表按工序阶段分组展示。每个交付项都带「扩展点」标记，说明后续工序接入时需要替换或补充的内容。
+      </div>
+      <div class="stage-tabs" id="outputTabs"></div>
+      <div id="outputCards"></div>
+    </section>
+
+    <section class="view" id="view-report">
+      <div class="lead">
+        工人按刀次回报实际开始、实际结束、完工签字与异常记录；每根原料只有一根余料，即所有下料段切完后剩下的那根，余料入库编号按原料登记一次。
+        报工记录写入浏览器本地存储，刷新后保留。
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>报工筛选</h2><span class="panel-note">按设备定位到刀次与原料</span></div>
+        <div class="filters" id="reportFilters"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>刀次报工表</h2><span class="panel-note" id="reportCount"></span></div>
+        <div class="table-wrap"><table id="reportTable"></table></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>余料入库登记</h2><span class="panel-note" id="remnantCount"></span></div>
+        <div class="table-wrap"><table id="remnantTable"></table></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-history">
+      <div class="lead">
+        记录批次运行、报工、余料登记与参数变更事件。批次运行记录为样本数据，其余事件由本页实时追加。
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>运行与事件流水</h2><span class="panel-note">最近在前</span></div>
+        <div id="historyList"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-pipeline">
+      <div class="lead">
+        工序管道注册表是扩展性的核心。新增后续工序（如坡口、组对、焊接）只需注册一个阶段定义，
+        看板、交付输出口、历史记录会自动跟随，不需要改动页面结构。
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>已注册工序阶段</h2><span class="panel-note">按顺序串联执行</span></div>
+        <div id="pipelineList"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>扩展约定</h2><span class="panel-note">新增阶段的最小接口</span></div>
+        <div id="extensionSpec"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="seed.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
