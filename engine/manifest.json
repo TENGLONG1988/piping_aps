@@ -1,0 +1,11 @@
+{
+  "engine_version": "1.0.0",
+  "note": "引擎执行清单。stages 与 spec/pipeline.json 对应；golden 为引擎复现目标，数值来自 F502 实测样本。",
+  "stages": ["column-prep", "din-calc", "aps-schedule", "worker-sheet"],
+  "implemented": ["column-prep", "din-calc"],
+  "pending": ["aps-schedule", "worker-sheet"],
+  "golden_targets": {
+    "column-prep": {"O_rows": 208, "T_rows": 208, "U_rows": 208, "fail_lists_empty": true},
+    "din-calc": {"rows": 208, "groups": 21, "din_sum": 620.0, "saw_rows": 168, "plasma_rows": 40}
+  }
+}

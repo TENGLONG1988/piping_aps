@@ -127,16 +127,59 @@ git clone https://gitee.com/tenglongwang/piping_aps.git
 
 网页报工示例：种子数据 137 刀次归到 15 根原料，例如 4P1202794 共 3 刀、余料 2805；4P1202662 共 1 刀、余料 1141；4P1202664 共 2 刀、余料 5；4P1202665 共 13 刀、余料 1182。余料入库编号按原料一个，不按刀次各填一个。
 
-## 6. 边界说明
+## 6. 单一事实来源与准确性保障
+
+规则散落在多处必然产生偏差，因此本项目把口径收敛到 `spec/` 三份机器可读定义，其余各处均从它派生。
+
+| 文件 | 内容 |
+|---|---|
+| `spec/rules.json` | 列位表、解析规则、DIN 与端面口径、C0-C8 硬约束、G1-G5 软目标、余料与派工单口径、校验清单、F502 黄金样本数值 |
+| `spec/workshops.json` | 设备字段模板、五组参数定义与默认值、双车间台账与按车间区分的锁定口径 |
+| `spec/pipeline.json` | 四阶段工序管道、输入输出契约、适用车间、引擎标识与扩展约定 |
+
+派生关系：`tools/build_spec.py` 从 `spec/` 生成 `tools/generated/` 下六份网页注册表片段；`engine/` 下脚本运行时读取 `spec/rules.json`，不再硬编码列位与阈值；`aps_web/app.js` 的注册表与生成片段一致。改动工艺口径只改 `spec/` 并重新生成，下游自动同步。
+
+### 引擎
+
+`engine/` 是可执行的四阶段管道，统一入口 `python -m engine`：
+
+```bash
+python -m engine status                      # 查看已实现与待实现阶段
+python -m engine run column-prep --nesting <原始表> --tray <托盘需求计划> --output <列已准备.xlsx>
+python -m engine run din-calc --working <列已准备.xlsx> --output <DIN已计算.xlsx> --ledger <DIN核算清单.xlsx>
+python -m engine verify-golden               # 用 F502 样本复现已实现阶段
+```
+
+已实现列准备与 DIN 核算两阶段，均从 `spec/rules.json` 读取列位、NPS 正则、表头行、托盘号长度、分流阈值与枚举上限。`aps-schedule` 与 `worker-sheet` 两阶段目前只有口径文档与实测样本，尚未有可执行脚本，在 `engine/manifest.json` 中标记为待实现。
+
+### 准确性四道闸
+
+```bash
+python tools/check_all.py
+```
+
+| 闸 | 检查内容 |
+|---|---|
+| 1 | `spec/` 三份定义内部一致，且参数默认值与 rules 口径一致 |
+| 2 | 拿 F502 样本实际重跑引擎，与黄金样本数值比对 |
+| 3 | 对复现产物做不变量断言：母料长度守恒、DIN 等于承担次数乘 d、设备分流符合阈值、余料按原料一根 |
+| 4 | 网页六处注册表与 `spec/` 生成片段逐一致 |
+
+`tools/build_spec.py --check` 可单独跑闸 1；`tools/check_invariants.py`、`tools/check_web_spec.py` 分别对应闸 3、闸 4。四道闸全部通过才算改动可信。当前状态为 4/4 通过。
+
+## 7. 边界说明
 
 - `aps_web/` 是浏览器本地演示：导入与参数改动只影响本页展示与导出的 `aps_params.json`，不会真正触发列准备、DIN 核算、APS 排程的引擎重算。真正的口径与执行脚本落在「碳钢管下料全流程」技能中，本仓库交付的是口径样本与网页工作台。
 - 有色金属管车间是独立作用域，工艺口径与碳钢管车间不完全一致且标注为待确认，页面明确显示「暂无排产数据」，不能据此输出该车间正式排产结论。
 - 作业异常看板是轻量本地服务，无账号体系与权限控制，靠「当前登记人」自报姓名留痕，删除为物理删除且不留操作日志；适合车间内部局域网试用。在线表格同步只从在线表格到看板，不回写在线表格。
 - 仓库中的 `F502-C-J001管道下料派工单.xlsx` 是早期定稿下发版，余料入库编号仍是每刀次行都有且全为空；按现行口径应只在原料块首行填一次，重出时需按新口径调整。
 
-## 7. 目录结构
+## 8. 目录结构
 
 ```
+spec/                        单一事实来源：rules.json / workshops.json / pipeline.json
+tools/                       生成器与四道闸校验脚本，generated/ 为派生注册表片段
+engine/                      可执行引擎（已实现列准备、DIN 核算）
 aps_web/                     APS 网页工作台（静态页面，直接打开 index.html）
 APS异常看板/                  作业异常本地看板（Python 3 服务 + 批处理脚本）
 F502套料清单J001.xls          原始套料清单
