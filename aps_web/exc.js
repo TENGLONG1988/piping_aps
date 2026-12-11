@@ -372,17 +372,16 @@ const EXC = (function () {
   /* ---------- 弹窗 ---------- */
   function closeModal() { $('excMask').classList.remove('active'); }
   function openForm(rec, edit) {
-    const f = ST.meta.fields || Object.keys(F2K);
+    const f = (ST.meta.fields || Object.keys(F2K)).filter(k => k !== '处理状态' && k !== '解决天数');
     $('excModalTitle').textContent = edit ? '编辑异常' : '登记异常';
     $('excModalBody').innerHTML = f.map(k => {
       const v = rec ? (rec[F2K[k]] || '') : (k === '提出日期' ? new Date().toISOString().slice(0,10) : (k === '提出人' ? who() : ''));
-      const ro = ['处理状态','解决天数'].indexOf(k) >= 0;
       const req = REQUIRED.indexOf(k) >= 0;
       const lab = k + (req ? ' *' : '');
       if (k === '异常大类') return '<label>' + lab + '<select data-f="' + esc(k) + '">' + (ST.meta.cats||[]).map(o => '<option' + (o===v?' selected':'') + '>' + esc(o) + '</option>').join('') + '</select></label>';
-      if (k === '异常描述' || k === '进展' || k === '备注') return '<label class="full">' + lab + '<textarea data-f="' + esc(k) + '"' + (ro?' readonly':'') + '>' + esc(v) + '</textarea></label>';
-      return '<label>' + lab + '<input data-f="' + esc(k) + '" value="' + esc(v) + '"' + (ro?' readonly':'') + '></label>';
-    }).join('');
+      if (k === '异常描述' || k === '进展' || k === '备注') return '<label class="full">' + lab + '<textarea data-f="' + esc(k) + '">' + esc(v) + '</textarea></label>';
+      return '<label>' + lab + '<input data-f="' + esc(k) + '" value="' + esc(v) + '"' + (k === '提出日期' || k === '要求完成日期' || k === '实际完成日期' ? ' type="date"' : '') + '></label>';
+    }).join('') + '<div class="exc-form-note">处理状态、解决天数由提出/完成日期自动推导，无需填写。</div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excSaveBtn">' + (edit?'保存':'登记') + '</button>';
     $('excSaveBtn').onclick = async () => {
       const rec2 = {};
@@ -510,12 +509,18 @@ const EXC = (function () {
     $('excMask').classList.add('active');
   }
   function openClose() {
+    const today = new Date().toISOString().slice(0,10);
     $('excModalTitle').textContent = '批量处理关闭';
-    $('excModalBody').innerHTML = '<label>统一解决人<input id="excOwner" placeholder="可留空"></label><label class="full">统一进展说明<textarea id="excNote"></textarea></label>';
+    $('excModalBody').innerHTML =
+      '<label>实际完成日期<input id="excDoneDate" type="date" value="' + today + '"></label>' +
+      '<label>统一解决人<input id="excOwner" placeholder="可留空"></label>' +
+      '<label class="full">统一进展说明<textarea id="excNote" placeholder="可留空，将追加到各记录进展"></textarea></label>' +
+      '<label class="full">统一备注<textarea id="excRemark" placeholder="可留空，将追加到各记录备注"></textarea></label>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excCloseGo">确认关闭</button>';
     $('excCloseGo').onclick = async () => {
       try {
-        const j = await api('close', {ids:[...ST.sel], note:$('excNote').value.trim(), owner:$('excOwner').value.trim()});
+        const j = await api('close', {ids:[...ST.sel], note:$('excNote').value.trim(), owner:$('excOwner').value.trim(),
+          done_date:$('excDoneDate').value.trim(), remark:$('excRemark').value.trim()});
         ST.sel.clear(); closeModal(); await loadRows(); renderGrid(); renderOverview(); toast('已关闭 ' + j.closed + ' 条');
       } catch(e) { toast('关闭失败：' + e.message, true); }
     };

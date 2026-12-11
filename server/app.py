@@ -287,6 +287,8 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/exc/close':
             ids = b.get('ids', [])
             note, solver = exc.norm(b.get('note')), exc.norm(b.get('owner'))
+            remark = exc.norm(b.get('remark'))
+            done_date = exc.norm(b.get('done_date')) or exc.now()[:10]
             if not ids:
                 return self.send_json({'ok': False, 'errs': ['未选择记录']}, 400)
             qs = ','.join('?' * len(ids))
@@ -297,9 +299,11 @@ class Handler(BaseHTTPRequestHandler):
                 base = exc.row_to_dict(r)
                 if base.get('done_date'):
                     continue
-                patch = {'实际完成日期': exc.now()[:10]}
+                patch = {'实际完成日期': done_date}
                 if note:
                     patch['进展'] = (exc.norm(base.get('progress', '')) + '；' + note).strip('；')
+                if remark:
+                    patch['备注'] = (exc.norm(base.get('note', '')) + '；' + remark).strip('；')
                 if solver:
                     patch['解决人'] = solver
                 exc.update_row(c, r[0], patch, self.who(), rbatch)

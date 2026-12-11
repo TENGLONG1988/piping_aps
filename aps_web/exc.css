@@ -112,6 +112,7 @@ table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-sp
 .exc-modal-b input,.exc-modal-b select,.exc-modal-b textarea{border:1px solid var(--line);border-radius:6px;
   padding:7px 9px;font-size:12px;color:var(--ink)}
 .exc-modal-b textarea{min-height:64px;resize:vertical}
+.exc-form-note{grid-column:1/-1;font-size:11px;color:var(--ink-3);margin-top:2px}
 .exc-modal-b input:focus,.exc-modal-b textarea:focus{outline:none;border-color:var(--blue)}
 .exc-modal-f{padding:12px 18px;border-top:1px solid var(--line-2);display:flex;justify-content:flex-end;gap:8px}
 .exc-fail{max-height:240px;overflow:auto;font-size:12px;color:var(--ink-2);line-height:1.8}
