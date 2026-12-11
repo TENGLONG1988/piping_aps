@@ -225,12 +225,17 @@
     {
       "method": "POST",
       "path": "/api/exc/import",
-      "desc": "按表头名批量导入（粘贴），8 列必填"
+      "desc": "按表头名批量导入（粘贴），8 列必填；返回逐行导入结果 report"
     },
     {
       "method": "POST",
       "path": "/api/exc/import_xlsx",
-      "desc": "上传填写后的全表头空表 xlsx，按表头名批量导入"
+      "desc": "上传填写后的全表头空表 xlsx，按表头名批量导入；返回逐行导入结果 report"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/report_xlsx",
+      "desc": "导出导入报错详表 xlsx：原表头+导入结果列，失败原因红字"
     },
     {
       "method": "POST",

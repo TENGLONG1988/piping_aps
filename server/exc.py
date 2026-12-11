@@ -284,9 +284,10 @@ def build_template_xlsx():
     return make_xlsx([('异常明细', xml), ('填写说明', note)])
 
 
-def parse_xlsx_records(data, sheet_name='异常明细'):
-    """解析填写后的 xlsx：首行表头按中文名映射到 F2K，跳过全空行。
-    日期单元格归一为 YYYY-MM-DD；未知表头忽略，避免误写入。"""
+def parse_xlsx(data, sheet_name='异常明细'):
+    """解析填写后的 xlsx，返回 (head, rows, recs)。
+    head/rows 保留用户原始填写（含序号列、未知列），recs 按表头名映射供入库。
+    三者逐行对齐、跳过全空行；日期单元格归一为 YYYY-MM-DD。"""
     import openpyxl
     from datetime import datetime as _dt, date as _date
     wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
@@ -302,14 +303,21 @@ def parse_xlsx_records(data, sheet_name='异常明细'):
             if isinstance(v, _date):
                 return v.isoformat()
             return norm(v)
-        recs = []
+        rows, recs = [], []
         for r in it:
-            rec = {h: cell(v) for h, v in zip(head, r) if h in F2K}
+            cells = [cell(v) for v in r]
+            rec = {h: cells[i] for i, h in enumerate(head) if h in F2K}
             if any(rec.values()):
+                rows.append(cells)
                 recs.append(rec)
-        return recs
+        return head, rows, recs
     finally:
         wb.close()
+
+
+def parse_xlsx_records(data, sheet_name='异常明细'):
+    """兼容旧调用：只取入库记录。"""
+    return parse_xlsx(data, sheet_name)[2]
 
 
 def bulk_insert(c, recs, creator):
@@ -332,3 +340,43 @@ def bulk_insert(c, recs, creator):
             fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')), 'errs': [str(e)]})
     c.commit()
     return ok, fail
+
+
+def build_report(head, rows, fail):
+    """构造报错详表数据：导入原表头 + 「导入结果」列。
+    成功行填「导入成功」，失败行填校验原因；fail 为 bulk_insert 返回的失败列表，
+    其 row 为 1-based 记录序号，与 rows 逐行对齐。"""
+    reasons = {f['row']: '、'.join(f.get('errs', [])) for f in fail}
+    out_head = list(head) + ['导入结果']
+    out_rows = []
+    for i, cells in enumerate(rows, start=1):
+        reason = reasons.get(i)
+        out_rows.append(list(cells) + [('失败：' + reason) if reason else '导入成功'])
+    fail_idx = [i - 1 for i in sorted(reasons)]  # 0-based 数据行索引
+    return {'head': out_head, 'rows': out_rows, 'fail_idx': fail_idx}
+
+
+def build_report_xlsx(report):
+    """用 openpyxl 生成报错详表：失败行的「导入结果」单元格红字，成功绿字。"""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = '导入报错详表'
+    head = report.get('head') or []
+    ws.append(head)
+    fail_idx = set(report.get('fail_idx') or [])
+    for c in ws[1]:
+        c.font = Font(bold=True, color='FFFFFFFF')
+        c.fill = PatternFill('solid', fgColor='FF2B7FFF')
+    for i, row in enumerate(report.get('rows') or []):
+        ws.append(row)
+        cell = ws.cell(row=i + 2, column=len(head))
+        cell.font = Font(color='FFF53F3F', bold=True) if i in fail_idx else Font(color='FF00B42A')
+        cell.alignment = Alignment(wrap_text=True, vertical='top')
+    for j, h in enumerate(head, start=1):
+        ws.column_dimensions[col_letter(j)].width = XLSX_WIDTHS.get(h, 20)
+    ws.freeze_panes = 'A2'
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

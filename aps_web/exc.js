@@ -29,7 +29,7 @@ const EXC = (function () {
     '解决人','要求完成日期','实际完成日期','进展','备注'];
   const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
-    view:'overview',cloud:false,who:'',timer:null};
+    view:'overview',cloud:false,who:'',timer:null,report:null};
 
   async function api(path, body) {
     const opt = body === undefined ? {} :
@@ -262,9 +262,33 @@ const EXC = (function () {
     $('excMask').classList.add('active');
   }
   function showImportResult(j) {
-    $('excFail').innerHTML = '<div>成功导入 ' + j.added + ' 行；失败 ' + (j.failed||[]).length + ' 行。</div>' +
-      (j.failed||[]).map(f => '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no||'') + '：' + esc((f.errs||[]).join('、')) + '</div>').join('');
+    ST.report = j.report || null;
+    const fails = j.failed || [];
+    let html = '<div>成功导入 ' + j.added + ' 行；失败 ' + fails.length + ' 行。</div>';
+    if (fails.length) {
+      html += '<div class="exc-fail-list">' + fails.map(f =>
+        '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no||'') + '：' + esc((f.errs||[]).join('、')) + '</div>').join('') + '</div>';
+    }
+    if (ST.report && (ST.report.rows||[]).length) {
+      html += '<div class="exc-report-bar"><button class="btn" id="excReportBtn">导出报错详表</button></div>';
+    }
+    $('excFail').innerHTML = html;
+    const btn = $('excReportBtn');
+    if (btn) btn.onclick = downloadReport;
     toast('导入完成');
+  }
+  async function downloadReport() {
+    if (!ST.report) { toast('暂无报错详表', true); return; }
+    try {
+      const r = await fetch('/api/exc/report_xlsx', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({report: ST.report})});
+      if (!r.ok) { const j = await r.json().catch(()=>({})); throw new Error(j.error || ('HTTP ' + r.status)); }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = '异常导入报错详表.xlsx'; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('已导出报错详表');
+    } catch (e) { toast('导出失败：' + e.message, true); }
   }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
@@ -275,9 +299,10 @@ const EXC = (function () {
       if (!txt) { toast('请先粘贴数据', true); return; }
       const lines = txt.split('\n').filter(Boolean).map(l => l.split('\t'));
       const head = lines.shift().map(x=>x.trim());
-      const recs = lines.map(l => { const o = {}; head.forEach((h,i) => { if (F2K[h]) o[h] = (l[i]||'').trim(); }); return o; });
+      const rows = lines.map(l => head.map((_, i) => (l[i]||'').trim()));
+      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { if (F2K[h]) o[h] = cells[i]; }); return o; });
       try {
-        const j = await api('import', {recs: recs});
+        const j = await api('import', {recs: recs, head: head, rows: rows});
         await loadRows(); fillFilters(); renderGrid(); renderOverview();
         showImportResult(j);
       } catch (e) { toast('导入失败：' + e.message, true); }
@@ -300,7 +325,7 @@ const EXC = (function () {
         if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
         await loadRows(); fillFilters(); renderGrid(); renderOverview();
         showImportResult(j);
-      } catch (e) { $('excFail').innerHTML = '<div>导入失败：' + esc(e.message) + '</div>'; toast('导入失败', true); }
+      } catch (e) { $('excFail').innerHTML = '<div class="exc-fail-list">导入失败：' + esc(e.message) + '</div>'; toast('导入失败', true); }
     };
     $('excMask').classList.add('active');
   }

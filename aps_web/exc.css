@@ -79,4 +79,7 @@ table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-sp
 .exc-modal-b input:focus,.exc-modal-b textarea:focus{outline:none;border-color:var(--blue)}
 .exc-modal-f{padding:12px 18px;border-top:1px solid var(--line-2);display:flex;justify-content:flex-end;gap:8px}
 .exc-fail{max-height:240px;overflow:auto;font-size:12px;color:var(--ink-2);line-height:1.8}
+.exc-fail-list{color:var(--red);font-weight:600}
+.exc-fail-list div{padding-left:10px}
+.exc-report-bar{margin-top:10px}
 .exc-foot{font-size:11px;color:var(--ink-3);padding:6px 0}
