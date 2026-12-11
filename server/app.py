@@ -212,15 +212,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'fields': exc.FIELDS, 'cats': exc.CAT1, 'statuses': exc.STATUS})
         if p == '/api/exc/list':
             return self.send_json({'ok': True, 'rows': exc.all_rows(c, (q.get('q') or [''])[0])})
+        if p == '/api/exc/rules':
+            rules, rule_on = exc.get_rules(c)
+            return self.send_json({'ok': True, 'enabled': rule_on,
+                                   'rules': sorted((a, b) for a, bs in rules.items() for b in bs)})
         if p == '/api/exc/export':
             return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
         if p == '/api/exc/template':
-            return self.send_xlsx(exc.build_template_xlsx(), '异常全表头空表.xlsx')
+            return self.send_xlsx(exc.build_template_xlsx(c), '异常全表头空表.xlsx')
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def exc_post(self, p, b, c, who):
         INS = 'INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         UPD = 'UPDATE exceptions SET raise_date=?,raiser=?,pipe_no=?,cat1=?,cat2=?,descr=?,solver=?,due_date=?,status=?,done_date=?,solve_days=?,progress=?,note=?,creator=?,created_at=?,updated_at=? WHERE id=?'
+        if p == '/api/exc/rules':
+            try:
+                n = exc.set_rules(c, [tuple(x) for x in (b.get('rules') or [])])
+            except ValueError as e:
+                return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
+            return self.send_json({'ok': True, 'count': n,
+                                   'enabled': n > 0,
+                                   'note': ('已启用填写规范，新导入必须遵循；清空全部规范即可关闭校验' if n else '规范已清空，导入不再限制小类')})
         if p == '/api/exc/create':
             rec = b.get('rec', {})
             errs = exc.validate(rec, require_all=True)

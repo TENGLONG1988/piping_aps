@@ -16,6 +16,7 @@ STATUS = ['待处理', '已关闭', '已延期']
 CAT1 = ['人', '机', '料', '法', '环', '测', '预警']
 IMPORT_REQUIRED = ['提出日期', '提出人', '管段号', '异常大类', '异常小类',
                    '异常描述', '解决人', '要求完成日期']
+RULE_OWNER = '余振华'  # 填写规范维护人：导入被规范拦截时报错提示联系人
 F2K = dict(zip(FIELDS, COLS))
 LOCK = threading.Lock()
 
@@ -122,8 +123,38 @@ CREATE TABLE IF NOT EXISTS exceptions(
  raise_date TEXT, raiser TEXT, pipe_no TEXT, cat1 TEXT, cat2 TEXT, descr TEXT,
  solver TEXT, due_date TEXT, status TEXT, done_date TEXT, solve_days TEXT,
  progress TEXT, note TEXT, creator TEXT, created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS exc_rules(
+ cat1 TEXT NOT NULL, cat2 TEXT NOT NULL, PRIMARY KEY(cat1, cat2));
 ''')
     c.commit()
+
+
+def get_rules(c):
+    """填写规范：异常大类→允许的异常小类。表为空返回 ({}, False) 表示未启用。"""
+    pairs = c.execute('SELECT cat1, cat2 FROM exc_rules ORDER BY cat1, cat2').fetchall()
+    if not pairs:
+        return {}, False
+    d = {}
+    for a, b in pairs:
+        d.setdefault(a, set()).add(b)
+    return d, True
+
+
+def set_rules(c, pairs):
+    """全量替换规范。pairs: [(cat1, cat2)]，cat1 必须属于 CAT1。"""
+    seen, clean = set(), []
+    for a, b in pairs:
+        a, b = norm(a), norm(b)
+        if not a or not b or (a, b) in seen:
+            continue
+        if a not in CAT1:
+            raise ValueError('异常大类「%s」不在系统范围内：%s' % (a, ' / '.join(CAT1)))
+        seen.add((a, b))
+        clean.append((a, b))
+    c.execute('DELETE FROM exc_rules')
+    c.executemany('INSERT INTO exc_rules(cat1, cat2) VALUES(?,?)', clean)
+    c.commit()
+    return len(clean)
 
 
 def migrate_legacy(c, legacy_path):
@@ -267,20 +298,26 @@ def build_export_xlsx(rows):
     return make_xlsx([('异常明细', xml)])
 
 
-def build_template_xlsx():
+def build_template_xlsx(c=None):
     """全表头空表：表头与「异常明细」导出完全一致（序号 + 13 字段），零数据行。
-    填写后可用「粘贴」或「上传填写好的 xlsx」回填；列宽、单选、筛选与明细一致。"""
+    填写后可用「粘贴」或「上传填写好的 xlsx」回填；列宽、单选、筛选与明细一致。
+    传入 c 时把当前填写规范（大类→小类）写入填写说明，让线下填写即对齐口径。"""
     head = ['序号'] + FIELDS
     xml = sheet_xml(head, [], XLSX_WIDTHS, autofilter='A1:N1', dv_col='E', dv_items=CAT1)
-    note = sheet_xml(['项目', '说明'],
-                     [['用法', '在「异常明细」表填数据行；表头 14 列，勿增删或改名'],
-                      ['异常大类', '限 ' + ' / '.join(CAT1)],
-                      ['导入必填', ' / '.join(IMPORT_REQUIRED)],
-                      ['处理状态', '按日期自动推导，不需填写'],
-                      ['解决天数', '实际完成日期减提出日期，自动计算，不需填写'],
-                      ['序号', '留空即可，导出明细时自动补'],
-                      ['回填方式', '填写后上传本文件，或复制含表头区域粘贴到导入弹窗']],
-                     {'项目': 16, '说明': 64})
+    notes = [['用法', '在「异常明细」表填数据行；表头 14 列，勿增删或改名'],
+             ['异常大类', '限 ' + ' / '.join(CAT1)],
+             ['导入必填', ' / '.join(IMPORT_REQUIRED)],
+             ['处理状态', '按日期自动推导，不需填写'],
+             ['解决天数', '实际完成日期减提出日期，自动计算，不需填写'],
+             ['序号', '留空即可，导出明细时自动补'],
+             ['回填方式', '填写后上传本文件，或复制含表头区域粘贴到导入弹窗']]
+    if c is not None:
+        rules, rule_on = get_rules(c)
+        if rule_on:
+            for a in sorted(rules):
+                notes.append(['规范·%s' % a, '异常小类限：' + ' / '.join(sorted(rules[a]))])
+            notes.append(['规范拦截', '不在上述规范内的组合无法导入；如需新增请联系%s在系统「填写规范设置」中添加' % RULE_OWNER])
+    note = sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 64})
     return make_xlsx([('异常明细', xml), ('填写说明', note)])
 
 
@@ -322,13 +359,34 @@ def parse_xlsx_records(data, sheet_name='异常明细'):
 
 def bulk_insert(c, recs, creator):
     """批量入库单一实现：校验、推导、写入口径与粘贴导入完全一致。
-    返回 (added, failed)。"""
+    返回 (added, failed)。
+    - 填写规范：exc_rules 非空时，(异常大类, 异常小类) 必须在规范内；
+    - 防重：(管段号, 解决人) 与库中已有记录或本批次内不允许重复。"""
     INS = ('INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,'
            'due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) '
            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    rules, rule_on = get_rules(c)
     ok, fail = 0, []
+    seen = {}  # (pipe_no, solver) -> 本批次内首次出现的行号
     for i, rec in enumerate(recs, start=1):
         errs = validate(rec, require_all=True)
+        if not errs and rule_on:
+            a, b = norm(rec.get('异常大类')), norm(rec.get('异常小类'))
+            if b not in rules.get(a, set()):
+                errs.append('异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
+                            % (b or '(空)', a or '(空)', RULE_OWNER))
+        if not errs:
+            key = (norm(rec.get('管段号')), norm(rec.get('解决人')))
+            dup = c.execute('SELECT COUNT(*) FROM exceptions WHERE pipe_no=? AND solver=?',
+                            key).fetchone()[0]
+            if dup:
+                errs.append('管段号「%s」+解决人「%s」组合已存在，不能重复导入'
+                            % (key[0], key[1]))
+            elif key in seen:
+                errs.append('管段号「%s」+解决人「%s」与本次导入第 %d 行重复'
+                            % (key[0], key[1], seen[key]))
+            else:
+                seen[key] = i
         if errs:
             fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')),
                          'raise_date': date10(rec.get('提出日期')), 'errs': errs})

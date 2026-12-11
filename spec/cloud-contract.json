@@ -214,6 +214,16 @@
     },
     {
       "method": "GET",
+      "path": "/api/exc/rules",
+      "desc": "读取填写规范（大类→允许小类），未设置时 enabled=false"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/rules",
+      "desc": "全量替换填写规范；启用后导入必须遵循，违规报错提示联系余振华在设置中添加"
+    },
+    {
+      "method": "GET",
       "path": "/api/exc/list",
       "desc": "异常明细列表，支持关键词 q"
     },

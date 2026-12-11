@@ -313,7 +313,7 @@ const EXC = (function () {
   }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
-    $('excModalBody').innerHTML = '<label class="full">从 Excel 复制含表头的整块区域，粘贴到下方（制表符分隔）<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（可点「填写规范设置」查看）；管段号+解决人组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excImportGo">导入</button>';
     $('excImportGo').onclick = async () => {
       const txt = $('excPaste').value.replace(/\r/g,'').trim();
@@ -332,7 +332,7 @@ const EXC = (function () {
   }
   function openUpload() {
     $('excModalTitle').textContent = '上传填写好的 Excel 导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「导出全表头空表」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。</div>' +
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「导出全表头空表」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（可点「填写规范设置」查看）；管段号+解决人组合不允许重复。</div>' +
       '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
     $('excUploadGo').onclick = async () => {
@@ -350,6 +350,54 @@ const EXC = (function () {
     };
     $('excMask').classList.add('active');
   }
+  function openRules() {
+    (async () => {
+      let cur = {rules: [], enabled: false};
+      try {
+        const r = await fetch('/api/exc/rules');
+        if (r.ok) cur = await r.json();
+      } catch (e) { /* 静态演示无后端，展示空规范 */ }
+      const catOpts = (v) => (ST.meta.cats || []).map(c =>
+        '<option' + (c === v ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
+      const rowHtml = (a, b) => '<tr>' +
+        '<td><select class="ruleCat">' + catOpts(a) + '</select></td>' +
+        '<td><input class="ruleSub" value="' + esc(b || '') + '" placeholder="异常小类"></td>' +
+        '<td class="ro"><button class="btn ruleDel" style="padding:2px 7px">删</button></td></tr>';
+      const rows = cur.rules.map(p => rowHtml(p[0], p[1])).join('');
+      $('excModalTitle').textContent = '填写规范设置';
+      $('excModalBody').innerHTML =
+        '<div class="lead" style="margin-bottom:10px">设置「异常大类→允许的异常小类」组合。保存后新导入的表格必须遵循：' +
+        '组合不在规范内的行会导入失败，并提示联系余振华在设置中添加；另外管段号+解决人组合不允许重复导入。' +
+        (cur.enabled ? '<b style="color:var(--danger,#f53f3f)">当前规范已启用。</b>' : '当前未设置规范，导入不限制小类。') + '</div>' +
+        '<table class="exc-grid" id="ruleTable" style="width:100%"><thead><tr><th>异常大类</th><th>异常小类</th><th class="ro">操作</th></tr></thead><tbody>' +
+        (rows || '') + '</tbody></table>' +
+        '<div style="margin-top:10px"><button class="btn" id="ruleAdd">＋ 添加规范项</button></div>' +
+        '<div class="exc-fail" id="ruleMsg"></div>';
+      $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="ruleSave">保存规范</button>';
+      const tb = $('ruleTable').querySelector('tbody');
+      $('ruleAdd').onclick = () => tb.insertAdjacentHTML('beforeend', rowHtml('', ''));
+      tb.addEventListener('click', e => {
+        if (e.target.classList.contains('ruleDel')) e.target.closest('tr').remove();
+      });
+      $('ruleSave').onclick = async () => {
+        const rules = [...tb.querySelectorAll('tr')].map(tr => [
+          tr.querySelector('.ruleCat').value.trim(),
+          tr.querySelector('.ruleSub').value.trim()
+        ]).filter(p => p[0] && p[1]);
+        try {
+          const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({rules})});
+          const j = await r.json();
+          if (!r.ok) throw new Error((j.errs || [j.error || 'HTTP ' + r.status]).join('、'));
+          $('ruleMsg').innerHTML = '<div style="color:var(--ok,#00b42a)">' + esc(j.note || '已保存') + '</div>';
+          toast('填写规范已保存');
+          setTimeout(closeModal, 800);
+        } catch (e) { $('ruleMsg').innerHTML = '<div class="exc-fail-list">保存失败：' + esc(e.message) + '</div>'; }
+      };
+      $('excMask').classList.add('active');
+    })();
+  }
+
   function openClose() {
     $('excModalTitle').textContent = '批量处理关闭';
     $('excModalBody').innerHTML = '<label>统一解决人<input id="excOwner" placeholder="可留空"></label><label class="full">统一进展说明<textarea id="excNote"></textarea></label>';
@@ -374,6 +422,7 @@ const EXC = (function () {
     on('excBtnNew', () => openForm(null, false));
     on('excBtnImport', openImport);
     on('excBtnUpload', openUpload);
+    on('excBtnRules', openRules);
     on('excBtnClose', openClose);
     on('excBtnDel', async () => {
       if (!confirm('确认删除选中的 ' + ST.sel.size + ' 条异常记录？删除后不可恢复。')) return;
