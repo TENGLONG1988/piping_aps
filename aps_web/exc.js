@@ -89,22 +89,33 @@ const EXC = (function () {
     if (v === 'rules') renderRules();
   }
 
-  /* ---------- 认证 ---------- */
+  /* ---------- 认证（全局顶栏，整站生效） ---------- */
+  function on(id, fn) { const e = $(id); if (e) e.addEventListener('click', fn); }
   function renderAuth() {
-    const el = $('excAuth'); if (!el) return;
+    const el = $('siteAuth'); if (!el) return;
     if (ST.user) {
       el.innerHTML = '<span class="chip chip-blue">' + esc(ST.user.name) + '（' + (ROLE_NAMES[ST.user.role] || ST.user.role) + '）</span>' +
-        '<button class="btn" id="excBtnLogout">退出</button>';
-      on('excBtnLogout', async () => {
+        '<button class="btn" id="siteBtnLogout">退出</button>';
+      on('siteBtnLogout', async () => {
         try { await authApi('logout', {}); } catch (e) { /* 会话可能已过期 */ }
         ST.user = null; renderAuth(); applyPerm(); toast('已退出，当前为游客只读');
       });
     } else {
-      el.innerHTML = '<button class="btn btn-primary" id="excBtnLogin">登录 / 注册</button>';
-      on('excBtnLogin', () => openAuth(false));
+      el.innerHTML = '<button class="btn btn-primary" id="siteBtnLogin">登录 / 注册</button>';
+      on('siteBtnLogin', () => openAuth(false));
     }
     const p = $('authAdminPanel');
     if (p) p.style.display = (ST.user && ST.user.role === 'admin') ? '' : 'none';
+  }
+  async function bootAuth() {
+    // 页面加载即取登录态：登录/注册在顶部右侧，对全站生效，不限于异常管理页
+    try {
+      const me = await authApi('me');
+      ST.user = me.user || null;
+      const cc = $('chipCloud'); // 能取到登录态 = 云端后端在,「本地演示」提示不再适用
+      if (cc) cc.style.display = 'none';
+    } catch (e) { ST.user = null; }
+    renderAuth();
   }
   function openAuth(register) {
     $('excModalTitle').textContent = register ? '注册（仅 @wison.com）' : '登录';
@@ -628,7 +639,6 @@ const EXC = (function () {
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(a => a.addEventListener('click', () => {
       switchPage('exception'); switchExcView(a.dataset.excView);
     }));
-    const on = (id, fn) => { const e = $(id); if (e) e.addEventListener('click', fn); };
     on('excBtnNew', () => openForm(null, false));
     on('excBtnImport', openImport);
     on('excBtnUpload', openUpload);
@@ -658,11 +668,12 @@ const EXC = (function () {
   function startTimer() { if (!ST.timer) ST.timer = setInterval(() => { if (ST.cloud && ST.view !== 'detail') loadRows().then(renderOverview); }, 8000); }
   function stopTimer() { if (ST.timer) { clearInterval(ST.timer); ST.timer = null; } }
 
-  return {bind, switchPage, switchExcView, closeModal, init, toast, api};
+  return {bind, switchPage, switchExcView, closeModal, init, bootAuth, toast, api};
 })();
 
 document.addEventListener('DOMContentLoaded', function () {
   EXC.bind();
+  EXC.bootAuth();
   // 默认展示下料作业页，保留原有启动顺序：同步渲染后异步更新云端状态条
   EXC.switchPage('cutting');
 });
