@@ -61,14 +61,14 @@
 .exc-grid-wrap::-webkit-scrollbar-corner{background:#F2F3F5}
 /* 表格宽度随内容收缩, 在容器内水平居中(内容超宽时自动占满并可滚动) */
 table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-space:nowrap;margin:0 auto}
-.exc-grid th{background:var(--line-2);color:var(--ink-2);font-weight:600;padding:5px 8px;text-align:center;
+.exc-grid th{background:var(--line-2);color:var(--ink-2);font-weight:600;padding:8px 10px;text-align:center;
   border-right:1px solid var(--line);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2;cursor:pointer}
 .exc-grid td{padding:5px 8px;text-align:center;border-right:1px solid var(--line-2);border-bottom:1px solid var(--line-2);
-  color:var(--ink);max-width:260px;overflow:hidden;text-overflow:ellipsis;cursor:cell}
+  color:var(--ink);max-width:200px;overflow:hidden;text-overflow:ellipsis;cursor:cell}
 .exc-grid tr:hover td{background:#FAFBFC}
 .exc-grid td.sel{outline:2px solid var(--blue);outline-offset:-2px;background:var(--blue-soft)}
 .exc-grid td.ro{color:var(--ink-3);cursor:default}
-.exc-grid td input,.exc-grid td select{width:100%;border:none;background:#fff;font-size:12px;padding:2px;color:var(--ink)}
+.exc-grid td input,.exc-grid td select{width:100%;min-width:96px;border:none;background:#fff;font-size:12px;padding:2px;color:var(--ink)}
 .exc-grid td input:focus,.exc-grid td select:focus{outline:1px solid var(--blue)}
 .exc-status{display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px}
 .exc-status.wait{background:#E8F3FF;color:#2B7FFF}
@@ -95,7 +95,7 @@ table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-sp
 .exc-foot{font-size:11px;color:var(--ink-3);padding:6px 0}
 
 /* 列头筛选面板（Excel autofilter 风格） */
-.exc-flt{font-size:9px;color:var(--ink-3);margin-left:3px}
+.exc-flt{font-size:11px;color:var(--ink-3);margin-left:3px;vertical-align:1px}
 .exc-flt.on{color:var(--blue)}
 .exc-flt-panel{display:none;position:absolute;z-index:60;width:220px;background:var(--card,#fff);
   border:1px solid var(--line-2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);font-size:12px}

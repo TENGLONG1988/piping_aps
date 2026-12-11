@@ -204,6 +204,15 @@ const EXC = (function () {
   }
 
   /* ---------- 明细表 ---------- */
+  /* 容器高度动态贴合视口: 保证右侧/底部滚动条永远落在窗口内, 不随页面滚动出界 */
+  function fitGridHeight() {
+    const wrap = document.querySelector('.exc-grid-wrap'); if (!wrap) return;
+    const r = wrap.getBoundingClientRect();
+    if (r.height === 0 && r.top === 0) return; // 视图未显示, 略过
+    const h = window.innerHeight - r.top - 88; // 88 = 计数行 + 面板/视图底部留白
+    wrap.style.maxHeight = Math.max(160, h) + 'px';
+  }
+  window.addEventListener('resize', fitGridHeight);
   function renderGrid() {
     const el = $('excGrid'); if (!el) return;
     const rows = filtered();
@@ -211,7 +220,7 @@ const EXC = (function () {
       ? ' <span class="exc-flt on">▼</span>' : ' <span class="exc-flt">▽</span>';
     const head = '<thead><tr>' + COLS.map(c =>
       c.k === '_sel' ? '<th style="min-width:34px"><input type="checkbox" id="excSelAll" title="全选本页"></th>'
-        : '<th data-k="' + c.k + '" style="min-width:' + c.w + 'px">' + esc(c.n) + fltMark(c.k) + '</th>').join('') + '</tr></thead>';
+        : '<th data-k="' + c.k + '" title="点击筛选">' + esc(c.n) + fltMark(c.k) + '</th>').join('') + '</tr></thead>';
     const body = '<tbody>' + rows.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {
         if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="exc-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
@@ -223,6 +232,7 @@ const EXC = (function () {
     el.innerHTML = head + body;
     $('excCount').textContent = '共 ' + rows.length + ' 条' + (ST.cloud ? '' : ' · 本地演示需部署到带后端的应用');
     bindGrid();
+    fitGridHeight();
     updateButtons();
   }
   function bindGrid() {
