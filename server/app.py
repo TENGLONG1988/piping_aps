@@ -33,6 +33,12 @@ from server import auth
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
 
+# 本站公网主机名白名单（CSRF 同源校验用）：网关会把 Host 改写成回环地址，
+# 必须显式声明自己的域名；多域名/换域名时用 APS_PUBLIC_HOSTS 逗号分隔覆盖。
+PUBLIC_HOSTS = {h.strip().lower() for h in
+                (os.environ.get('APS_PUBLIC_HOSTS') or 'piping-aps-workbench.app.workbuddy.host').split(',')
+                if h.strip()}
+
 # 写接口 → 权限类目 (server/auth.py PERMS 单一来源; 未列出的写接口如 report_xlsx 不设闸)
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -170,11 +176,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'same-origin')
 
     def _same_origin_ok(self):
+        """CSRF 同源校验：Origin 的主机名必须属于本站。
+
+        平台网关反代会把 Host 改写成回环地址（实测 127.0.0.1），
+        因此不能拿 Host 当唯一依据，否则浏览器所有 POST 都会被误判为跨站。
+        可接受的主机名 = 显式白名单(PUBLIC_HOSTS) ∪ Host ∪ 反代头。
+        非浏览器(无 Origin)放行；会话 Cookie 另有 HttpOnly+SameSite=Lax 兜底。
+        """
         origin = self.headers.get('Origin')
-        host = self.headers.get('Host')
-        if not origin or not host:
+        if not origin:
             return True
-        return urlparse(origin).netloc == host
+        oh = (urlparse(origin).hostname or '').lower()
+        if not oh:
+            return False
+        cands = set(PUBLIC_HOSTS)
+        for h in (self.headers.get('Host'), self.headers.get('X-Forwarded-Host'),
+                  self.headers.get('X-Original-Host')):
+            if h:
+                cands.add((urlparse('//' + h).hostname or '').lower())
+        return oh in cands
 
     def send_json(self, obj, code=200, cookie=None):
         b = json.dumps(obj, ensure_ascii=False).encode('utf-8')

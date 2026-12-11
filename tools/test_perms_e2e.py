@@ -12,10 +12,13 @@ os.environ['APS_DATA_DIR'] = TMP
 PORT = 8765
 BASE = 'http://127.0.0.1:%d' % PORT
 
-def api(path, body=None, opener=None, method=None):
+def api(path, body=None, opener=None, method=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
+    hdr = {'Content-Type': 'application/json'} if data else {}
+    if headers:
+        hdr.update(headers)
     req = urllib.request.Request(BASE + path, data=data, method=method or ('POST' if data else 'GET'),
-                                 headers={'Content-Type': 'application/json'} if data else {})
+                                 headers=hdr)
     try:
         with (opener or urllib.request.build_opener()).open(req) as r:
             return r.status, json.loads(r.read().decode())
@@ -120,6 +123,21 @@ def main():
     check('旧密码登录失败401', st == 401)
     st, j = api('/api/auth/login', {'email': 't1@wison.com', 'password': 'password2'})
     check('新密码登录成功', st == 200 and j['ok'])
+
+    # CSRF 同源校验回归：网关会把 Host 改写成回环地址, 浏览器 Origin 是公网域名,
+    # 修复前所有浏览器 POST 都被误判跨站(权限保存不了的真因)
+    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+                headers={'Origin': 'https://evil.example.com'})
+    check('跨站Origin被拒403', st == 403)
+    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+                headers={'Origin': 'https://piping-aps-workbench.app.workbuddy.host'})
+    check('公网域名Origin通过', st == 200 and j['ok'])
+    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+                headers={'Origin': 'http://127.0.0.1:%d' % PORT})
+    check('本机Origin通过', st == 200 and j['ok'])
+    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+                headers={'Origin': 'https://aps.example.net', 'X-Forwarded-Host': 'aps.example.net'})
+    check('反代头Origin通过', st == 200 and j['ok'])
 
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
