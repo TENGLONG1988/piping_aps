@@ -400,6 +400,9 @@ const EXC = (function () {
     ST.report = j.report || null;
     const fails = j.failed || [];
     let html = '<div>新增 ' + (j.added || 0) + ' 行；更新 ' + (j.updated || 0) + ' 行；失败 ' + fails.length + ' 行。</div>';
+    if ((j.updated || 0) > 0 && j.batch) {
+      html += '<div class="exc-report-bar"><button class="btn" id="excRevertBtn">撤销本次导入（回退 ' + j.updated + ' 行更新，可再次撤销）</button></div>';
+    }
     if (fails.length) {
       html += '<div class="exc-fail-list">' + fails.map(f =>
         '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no||'') + '：' + esc((f.errs||[]).join('、')) + '</div>').join('') + '</div>';
@@ -410,7 +413,49 @@ const EXC = (function () {
     $('excFail').innerHTML = html;
     const btn = $('excReportBtn');
     if (btn) btn.onclick = downloadReport;
+    const rv = $('excRevertBtn');
+    if (rv) rv.onclick = () => revertBatch(j.batch);
     toast('导入完成');
+  }
+  /* ---------- 改动记录与按批次回退 ---------- */
+  async function revertBatch(batch) {
+    if (!batch) return;
+    try {
+      const j = await api('revert', {batch: batch});
+      closeModal();
+      await loadRows(); renderGrid(); renderOverview();
+      toast('已回退 ' + (j.records||0) + ' 条记录 ' + (j.fields||0) + ' 个字段，可再次撤销');
+    } catch (e) { toast('回退失败：' + e.message, true); }
+  }
+  function openChanges() {
+    api('changes').then(j => {
+      const rows = j.rows || [];
+      $('excModalTitle').textContent = '改动记录';
+      if (!rows.length) {
+        $('excModalBody').innerHTML = '<div class="lead">暂无改动记录。手动编辑、批量处理关闭、导入更新都会在这里留下字段级记录。</div>';
+        $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">关闭</button>';
+        $('excMask').classList.add('active');
+        return;
+      }
+      const byBatch = {};
+      rows.forEach(r => (byBatch[r.batch] = byBatch[r.batch] || []).push(r));
+      const html = Object.keys(byBatch).map(b => {
+        const list = byBatch[b];
+        return '<div class="exc-hist-batch"><div class="exc-hist-head"><span class="exc-hist-tag">' +
+          (b.indexOf('revert-') === 0 ? '回退' : b.indexOf('edit-') === 0 ? '编辑' :
+           b.indexOf('close-') === 0 ? '批量关闭' : '导入更新') + '</span><b>' + esc(b) + '</b>' +
+          '<span class="exc-hist-meta">' + esc(list[0].created_at || '') + ' · ' + esc(list[0].who || '') +
+          ' · ' + list.length + ' 处</span><button class="btn" data-rb="' + esc(b) + '">回退此批</button></div>' +
+          list.map(r => '<div class="exc-hist-row"><b>' + esc((r.pipe_no||'') + ' / ' + (r.solver||'')) +
+            '</b><span class="exc-hist-field">' + esc(r.field) + '</span><span class="exc-hist-diff">' +
+            esc(r.old || '(空)') + ' → ' + esc(r.new || '(空)') + '</span></div>').join('') + '</div>';
+      }).join('');
+      $('excModalBody').innerHTML = '<div class="exc-hist-wrap">' + html + '</div>';
+      $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">关闭</button>';
+      $('excMask').classList.add('active');
+      $('excModalBody').querySelectorAll('button[data-rb]').forEach(btn =>
+        btn.onclick = () => revertBatch(btn.dataset.rb));
+    }).catch(e => toast('读取改动记录失败：' + e.message, true));
   }
   async function downloadReport() {
     if (!ST.report) { toast('暂无报错详表', true); return; }
@@ -498,6 +543,7 @@ const EXC = (function () {
     if (excQ) excQ.addEventListener('input', () => loadRows().then(() => { renderGrid(); renderOverview(); }));
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/exc/' + path; a.download = name; a.click(); };
     on('excBtnExport', () => dl('export','异常明细.xlsx'));
+    on('excBtnChanges', openChanges);
     on('excBtnTemplate', () => dl('template','异常明细导入模板.xlsx'));
     const q = $('excQ');
     if (q) q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value=''; loadRows().then(renderGrid); } });

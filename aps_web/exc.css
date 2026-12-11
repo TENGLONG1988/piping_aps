@@ -50,6 +50,18 @@
 .exc-hbar-track{flex:1;height:14px;background:var(--line-2);border-radius:3px;overflow:hidden}
 .exc-hbar-fill{height:100%;border-radius:3px}
 .exc-hbar-val{width:36px;color:var(--ink-2);flex:none}
+
+/* 改动记录弹窗 */
+.exc-hist-wrap{max-height:60vh;overflow-y:auto}
+.exc-hist-batch{border:1px solid var(--line-2);border-radius:6px;margin-bottom:10px;overflow:hidden}
+.exc-hist-head{display:flex;gap:8px;align-items:center;padding:6px 10px;background:var(--line-2);font-size:12px}
+.exc-hist-head b{font-size:12px}
+.exc-hist-tag{background:var(--blue);color:#fff;border-radius:3px;padding:1px 6px;font-size:11px;flex:none}
+.exc-hist-meta{color:var(--ink-3);font-size:11px;margin-right:auto}
+.exc-hist-row{display:flex;gap:8px;align-items:center;padding:4px 10px;font-size:11px;border-top:1px solid var(--line-2)}
+.exc-hist-row b{color:var(--ink-2);white-space:nowrap}
+.exc-hist-field{color:var(--ink-2);background:var(--blue-soft);border-radius:3px;padding:1px 6px;white-space:nowrap}
+.exc-hist-diff{color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .exc-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 /* 异常页视图底部留白收紧, 给表格让出可视高度 */
 .app#app-exception .view{padding-bottom:16px}

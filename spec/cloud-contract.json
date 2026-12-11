@@ -271,6 +271,22 @@
       "method": "GET",
       "path": "/api/exc/template",
       "desc": "导出全表头空表 xlsx（序号+13字段，零数据行）"
+    },
+    {
+      "method": "GET",
+      "path": "/api/exc/changes",
+      "desc": "异常记录改动历史（字段级留痕，可按 rec_id 过滤）",
+      "query": [
+        "rec_id"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/revert",
+      "desc": "按批次回退异常改动（回退本身留痕可再撤销）",
+      "body": [
+        "batch"
+      ]
     }
   ],
   "stage_run_contract": {

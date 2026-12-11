@@ -206,11 +206,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'ok': False, 'error': 'xlsx 解析失败：' + str(e)}, 400)
         c = db()
         try:
-            ok, updated, fail, upd_rows = exc.bulk_insert(c, recs, self.who(), upsert=True)
+            rbatch = 'import-' + exc.now().replace(' ', '_')
+            ok, updated, fail, upd_rows = exc.bulk_insert(c, recs, self.who(), upsert=True, batch=rbatch)
             log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（新增 %d / 更新 %d / 失败 %d）' % (ok, updated, len(fail)), self.who())
             return self.send_json({'ok': True, 'total': len(recs), 'added': ok, 'updated': updated,
                                    'failed': fail,
-                                   'report': exc.build_report(head, rows, fail, upd_rows)})
+                                   'report': exc.build_report(head, rows, fail, upd_rows), 'batch': rbatch})
         finally:
             c.close()
 
@@ -223,6 +224,10 @@ class Handler(BaseHTTPRequestHandler):
             rules, rule_on = exc.get_rules(c)
             return self.send_json({'ok': True, 'enabled': rule_on,
                                    'rules': sorted((a, b) for a, bs in rules.items() for b in bs)})
+        if p == '/api/exc/changes':
+            rid = (q.get('rec_id') or [''])[0]
+            return self.send_json({'ok': True, 'rows': exc.list_changes(
+                c, rec_id=int(rid) if rid.isdigit() else None)})
         if p == '/api/exc/export':
             return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
         if p == '/api/exc/template':
@@ -231,7 +236,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def exc_post(self, p, b, c, who):
         INS = 'INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
-        UPD = exc.UPD
         if p == '/api/exc/rules':
             try:
                 n = exc.set_rules(c, [tuple(x) for x in (b.get('rules') or [])])
@@ -253,6 +257,14 @@ class Handler(BaseHTTPRequestHandler):
             ok, updated, fail, upd_rows = exc.bulk_insert(c, b.get('recs', []), who)
             return self.send_json({'ok': True, 'added': ok, 'updated': updated, 'failed': fail,
                                    'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows)})
+        if p == '/api/exc/revert':
+            rbatch = exc.norm(b.get('batch'))
+            if not rbatch:
+                return self.send_json({'ok': False, 'errs': ['缺少批次号']}, 400)
+            n_rec, n_fld, new_batch = exc.revert_batch(c, rbatch, who)
+            log_event(c, '', '回退', '批次 %s：%d 条记录 %d 个字段已回退' % (rbatch, n_rec, n_fld), who)
+            return self.send_json({'ok': True, 'records': n_rec, 'fields': n_fld,
+                                   'revert_batch': new_batch})
         if p == '/api/exc/report_xlsx':
             return self.send_xlsx(exc.build_report_xlsx(b.get('report') or {}), '异常导入报错详表.xlsx')
         if p == '/api/exc/update':
@@ -269,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
             merged.update(patch)
             merged['creator'] = base.get('creator', '')
-            c.execute(UPD, exc.to_row(merged, base=base) + (rid,))
+            exc.update_row(c, rid, patch, self.who(), 'edit-' + exc.now().replace(' ', '_'))
             c.commit()
             return self.send_json({'ok': True})
         if p == '/api/exc/close':
@@ -280,18 +292,17 @@ class Handler(BaseHTTPRequestHandler):
             qs = ','.join('?' * len(ids))
             rows = c.execute('SELECT * FROM exceptions WHERE id IN (%s)' % qs, ids).fetchall()
             n = 0
+            rbatch = 'close-' + exc.now().replace(' ', '_')
             for r in rows:
                 base = exc.row_to_dict(r)
                 if base.get('done_date'):
                     continue
-                merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
-                merged['实际完成日期'] = exc.now()[:10]
+                patch = {'实际完成日期': exc.now()[:10]}
                 if note:
-                    merged['进展'] = (exc.norm(merged.get('进展')) + '；' + note).strip('；')
+                    patch['进展'] = (exc.norm(base.get('progress', '')) + '；' + note).strip('；')
                 if solver:
-                    merged['解决人'] = solver
-                merged['creator'] = base.get('creator', '')
-                c.execute(UPD, exc.to_row(merged, base=base) + (r[0],))
+                    patch['解决人'] = solver
+                exc.update_row(c, r[0], patch, self.who(), rbatch)
                 n += 1
             c.commit()
             return self.send_json({'ok': True, 'closed': n})

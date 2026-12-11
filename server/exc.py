@@ -128,6 +128,12 @@ CREATE TABLE IF NOT EXISTS exceptions(
  progress TEXT, note TEXT, creator TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS exc_rules(
  cat1 TEXT NOT NULL, cat2 TEXT NOT NULL, PRIMARY KEY(cat1, cat2));
+CREATE TABLE IF NOT EXISTS exc_changes(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ batch TEXT NOT NULL, rec_id INTEGER NOT NULL, field TEXT NOT NULL,
+ old TEXT, new TEXT, who TEXT, created_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_changes_batch ON exc_changes(batch);
+CREATE INDEX IF NOT EXISTS idx_changes_rec ON exc_changes(rec_id);
 ''')
     c.commit()
 
@@ -362,18 +368,96 @@ def parse_xlsx_records(data, sheet_name='异常明细'):
 
 UPD = 'UPDATE exceptions SET raise_date=?,raiser=?,pipe_no=?,cat1=?,cat2=?,descr=?,solver=?,due_date=?,status=?,done_date=?,solve_days=?,progress=?,note=?,creator=?,created_at=?,updated_at=? WHERE id=?'
 
-def bulk_insert(c, recs, creator, upsert=False):
+# 留痕字段 = 用户可编辑列; 处理状态/解决天数为日期推导值, 由日期变更隐含, 不单独留痕
+TRACK_FIELDS = ['提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
+                '解决人', '要求完成日期', '实际完成日期', '进展', '备注']
+# 重新导入更新时可覆盖的字段 = 除定位列(管段号+解决人)外全部可编辑列
+UPSERT_FIELDS = ['提出日期', '提出人', '异常大类', '异常小类', '异常描述',
+                 '要求完成日期', '实际完成日期', '进展', '备注']
+
+def log_change(c, batch, rid, field, old, new, who):
+    c.execute('INSERT INTO exc_changes(batch,rec_id,field,old,new,who,created_at) '
+              'VALUES(?,?,?,?,?,?,?)', (batch, rid, field, old or '', new or '', who, now()))
+
+def update_row(c, rid, patch, who, batch, log=True):
+    """按 id 更新一条记录(中文键 patch, 值为最终值), 字段级留痕。
+    只留痕 TRACK_FIELDS 中实际发生变化的字段; 返回变更字段数, 记录不存在返回 -1。
+    log=False 用于 revert_batch(回退留痕由其自身显式写入, 避免重复)。"""
+    r = c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone()
+    if not r:
+        return -1
+    base = row_to_dict(r)
+    merged = {k: base.get(F2K[k], '') for k in FIELDS}
+    merged.update(patch)
+    merged['creator'] = base.get('creator', '')
+    n = 0
+    for k in TRACK_FIELDS:
+        if k not in patch:
+            continue  # 只对本次提交涉及的字段留痕; 状态/解决天数是推导值, 由日期变更隐含
+        old, new = norm(base.get(F2K[k], '')), norm(merged.get(k, ''))
+        if old != new and log:
+            log_change(c, batch, rid, k, old, new, who)
+            n += 1
+    c.execute(UPD, to_row(merged, base=base) + (rid,))
+    return n
+
+def revert_batch(c, batch, who):
+    """按批次回退: 每条记录的每个字段回到该批次内最早的 old 值。
+    回退动作本身以新批次 revert-<ts> 留痕, 可再次撤销。
+    返回 (回退记录数, 回退字段数, 新批次号)。"""
+    rows = c.execute(
+        'SELECT rec_id, field, old FROM exc_changes WHERE batch=? AND id IN '
+        '(SELECT MIN(id) FROM exc_changes WHERE batch=? GROUP BY rec_id, field)',
+        (batch, batch)).fetchall()
+    if not rows:
+        return 0, 0, ''
+    rbatch = 'revert-' + now().replace(' ', '_')
+    by_rec = {}
+    for rid, field, old in rows:
+        if field in TRACK_FIELDS:
+            by_rec.setdefault(rid, {})[field] = old
+    n_rec = n_fld = 0
+    for rid, patch in by_rec.items():
+        # 回退留痕: old=当前值, new=回退目标值
+        r = c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone()
+        if not r:
+            continue
+        base = row_to_dict(r)
+        for field, old in patch.items():
+            cur = norm(base.get(F2K.get(field, ''), ''))
+            if cur != norm(old):
+                log_change(c, rbatch, rid, field, cur, old, who)
+                n_fld += 1
+        update_row(c, rid, patch, who, rbatch, log=False)
+        n_rec += 1
+    c.commit()
+    return n_rec, n_fld, rbatch
+
+def list_changes(c, limit=200, rec_id=None):
+    """最近变更(新在前), 可按记录过滤。记录标识拼 管段号+解决人 便于阅读。"""
+    q = ('SELECT ch.id, ch.batch, ch.rec_id, ch.field, ch.old, ch.new, ch.who, ch.created_at, '
+         'e.pipe_no, e.solver FROM exc_changes ch LEFT JOIN exceptions e ON e.id=ch.rec_id ')
+    args = []
+    if rec_id:
+        q += 'WHERE ch.rec_id=? '
+        args.append(rec_id)
+    q += 'ORDER BY ch.id DESC LIMIT ?'
+    args.append(limit)
+    return [dict(zip(['id', 'batch', 'rec_id', 'field', 'old', 'new', 'who', 'created_at',
+                      'pipe_no', 'solver'], r)) for r in c.execute(q, args).fetchall()]
+
+def bulk_insert(c, recs, creator, upsert=False, batch=None):
     """批量入库单一实现：校验、推导、写入口径与粘贴导入完全一致。
-    返回 (added, updated, failed)。
+    返回 (added, updated, failed, updated_rows)。
     - 填写规范：exc_rules 非空时，(异常大类, 异常小类) 必须在规范内；
     - 防重：(管段号, 解决人) 与库中已有记录或本批次内不允许重复；
     - upsert=True（导出明细→批量改→重新导入场景）：(管段号, 解决人) 命中库中
-      已有记录时不报错，改为更新该记录的 要求完成日期/实际完成日期/进展/备注
-      （非空才覆盖），处理状态与解决天数按日期自动重推；其余字段保持不变。"""
+      已有记录时不报错，改为更新该记录（定位列之外全部字段，非空才覆盖），
+      改动大类/小类时同样过填写规范校验，状态与解决天数按日期自动重推；
+      全部字段级变更以 batch 留痕，可按批次回退。"""
     INS = ('INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,'
            'due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) '
            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-    UPD_FIELDS = ('要求完成日期', '实际完成日期', '进展', '备注')
     rules, rule_on = get_rules(c)
     ok, updated, fail = 0, 0, []
     updated_rows = []  # 1-based 行号, 报告中区分「导入更新」
@@ -386,16 +470,26 @@ def bulk_insert(c, recs, creator, upsert=False):
                             key).fetchone()
             rid = hit[0] if hit else None
         if rid is not None:
-            base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?',
-                                         (rid,)).fetchone())
-            merged = {k: base.get(F2K[k], '') for k in FIELDS}
-            for k in UPD_FIELDS:
-                v = norm(rec.get(k))
-                if v:
-                    merged[k] = v
-            merged['creator'] = base.get('creator', '')
-            c.execute(UPD, to_row(merged, base=base) + (rid,))
-            updated += 1; updated_rows.append(i)
+            # 更新分支: 定位列之外全部字段, 非空才覆盖; 大类/小类覆盖时过规范校验
+            patch = {k: norm(rec.get(k)) for k in UPSERT_FIELDS if norm(rec.get(k))}
+            errs = []
+            if rule_on and ('异常大类' in patch or '异常小类' in patch):
+                base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?',
+                                             (rid,)).fetchone())
+                a = patch.get('异常大类') or base.get('cat1') or ''
+                b2 = patch.get('异常小类') or base.get('cat2') or ''
+                if norm(b2) not in rules.get(norm(a), set()):
+                    errs.append('异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
+                                % (b2 or '(空)', a or '(空)', RULE_OWNER))
+            if errs:
+                fail.append({'row': i, 'pipe_no': key[0],
+                             'raise_date': date10(rec.get('提出日期')), 'errs': errs})
+                continue
+            n = update_row(c, rid, patch, creator, batch or ('import-' + now().replace(' ', '_')))
+            if n >= 0:
+                updated += 1; updated_rows.append(i)
+            else:
+                fail.append({'row': i, 'pipe_no': key[0], 'errs': ['记录不存在']})
             continue
         errs = validate(rec, require_all=True)
         if not errs and rule_on:
