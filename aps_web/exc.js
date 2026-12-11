@@ -219,7 +219,7 @@ const EXC = (function () {
     const fltMark = k => ST.colFilter[k] && ST.colFilter[k].size
       ? ' <span class="exc-flt on">▼</span>' : ' <span class="exc-flt">▽</span>';
     const head = '<thead><tr>' + COLS.map(c =>
-      c.k === '_sel' ? '<th style="min-width:34px"><input type="checkbox" id="excSelAll" title="全选本页"></th>'
+      c.k === '_sel' ? '<th style="min-width:26px"><input type="checkbox" id="excSelAll" title="全选本页"></th>'
         : '<th data-k="' + c.k + '" title="点击筛选">' + esc(c.n) + fltMark(c.k) + '</th>').join('') + '</tr></thead>';
     const body = '<tbody>' + rows.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {

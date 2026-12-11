@@ -71,6 +71,8 @@ table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-sp
 .exc-grid td.sel{outline:2px solid var(--blue);outline-offset:-2px;background:var(--blue-soft)}
 .exc-grid td.ro{color:var(--ink-3);cursor:default}
 .exc-grid td input,.exc-grid td select{width:100%;min-width:96px;border:none;background:#fff;font-size:12px;padding:2px;color:var(--ink)}
+/* 复选框不受编辑输入框最小宽度约束, 首列保持贴身窄列 */
+.exc-grid td input[type="checkbox"]{width:auto;min-width:0}
 .exc-grid td input:focus,.exc-grid td select:focus{outline:1px solid var(--blue)}
 .exc-status{display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px}
 .exc-status.wait{background:#E8F3FF;color:#2B7FFF}
