@@ -124,18 +124,22 @@ def main():
     st, j = api('/api/auth/login', {'email': 't1@wison.com', 'password': 'password2'})
     check('新密码登录成功', st == 200 and j['ok'])
 
-    # CSRF 同源校验回归：网关会把 Host 改写成回环地址, 浏览器 Origin 是公网域名,
-    # 修复前所有浏览器 POST 都被误判跨站(权限保存不了的真因)
-    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    # CSRF 校验回归（两次线上事故）：网关把 Host 改写为回环地址、且部署域名会变更，
+    # 所以判定不能依赖任何固定域名。真实浏览器路径 = 前端 fetch 统一注入 X-APS-Client。
+    P = '/api/auth/perms'
+    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'https://evil.example.com'})
     check('跨站Origin被拒403', st == 403)
-    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
-                headers={'Origin': 'https://piping-aps-workbench.app.workbuddy.host'})
-    check('公网域名Origin通过', st == 200 and j['ok'])
-    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+                headers={'Origin': 'https://brand-new-domain.example', 'X-APS-Client': '1'})
+    check('任意新域名+客户端头通过', st == 200 and j['ok'])
+    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+                headers={'Origin': 'https://brand-new-domain.example'})
+    check('未声明域名且无客户端头被拒403', st == 403)
+    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'http://127.0.0.1:%d' % PORT})
     check('本机Origin通过', st == 200 and j['ok'])
-    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'https://aps.example.net', 'X-Forwarded-Host': 'aps.example.net'})
     check('反代头Origin通过', st == 200 and j['ok'])
 

@@ -1,3 +1,22 @@
+/* ---------- 写请求统一注入 X-APS-Client ----------
+   服务端靠这个头区分「本应用前端」与「别站页面」：别站页面发带自定义头的请求
+   必然触发 CORS 预检，本服务不返回 CORS 允许头，预检失败请求根本发不出去。
+   在 fetch 层统一注入，避免逐调用点遗漏，后续新增请求自动生效。
+   （不依赖部署域名：域名会变，写死域名必然在某次换域名后全站 403） */
+(function () {
+  const raw = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    const isReq = typeof Request !== 'undefined' && input instanceof Request;
+    const method = ((init && init.method) || (isReq && input.method) || 'GET').toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return raw(input, init);
+    const opt = Object.assign({}, init || {});
+    const h = new Headers((init && init.headers) || (isReq ? input.headers : undefined));
+    h.set('X-APS-Client', '1');
+    opt.headers = h;
+    return isReq ? raw(new Request(input, opt)) : raw(input, opt);
+  };
+})();
+
 /* ---------- 云端数据层：所有工作都在网页完成的统一入口 ----------
    部署到带后端的应用时走 /api；本地静态演示自动回退 localStorage。
    契约见 spec/cloud-contract.json，勿在此硬编码业务口径。 */

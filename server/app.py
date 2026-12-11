@@ -33,10 +33,12 @@ from server import auth
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
 
-# 本站公网主机名白名单（CSRF 同源校验用）：网关会把 Host 改写成回环地址，
-# 必须显式声明自己的域名；多域名/换域名时用 APS_PUBLIC_HOSTS 逗号分隔覆盖。
+# CSRF 同源校验的可选补充白名单。默认为空——不要把部署域名写死：
+# 域名会变（曾因写死旧域名，平台换域名后全站 POST 一律 403）。
+# 正常路径不靠它：前端统一给写请求注入 X-APS-Client 自定义头，
+# 跨站网页带该头必然触发 CORS 预检，而本服务不返回任何 CORS 允许头，请求发不出去。
 PUBLIC_HOSTS = {h.strip().lower() for h in
-                (os.environ.get('APS_PUBLIC_HOSTS') or 'piping-aps-workbench.app.workbuddy.host').split(',')
+                (os.environ.get('APS_PUBLIC_HOSTS') or '').split(',')
                 if h.strip()}
 
 # 写接口 → 权限类目 (server/auth.py PERMS 单一来源; 未列出的写接口如 report_xlsx 不设闸)
@@ -176,25 +178,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'same-origin')
 
     def _same_origin_ok(self):
-        """CSRF 同源校验：Origin 的主机名必须属于本站。
+        """CSRF 校验：证明写请求来自本应用的前端，而不是别站页面。
 
-        平台网关反代会把 Host 改写成回环地址（实测 127.0.0.1），
-        因此不能拿 Host 当唯一依据，否则浏览器所有 POST 都会被误判为跨站。
-        可接受的主机名 = 显式白名单(PUBLIC_HOSTS) ∪ Host ∪ 反代头。
-        非浏览器(无 Origin)放行；会话 Cookie 另有 HttpOnly+SameSite=Lax 兜底。
+        不依赖部署域名——域名会变，Host 又会被平台网关改写（实测 127.0.0.1），
+        任何「Origin 必须等于某个固定域名」的写法都会在换域名时全站失效。
+        判定顺序：
+          1) 无 Origin：非浏览器（curl/服务间调用）→ 放行；
+          2) 带 X-APS-Client（前端 fetch 统一注入）→ 放行。跨站网页带自定义头
+             必然触发 CORS 预检，本服务不返回任何 CORS 允许头，预检失败请求发不出去；
+          3) Origin 主机名 ∈ 可选白名单 ∪ Host ∪ 反代头 → 放行（纵深兜底）；
+          4) 其余拒绝。
+        会话 Cookie 另有 HttpOnly + SameSite=Lax 兜底。
         """
         origin = self.headers.get('Origin')
         if not origin:
             return True
+        if self.headers.get('X-APS-Client') == '1':
+            return True
         oh = (urlparse(origin).hostname or '').lower()
         if not oh:
             return False
-        cands = set(PUBLIC_HOSTS)
+        if oh in PUBLIC_HOSTS:
+            return True
         for h in (self.headers.get('Host'), self.headers.get('X-Forwarded-Host'),
                   self.headers.get('X-Original-Host')):
-            if h:
-                cands.add((urlparse('//' + h).hostname or '').lower())
-        return oh in cands
+            if h and (urlparse('//' + h).hostname or '').lower() == oh:
+                return True
+        return False
 
     def send_json(self, obj, code=200, cookie=None):
         b = json.dumps(obj, ensure_ascii=False).encode('utf-8')
