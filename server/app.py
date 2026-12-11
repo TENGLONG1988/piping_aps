@@ -33,6 +33,17 @@ from server import auth
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
 
+# 写接口 → 权限类目 (server/auth.py PERMS 单一来源; 未列出的写接口如 report_xlsx 不设闸)
+EXC_WRITE_PERM = {
+    '/api/exc/create': 'add',
+    '/api/exc/import': 'import',
+    '/api/exc/update': 'edit',
+    '/api/exc/close': 'close',
+    '/api/exc/delete': 'delete',
+    '/api/exc/revert': 'revert',
+    '/api/exc/rules': 'rules',
+}
+
 
 def db():
     os.makedirs(STORAGE, exist_ok=True)
@@ -157,8 +168,9 @@ class Handler(BaseHTTPRequestHandler):
         return auth.user_of(c, self.sess_token())
 
     @staticmethod
-    def can_edit(user):
-        return bool(user) and user.get('role') in ('admin', 'editor')
+    def user_can(user, key):
+        """细粒度判权: 以 auth_users.perms 为唯一依据(游客/未登录恒 False)。"""
+        return bool(user) and bool((user.get('perms') or {}).get(key))
 
     @staticmethod
     def cookie_of(token):
@@ -186,8 +198,8 @@ class Handler(BaseHTTPRequestHandler):
                 if p == '/api/auth/me':
                     return self.send_json({'ok': True, 'user': user})
                 if p == '/api/auth/users':
-                    if not user or user['role'] != 'admin':
-                        return self.send_json({'error': '仅管理员可查看用户列表'}, 403)
+                    if not self.user_can(user, 'users'):
+                        return self.send_json({'error': '无「用户管理」权限'}, 403)
                     return self.send_json({'ok': True, 'rows': auth.list_users(c)})
             finally:
                 c.close()
@@ -214,8 +226,10 @@ class Handler(BaseHTTPRequestHandler):
             c = db()
             try:
                 user = self.sess_user(c)
-                if not self.can_edit(user):
-                    return self.send_json({'error': '游客只读，登录后才能编辑'}, 403)
+                # 按权限类目逐接口设闸(回退批次详表渲染不需要权限)
+                need = EXC_WRITE_PERM.get(u.path)
+                if need and not self.user_can(user, need):
+                    return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES[need]}, 403)
                 return self.exc_post(u.path, self.body_json(), c,
                                      user['name'] if user else self.who())
             except Exception as e:
@@ -250,11 +264,14 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/auth/logout':
                 auth.logout(c, token)
                 return self.send_json({'ok': True}, cookie='aps_session=; Path=/; Max-Age=0')
-            if p == '/api/auth/role':
-                if not user or user['role'] != 'admin':
-                    return self.send_json({'ok': False, 'error': '仅管理员可设置权限'}, 403)
+            if p in ('/api/auth/role', '/api/auth/perms'):
+                if not self.user_can(user, 'users'):
+                    return self.send_json({'ok': False, 'error': '无「用户管理」权限'}, 403)
                 try:
-                    auth.set_role(c, b.get('email'), b.get('role'))
+                    if p == '/api/auth/role':
+                        auth.set_role(c, b.get('email'), b.get('role'))
+                    else:
+                        auth.set_perms(c, b.get('email'), b.get('perms') or [])
                 except ValueError as e:
                     return self.send_json({'ok': False, 'error': str(e)}, 400)
                 return self.send_json({'ok': True})
@@ -279,8 +296,8 @@ class Handler(BaseHTTPRequestHandler):
             user = self.sess_user(c0)
         finally:
             c0.close()
-        if not self.can_edit(user):
-            return self.send_json({'error': '游客只读，登录后才能编辑'}, 403)
+        if not self.user_can(user, 'import'):
+            return self.send_json({'error': '无「导入Excel」权限，请联系管理员开通'}, 403)
         parsed = self.parse_multipart()
         if parsed is None:
             return self.send_json({'error': '需要 multipart/form-data'}, 400)

@@ -50,9 +50,13 @@ const EXC = (function () {
     if (!r.ok) throw new Error(j.error || ('接口 ' + path + ' 返回 ' + r.status));
     return j;
   }
-  function canEdit() {
-    return ST.cloud && ST.user && (ST.user.role === 'admin' || ST.user.role === 'editor');
+  function perm(k) {
+    // 细粒度判权: 以服务端下发的 perms 字典为准(与后端 EXC_WRITE_PERM 同源)
+    return ST.cloud && ST.user && ST.user.perms && !!ST.user.perms[k];
   }
+  const PERM_LIST = ['add','import','edit','close','delete','revert','rules','users'];
+  const PERM_NAMES = {add:'登记异常',import:'导入Excel',edit:'编辑明细',close:'关闭异常',
+    delete:'删除异常',revert:'改动回退',rules:'修改规范',users:'用户管理'};
   function toast(msg, bad) {
     const t = $('toast'); if (!t) return;
     t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
@@ -94,7 +98,8 @@ const EXC = (function () {
   function renderAuth() {
     const el = $('siteAuth'); if (!el) return;
     if (ST.user) {
-      el.innerHTML = '<span class="chip chip-blue">' + esc(ST.user.name) + '（' + (ROLE_NAMES[ST.user.role] || ST.user.role) + '）</span>' +
+      el.innerHTML = '<span id="pendingBadge"></span>' +
+        '<span class="chip chip-blue">' + esc(ST.user.name) + '（' + (ROLE_NAMES[ST.user.role] || ST.user.role) + '）</span>' +
         '<button class="btn" id="siteBtnLogout">退出</button>';
       on('siteBtnLogout', async () => {
         try { await authApi('logout', {}); } catch (e) { /* 会话可能已过期 */ }
@@ -105,7 +110,21 @@ const EXC = (function () {
       on('siteBtnLogin', () => openAuth(false));
     }
     const p = $('authAdminPanel');
-    if (p) p.style.display = (ST.user && ST.user.role === 'admin') ? '' : 'none';
+    if (p) p.style.display = perm('users') ? '' : 'none';
+    renderPendingBadge();
+  }
+  /* 待审批角标: 有用户管理权限的人在任意页面都能看到注册申请, 点击直达审批面板 */
+  async function renderPendingBadge() {
+    const el = $('pendingBadge'); if (!el) return;
+    if (!perm('users')) { el.innerHTML = ''; return; }
+    let pend = 0;
+    try {
+      const j = await fetch('/api/auth/users');
+      if (j.ok) pend = ((await j.json()).rows || []).filter(u => u.role === 'pending').length;
+    } catch (e) { return; }
+    if (!pend) { el.innerHTML = ''; return; }
+    el.innerHTML = '<button class="chip chip-pending" id="pendBtn" title="有新的注册申请待审批">' + pend + ' 个注册待审批</button>';
+    on('pendBtn', () => { switchPage('exception'); switchExcView('rules'); });
   }
   async function bootAuth() {
     // 页面加载即取登录态：登录/注册在顶部右侧，对全站生效，不限于异常管理页
@@ -142,10 +161,11 @@ const EXC = (function () {
     $('excMask').classList.add('active');
   }
   function applyPerm() {
-    // 游客/只读角色隐藏全部编辑入口；服务端同样有权限闸兜底
-    const edit = canEdit();
-    ['excBtnNew','excBtnUpload','excBtnClose','excBtnDel','excBtnImport'].forEach(id => {
-      const b = $(id); if (b) b.style.display = edit ? '' : 'none';
+    // 按权限类目隐藏对应入口；服务端同样有权限闸兜底
+    const btnPerm = {excBtnNew:'add', excBtnImport:'import', excBtnUpload:'import',
+      excBtnClose:'close', excBtnDel:'delete'};
+    Object.keys(btnPerm).forEach(id => {
+      const b = $(id); if (b) b.style.display = perm(btnPerm[id]) ? '' : 'none';
     });
     if (ST.view === 'detail') renderGrid();
     if (ST.view === 'rules') renderRules();
@@ -246,39 +266,79 @@ const EXC = (function () {
   }
   async function renderAdminPanel() {
     const el = $('authAdmin'); if (!el) return;
-    if (!ST.user || ST.user.role !== 'admin') { el.innerHTML = ''; return; }
+    if (!perm('users')) { el.innerHTML = ''; return; }
     let rows = [];
     try { const j = await fetch('/api/auth/users'); rows = j.ok ? (await j.json()).rows || [] : []; } catch (e) { /* 忽略 */ }
     const pend = rows.filter(u => u.role === 'pending').length;
+    const permSum = u => PERM_LIST.filter(k => u.perms && u.perms[k]).map(k => PERM_NAMES[k]).join('、') || '（无修改权限）';
     el.innerHTML = rows.length
       ? '<div class="lead" style="margin-bottom:8px">' + (pend
           ? '<b style="color:#FF7D00">' + pend + ' 个账号待审批</b>：点「批准」给编辑权限，或用下拉设为其他角色。'
           : '没有待审批账号。') + '</div>' +
-        '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th style="width:130px">角色</th><th>操作</th><th>注册时间</th></tr></thead><tbody>' +
+        '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th style="width:130px">角色</th><th>修改权限（点「权限」逐项勾选）</th><th style="width:150px">操作</th><th>注册时间</th></tr></thead><tbody>' +
         rows.map(u => '<tr' + (u.role === 'pending' ? ' style="background:#FFF7E8"' : '') + '><td>' + esc(u.email) + '</td><td>' + esc(u.name) + '</td>' +
           '<td><select data-email="' + esc(u.email) + '" class="roleSel">' +
           ['pending','editor','viewer','admin'].map(r => '<option' + (u.role === r ? ' selected' : '') + ' value="' + r + '">' + ROLE_NAMES[r] + '</option>').join('') +
           '</select></td>' +
+          '<td style="font-size:12px;color:var(--ink-2)">' + esc(permSum(u)) + '</td>' +
           '<td>' + (u.role === 'pending'
-            ? '<button class="btn btn-primary" data-approve="' + esc(u.email) + '">批准</button>'
-            : '') + '</td>' +
+            ? '<button class="btn btn-primary" data-approve="' + esc(u.email) + '">批准</button>' : '') +
+          '<button class="btn" data-permsbtn="' + esc(u.email) + '" data-permshave=\'' + esc(JSON.stringify(u.perms || {})) + '\'>权限</button></td>' +
           '<td>' + esc(u.created_at) + '</td></tr>').join('') +
         '</tbody></table></div><div id="authMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>'
       : '<div class="lead">用户列表读取失败。</div>';
+    el.querySelectorAll('button[data-permsbtn]').forEach(btn => btn.addEventListener('click', () => {
+      let have = {};
+      try { have = JSON.parse(btn.dataset.permshave) || {}; } catch (e) { /* 按空处理 */ }
+      openPermModal(btn.dataset.permsbtn, have);
+    }));
     el.querySelectorAll('button[data-approve]').forEach(btn => btn.addEventListener('click', async () => {
       try {
         await authApi('role', {email: btn.dataset.approve, role: 'editor'});
         toast('已批准 ' + btn.dataset.approve + ' 为编辑');
-        renderAdminPanel();
+        renderAdminPanel(); renderPendingBadge();
       } catch (e) { $('authMsg').textContent = '批准失败：' + e.message; toast('批准失败', true); }
     }));
     el.querySelectorAll('select.roleSel').forEach(sel => sel.addEventListener('change', async () => {
       try {
         await authApi('role', {email: sel.dataset.email, role: sel.value});
-        $('authMsg').textContent = '已把 ' + sel.dataset.email + ' 设为 ' + ROLE_NAMES[sel.value];
+        $('authMsg').textContent = '已把 ' + sel.dataset.email + ' 设为 ' + ROLE_NAMES[sel.value] + '（权限已套用该角色预设）';
         toast('权限已更新');
+        renderAdminPanel(); renderPendingBadge();
+        if (sel.dataset.email === ST.user.email) await refreshSelf();
       } catch (e) { $('authMsg').textContent = '设置失败：' + e.message; toast('设置失败', true); }
     }));
+  }
+
+  /* 权限分类勾选弹窗: 按类目逐项授权, 保存后 perms 成为唯一判权依据 */
+  function openPermModal(email, have) {
+    $('excModalTitle').textContent = '修改权限 · ' + email;
+    const HINT = {add:'异常登记表单', import:'导入Excel/粘贴导入', edit:'明细表编辑与单条修改',
+      close:'批量/单条关闭', delete:'删除明细', revert:'改动记录回退', rules:'填写规范设置', users:'用户与权限面板、审批注册'};
+    $('excModalBody').innerHTML = '<div class="exc-form-note">改角色会整体套用该角色预设；在这里逐项勾选可精确控制每类修改动作。</div>' +
+      PERM_LIST.map(k => '<label class="full" style="flex-direction:row;align-items:center;gap:8px;font-weight:400">' +
+        '<input type="checkbox" class="permChk" value="' + k + '"' + (have[k] ? ' checked' : '') + '>' +
+        '<b>' + PERM_NAMES[k] + '</b><span style="color:var(--ink-3)">（' + HINT[k] + '）</span></label>').join('');
+    $('excModalFoot').innerHTML = '<button class="btn" id="permCancel">取消</button>' +
+      '<button class="btn btn-primary" id="permSave">保存权限</button>';
+    $('permCancel').onclick = closeModal;
+    $('permSave').onclick = async () => {
+      const perms = Array.from(document.querySelectorAll('.permChk:checked')).map(c => c.value);
+      try {
+        await authApi('perms', {email: email, perms: perms});
+        toast('已保存 ' + email + ' 的权限');
+        closeModal();
+        renderAdminPanel(); renderPendingBadge();
+        if (email === ST.user.email) await refreshSelf();
+      } catch (e) { toast('保存失败：' + e.message, true); }
+    };
+    $('excMask').classList.add('active');
+  }
+  async function refreshSelf() {
+    // 改了自己的权限后同步本地登录态, 让按钮/面板立即按新权限显隐
+    try { const me = await authApi('me'); ST.user = me.user || null; } catch (e) { /* 会话失效按游客 */ }
+    renderAuth(); applyPerm();
+    if (ST.view === 'detail') renderGrid();
   }
 
   async function renderRules() {
@@ -302,7 +362,7 @@ const EXC = (function () {
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
         rowsHtml + '</tbody></table></div>';
-      if (canEdit()) {
+      if (perm('rules')) {
         html += '<div class="lead" style="margin:12px 0 6px">直接在下方编辑或从 Excel 粘贴两列（每行：大类 + Tab + 小类），保存后全量替换：</div>' +
           '<textarea id="ruleTsv" style="width:100%;min-height:130px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(tsv) + '</textarea>' +
           '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
@@ -314,7 +374,7 @@ const EXC = (function () {
       }
     }
     el.innerHTML = html;
-    if (!ST.cloud || !canEdit()) { renderAdminPanel(); return; }
+    if (!ST.cloud || !perm('rules')) { renderAdminPanel(); return; }
     const parseTsv = t => t.split('\n').map(l => l.replace(/\r/g, '').trim()).filter(Boolean).map(l => {
       const seg = l.split('\t').map(x => x.trim()).filter(Boolean);
       if (seg.length >= 2) return [seg[0], seg.slice(1).join(' ')];
@@ -365,7 +425,7 @@ const EXC = (function () {
     const body = '<tbody>' + rows.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {
         if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="exc-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
-        if (c.k === '_op') return '<td class="ro">' + (canEdit() ? '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button>' : '') + '</td>';
+        if (c.k === '_op') return '<td class="ro">' + (perm('edit') ? '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button>' : '') + '</td>';
         if (c.k === 'status') return '<td class="ro">' + statusTag(r.status) + '</td>';
         if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
         return '<td data-k="' + c.k + '" data-f="' + esc(Object.keys(F2K).find(x=>F2K[x]===c.k)||'') + '">' + esc(r[c.k]) + '</td>';
@@ -467,7 +527,7 @@ const EXC = (function () {
     panel._hide = hideColFilter;
   }
   function beginEdit(td) {
-    if (!canEdit()) return;
+    if (!perm('edit')) return;
     const f = td.dataset.f, k = td.dataset.k;
     const old = td.textContent;
     const opts = ST.meta.cats || [];

@@ -34,6 +34,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Micr
 .top-actions{display:flex;gap:8px}
 .chip{font-size:12px;padding:5px 11px;border:1px solid var(--line);border-radius:14px;color:var(--ink-2);background:#fff}
 .chip-blue{color:var(--blue);border-color:#C7DEFF;background:var(--blue-soft)}
+.chip-pending{color:#B25E00;border-color:#FFCF8B;background:#FFF7E8;cursor:pointer;font-weight:600}
 .view{display:none;padding:22px 28px 40px;flex-direction:column;gap:16px}
 .view.active{display:flex}
 .lead{background:var(--blue-soft);border:1px solid #D6E7FF;border-radius:var(--radius);

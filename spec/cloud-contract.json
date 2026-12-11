@@ -320,15 +320,24 @@
     {
       "method": "GET",
       "path": "/api/auth/users",
-      "desc": "用户列表（仅管理员）"
+      "desc": "用户列表（需 users 权限）"
     },
     {
       "method": "POST",
       "path": "/api/auth/role",
-      "desc": "设置用户角色 admin/editor/viewer（仅管理员）",
+      "desc": "设置用户角色（套用该角色权限预设；需 users 权限）",
       "body": [
         "email",
         "role"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/perms",
+      "desc": "按类目逐项设置用户修改权限 add/import/edit/close/delete/revert/rules/users（需 users 权限）",
+      "body": [
+        "email",
+        "perms"
       ]
     }
   ],
