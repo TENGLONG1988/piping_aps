@@ -216,9 +216,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
         if p == '/api/exc/template':
             return self.send_xlsx(exc.build_template_xlsx(), '异常全表头空表.xlsx')
-        if p == '/api/exc/sync_status':
-            return self.send_json({'summary': {'ok': True, 'time': '', 'added': 0,
-                                               'updated': 0, 'unchanged': 0, 'total': 0}, 'failed': []})
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def exc_post(self, p, b, c, who):
@@ -286,10 +283,6 @@ class Handler(BaseHTTPRequestHandler):
             c.execute('DELETE FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
             return self.send_json({'ok': True, 'deleted': len(ids)})
-        if p == '/api/exc/sync_online':
-            return self.send_json({'ok': True, 'added': 0, 'updated': 0,
-                                   'unchanged': 0, 'total': 0, 'failed': [],
-                                   'note': '云端部署后由应用侧定时同步在线表格'})
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def api_get(self, p, q):

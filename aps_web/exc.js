@@ -9,6 +9,7 @@ const EXC = (function () {
     '异常小类':'cat2','异常描述':'descr','解决人':'solver','要求完成日期':'due_date',
     '处理状态':'status','实际完成日期':'done_date','解决天数':'solve_days','进展':'progress','备注':'note'};
   const COLS = [
+    {k:'_sel',n:'',w:34,ro:true},
     {k:'seq',n:'序号',w:56,ro:true},
     {k:'raise_date',n:'提出日期',w:110},
     {k:'raiser',n:'提出人',w:90},
@@ -84,7 +85,7 @@ const EXC = (function () {
       ST.cloud = true;
       await loadRows();
       fillFilters(); renderOverview(); renderRules();
-      $('excSync').textContent = '共享库 · 已同步';
+      $('excSync').textContent = '云端共享';
     } catch (e) {
       ST.cloud = false;
       $('excSync').textContent = '本地演示 · 需带后端应用';
@@ -166,10 +167,13 @@ const EXC = (function () {
   function renderGrid() {
     const el = $('excGrid'); if (!el) return;
     const rows = filtered();
-    const head = '<thead><tr>' + COLS.map(c => '<th data-k="' + c.k + '" style="min-width:' + c.w + 'px">' + esc(c.n) + '</th>').join('') + '</tr></thead>';
+    const head = '<thead><tr>' + COLS.map(c =>
+      c.k === '_sel' ? '<th style="min-width:34px"><input type="checkbox" id="excSelAll" title="全选本页"></th>'
+        : '<th data-k="' + c.k + '" style="min-width:' + c.w + 'px">' + esc(c.n) + '</th>').join('') + '</tr></thead>';
     const body = '<tbody>' + rows.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {
-        if (c.k === '_op') return '<td class="ro"><button class="btn" data-act="edit" style="padding:2px 7px">编辑</button> <button class="btn" data-act="pick" style="padding:2px 7px">选择</button></td>';
+        if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="exc-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
+        if (c.k === '_op') return '<td class="ro"><button class="btn" data-act="edit" style="padding:2px 7px">编辑</button></td>';
         if (c.k === 'status') return '<td class="ro">' + statusTag(r.status) + '</td>';
         if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
         return '<td data-k="' + c.k + '" data-f="' + esc(Object.keys(F2K).find(x=>F2K[x]===c.k)||'') + '">' + esc(r[c.k]) + '</td>';
@@ -188,12 +192,29 @@ const EXC = (function () {
       });
       td.addEventListener('dblclick', () => beginEdit(td));
     });
-    el.querySelectorAll('button[data-act="pick"]').forEach(b => b.addEventListener('click', () => {
-      const id = b.closest('tr').dataset.id;
-      ST.sel.has(id) ? ST.sel.delete(id) : ST.sel.add(id);
-      b.closest('tr').style.background = ST.sel.has(id) ? '#E8F3FF' : '';
-      updateButtons();
+    const syncSelAll = () => {
+      const box = $('excSelAll'); if (!box) return;
+      const rows = [...el.querySelectorAll('tr[data-id]')];
+      box.checked = rows.length > 0 && rows.every(r => ST.sel.has(r.dataset.id));
+      box.indeterminate = !box.checked && rows.some(r => ST.sel.has(r.dataset.id));
+    };
+    el.querySelectorAll('input.exc-pick').forEach(cb => cb.addEventListener('change', () => {
+      const tr = cb.closest('tr'), id = tr.dataset.id;
+      cb.checked ? ST.sel.add(id) : ST.sel.delete(id);
+      tr.style.background = cb.checked ? '#E8F3FF' : '';
+      updateButtons(); syncSelAll();
     }));
+    const selAll = $('excSelAll');
+    if (selAll) selAll.addEventListener('change', () => {
+      el.querySelectorAll('tr[data-id]').forEach(tr => {
+        const id = tr.dataset.id;
+        selAll.checked ? ST.sel.add(id) : ST.sel.delete(id);
+        const cb = tr.querySelector('input.exc-pick'); if (cb) cb.checked = selAll.checked;
+        tr.style.background = selAll.checked ? '#E8F3FF' : '';
+      });
+      updateButtons(); syncSelAll();
+    });
+    syncSelAll();
     el.querySelectorAll('button[data-act="edit"]').forEach(b => b.addEventListener('click', () => {
       const id = b.closest('tr').dataset.id;
       openForm(ST.rows.find(r => String(r.id) === id), true);
@@ -364,10 +385,6 @@ const EXC = (function () {
         if (id === 'excQ') loadRows().then(() => { renderGrid(); renderOverview(); });
         else { renderGrid(); renderOverview(); }
       });
-    });
-    on('excBtnSync', async () => {
-      try { const j = await api('sync_online', {}); toast(j.note || '同步完成'); await loadRows(); renderGrid(); renderOverview(); }
-      catch(e) { toast('同步失败：' + e.message, true); }
     });
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/exc/' + path; a.download = name; a.click(); };
     on('excBtnExport', () => dl('export','异常明细.xlsx'));

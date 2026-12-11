@@ -261,16 +261,6 @@
       "method": "GET",
       "path": "/api/exc/template",
       "desc": "导出全表头空表 xlsx（序号+13字段，零数据行）"
-    },
-    {
-      "method": "GET",
-      "path": "/api/exc/sync_status",
-      "desc": "在线表格同步状态"
-    },
-    {
-      "method": "POST",
-      "path": "/api/exc/sync_online",
-      "desc": "触发在线表格增量同步"
     }
   ],
   "stage_run_contract": {
