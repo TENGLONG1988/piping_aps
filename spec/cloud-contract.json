@@ -287,6 +287,49 @@
       "body": [
         "batch"
       ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/me",
+      "desc": "当前登录用户（未登录返回 null，即游客只读）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/register",
+      "desc": "邮箱注册（仅 @wison.com，默认 editor 角色）",
+      "body": [
+        "email",
+        "password",
+        "name"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "desc": "邮箱密码登录，签发 HttpOnly 会话 Cookie",
+      "body": [
+        "email",
+        "password"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "desc": "注销会话"
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/users",
+      "desc": "用户列表（仅管理员）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/role",
+      "desc": "设置用户角色 admin/editor/viewer（仅管理员）",
+      "body": [
+        "email",
+        "role"
+      ]
     }
   ],
   "stage_run_contract": {

@@ -31,14 +31,27 @@ const EXC = (function () {
     '解决人','要求完成日期','实际完成日期','进展','备注'];
   const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
-    view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{}};
+    view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{},user:null};
+  const ROLE_NAMES = {admin:'管理员',editor:'编辑',viewer:'只读'};
 
   async function api(path, body) {
     const opt = body === undefined ? {} :
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
     const r = await fetch('/api/exc/' + path, opt);
-    if (!r.ok) throw new Error('接口 ' + path + ' 返回 ' + r.status);
-    return r.json();
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('接口 ' + path + ' 返回 ' + r.status));
+    return j;
+  }
+  async function authApi(path, body) {
+    const opt = body === undefined ? {} :
+      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+    const r = await fetch('/api/auth/' + path, opt);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('接口 ' + path + ' 返回 ' + r.status));
+    return j;
+  }
+  function canEdit() {
+    return ST.cloud && ST.user && (ST.user.role === 'admin' || ST.user.role === 'editor');
   }
   function toast(msg, bad) {
     const t = $('toast'); if (!t) return;
@@ -46,7 +59,7 @@ const EXC = (function () {
     setTimeout(() => t.className = 'toast', 2600);
   }
   function who() {
-    ST.who = ($('excWho') && $('excWho').value.trim()) || localStorage.getItem('aps_exc_who') || '未署名';
+    ST.who = ($('excWho') && $('excWho').value.trim()) || (ST.user && ST.user.name) || localStorage.getItem('aps_exc_who') || '未署名';
     return ST.who;
   }
   function statusTag(v) {
@@ -76,6 +89,56 @@ const EXC = (function () {
     if (v === 'rules') renderRules();
   }
 
+  /* ---------- 认证 ---------- */
+  function renderAuth() {
+    const el = $('excAuth'); if (!el) return;
+    if (ST.user) {
+      el.innerHTML = '<span class="chip chip-blue">' + esc(ST.user.name) + '（' + (ROLE_NAMES[ST.user.role] || ST.user.role) + '）</span>' +
+        '<button class="btn" id="excBtnLogout">退出</button>';
+      on('excBtnLogout', async () => {
+        try { await authApi('logout', {}); } catch (e) { /* 会话可能已过期 */ }
+        ST.user = null; renderAuth(); applyPerm(); toast('已退出，当前为游客只读');
+      });
+    } else {
+      el.innerHTML = '<button class="btn btn-primary" id="excBtnLogin">登录 / 注册</button>';
+      on('excBtnLogin', () => openAuth(false));
+    }
+    const p = $('authAdminPanel');
+    if (p) p.style.display = (ST.user && ST.user.role === 'admin') ? '' : 'none';
+  }
+  function openAuth(register) {
+    $('excModalTitle').textContent = register ? '注册（仅 @wison.com）' : '登录';
+    $('excModalBody').innerHTML =
+      (register ? '<label>姓名<input id="authName" placeholder="显示名，可留空"></label>' : '') +
+      '<label class="full">邮箱<input id="authEmail" type="email" placeholder="name@wison.com"></label>' +
+      '<label class="full">密码<input id="authPwd" type="password" placeholder="至少 8 位"></label>';
+    $('excModalFoot').innerHTML =
+      '<button class="btn" id="authToggle">' + (register ? '已有账号？去登录' : '没有账号？注册') + '</button>' +
+      '<button class="btn btn-primary" id="authGo">' + (register ? '注册并登录' : '登录') + '</button>';
+    $('authToggle').onclick = () => openAuth(!register);
+    $('authGo').onclick = async () => {
+      try {
+        const body = {email:$('authEmail').value.trim(), password:$('authPwd').value};
+        if (register) body.name = $('authName').value.trim();
+        const j = await authApi(register ? 'register' : 'login', body);
+        ST.user = j.user; closeModal(); renderAuth(); applyPerm();
+        if (ST.user && $('excWho') && !$('excWho').value.trim()) $('excWho').value = ST.user.name;
+        toast('已登录：' + ST.user.name);
+        if (ST.view === 'rules') renderRules();
+      } catch (e) { toast(e.message, true); }
+    };
+    $('excMask').classList.add('active');
+  }
+  function applyPerm() {
+    // 游客/只读角色隐藏全部编辑入口；服务端同样有权限闸兜底
+    const edit = canEdit();
+    ['excBtnNew','excBtnUpload','excBtnClose','excBtnDel','excBtnImport'].forEach(id => {
+      const b = $(id); if (b) b.style.display = edit ? '' : 'none';
+    });
+    if (ST.view === 'detail') renderGrid();
+    if (ST.view === 'rules') renderRules();
+  }
+
   /* ---------- 数据 ---------- */
   async function init() {
     const w = $('excWho');
@@ -83,9 +146,14 @@ const EXC = (function () {
     try {
       ST.meta = await api('meta');
       ST.cloud = true;
+      try { const me = await authApi('me'); ST.user = me.user || null;
+        if (ST.user && w && !w.value.trim()) w.value = ST.user.name;
+      } catch (e) { ST.user = null; }
+      renderAuth();
       await loadRows();
       renderOverview(); renderRules();
       $('excSync').textContent = '云端共享';
+      applyPerm();
     } catch (e) {
       ST.cloud = false;
       $('excSync').textContent = '本地演示 · 需带后端应用';
@@ -164,6 +232,28 @@ const EXC = (function () {
     hbar('excChartCat2', dist('cat2'), '#14C9C9', 'excCat2Sum');
     hbar('excChartDescr', dist('descr'), '#FF7D00');
   }
+  async function renderAdminPanel() {
+    const el = $('authAdmin'); if (!el) return;
+    if (!ST.user || ST.user.role !== 'admin') { el.innerHTML = ''; return; }
+    let rows = [];
+    try { const j = await fetch('/api/auth/users'); rows = j.ok ? (await j.json()).rows || [] : []; } catch (e) { /* 忽略 */ }
+    el.innerHTML = rows.length
+      ? '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th style="width:130px">角色</th><th>注册时间</th></tr></thead><tbody>' +
+        rows.map(u => '<tr><td>' + esc(u.email) + '</td><td>' + esc(u.name) + '</td>' +
+          '<td><select data-email="' + esc(u.email) + '" class="roleSel">' +
+          ['admin','editor','viewer'].map(r => '<option' + (u.role === r ? ' selected' : '') + ' value="' + r + '">' + ROLE_NAMES[r] + '</option>').join('') +
+          '</select></td><td>' + esc(u.created_at) + '</td></tr>').join('') +
+        '</tbody></table></div><div id="authMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>'
+      : '<div class="lead">用户列表读取失败。</div>';
+    el.querySelectorAll('select.roleSel').forEach(sel => sel.addEventListener('change', async () => {
+      try {
+        await authApi('role', {email: sel.dataset.email, role: sel.value});
+        $('authMsg').textContent = '已把 ' + sel.dataset.email + ' 设为 ' + ROLE_NAMES[sel.value];
+        toast('权限已更新');
+      } catch (e) { $('authMsg').textContent = '设置失败：' + e.message; toast('设置失败', true); }
+    }));
+  }
+
   async function renderRules() {
     const el = $('excRules'); if (!el) return;
     const f = ST.meta.fields || Object.keys(F2K);
@@ -184,16 +274,20 @@ const EXC = (function () {
           ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+解决人组合不允许重复导入。'
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
-        rowsHtml + '</tbody></table></div>' +
-        '<div class="lead" style="margin:12px 0 6px">直接在下方编辑或从 Excel 粘贴两列（每行：大类 + Tab + 小类），保存后全量替换：</div>' +
-        '<textarea id="ruleTsv" style="width:100%;min-height:130px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(tsv) + '</textarea>' +
-        '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
-        '<button class="btn btn-primary" id="ruleSave">保存规范</button>' +
-        '<button class="btn" id="ruleClear">清空规范（关闭校验）</button>' +
-        '<span id="ruleMsg" style="font-size:12px;color:var(--ink-2)"></span></div>';
+        rowsHtml + '</tbody></table></div>';
+      if (canEdit()) {
+        html += '<div class="lead" style="margin:12px 0 6px">直接在下方编辑或从 Excel 粘贴两列（每行：大类 + Tab + 小类），保存后全量替换：</div>' +
+          '<textarea id="ruleTsv" style="width:100%;min-height:130px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(tsv) + '</textarea>' +
+          '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
+          '<button class="btn btn-primary" id="ruleSave">保存规范</button>' +
+          '<button class="btn" id="ruleClear">清空规范（关闭校验）</button>' +
+          '<span id="ruleMsg" style="font-size:12px;color:var(--ink-2)"></span></div>';
+      } else {
+        html += '<div class="lead" style="margin-top:8px">当前为只读身份，规范由编辑或管理员账号修改。</div>';
+      }
     }
     el.innerHTML = html;
-    if (!ST.cloud) return;
+    if (!ST.cloud || !canEdit()) { renderAdminPanel(); return; }
     const parseTsv = t => t.split('\n').map(l => l.replace(/\r/g, '').trim()).filter(Boolean).map(l => {
       const seg = l.split('\t').map(x => x.trim()).filter(Boolean);
       if (seg.length >= 2) return [seg[0], seg.slice(1).join(' ')];
@@ -244,7 +338,7 @@ const EXC = (function () {
     const body = '<tbody>' + rows.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {
         if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="exc-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
-        if (c.k === '_op') return '<td class="ro"><button class="btn" data-act="edit" style="padding:2px 7px">编辑</button></td>';
+        if (c.k === '_op') return '<td class="ro">' + (canEdit() ? '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button>' : '') + '</td>';
         if (c.k === 'status') return '<td class="ro">' + statusTag(r.status) + '</td>';
         if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
         return '<td data-k="' + c.k + '" data-f="' + esc(Object.keys(F2K).find(x=>F2K[x]===c.k)||'') + '">' + esc(r[c.k]) + '</td>';
@@ -346,7 +440,7 @@ const EXC = (function () {
     panel._hide = hideColFilter;
   }
   function beginEdit(td) {
-    if (!ST.cloud) return;
+    if (!canEdit()) return;
     const f = td.dataset.f, k = td.dataset.k;
     const old = td.textContent;
     const opts = ST.meta.cats || [];

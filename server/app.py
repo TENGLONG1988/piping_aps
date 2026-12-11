@@ -28,6 +28,7 @@ sys.path.insert(0, ROOT)
 from engine import column_prep, din_calc, aps_schedule, worker_sheet, load_spec
 from engine import __main__ as engine_main
 from server import exc
+from server import auth
 
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS stage_runs(
         c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?)',
                   ('F502-J001', 'F502 / J001', 'ws_carbon', 'active', '系统', now(), '1.0.0'))
     exc.init_exc_db(c)
+    auth.init_auth_db(c)
     exc.migrate_legacy(c, os.path.join(ROOT, 'APS异常看板', 'data', 'exceptions.db'))
     c.commit()
     c.close()
@@ -113,12 +115,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send_json(self, obj, code=200):
+    def send_json(self, obj, code=200, cookie=None):
         b = json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(b)))
         self.send_header('Cache-Control', 'no-store')
+        if cookie:
+            self.send_header('Set-Cookie', cookie)
         self.end_headers()
         self.wfile.write(b)
 
@@ -140,8 +144,30 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get('Content-Length') or 0)
         return json.loads(self.rfile.read(n) or b'{}')
 
+    # ---------- 认证与权限 ----------
+    def sess_token(self):
+        raw = self.headers.get('Cookie') or ''
+        for part in raw.split(';'):
+            k, _, v = part.strip().partition('=')
+            if k == 'aps_session':
+                return v
+        return None
+
+    def sess_user(self, c):
+        return auth.user_of(c, self.sess_token())
+
+    @staticmethod
+    def can_edit(user):
+        return bool(user) and user.get('role') in ('admin', 'editor')
+
+    @staticmethod
+    def cookie_of(token):
+        return 'aps_session=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax' % (
+            token, auth.SESSION_DAYS * 86400)
+
     def who(self):
-        # 云端部署时由内置身份认证注入；本地开发回落为固定身份
+        # 云端部署时由内置身份认证注入；本地开发回落为固定身份。
+        # 登录态的显示名由调用方在拿到 db 连接后用 sess_user 覆盖。
         return self.headers.get('X-User-Name') or '当前登录用户'
 
     def do_GET(self):
@@ -153,6 +179,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.exc_get(p, q, c)
             finally:
                 c.close()
+        if p.startswith('/api/auth/'):
+            c = db()
+            try:
+                user = self.sess_user(c)
+                if p == '/api/auth/me':
+                    return self.send_json({'ok': True, 'user': user})
+                if p == '/api/auth/users':
+                    if not user or user['role'] != 'admin':
+                        return self.send_json({'error': '仅管理员可查看用户列表'}, 403)
+                    return self.send_json({'ok': True, 'rows': auth.list_users(c)})
+            finally:
+                c.close()
+            return self.send_json({'error': '未知接口 ' + p}, 404)
         if p.startswith('/api/'):
             return self.api_get(p, q)
         if p == '/': p = '/index.html'
@@ -167,18 +206,61 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == '/api/import':
             return self.api_import()
+        if u.path.startswith('/api/auth/'):
+            return self.auth_post(u.path, self.body_json())
         if u.path == '/api/exc/import_xlsx':
             return self.exc_import_xlsx()
         if u.path.startswith('/api/exc/'):
             c = db()
             try:
-                return self.exc_post(u.path, self.body_json(), c, self.who())
+                user = self.sess_user(c)
+                if not self.can_edit(user):
+                    return self.send_json({'error': '游客只读，登录后才能编辑'}, 403)
+                return self.exc_post(u.path, self.body_json(), c,
+                                     user['name'] if user else self.who())
             except Exception as e:
                 traceback.print_exc()
                 return self.send_json({'error': str(e)}, 500)
             finally:
                 c.close()
         return self.api_post(u.path)
+
+    def auth_post(self, p, b):
+        """注册/登录/登出/角色管理。注册登录开放，角色管理仅管理员。"""
+        c = db()
+        try:
+            token = self.sess_token()
+            user = self.sess_user(c)
+            if p == '/api/auth/register':
+                try:
+                    auth.register(c, b.get('email'), b.get('password'), b.get('name') or '')
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'error': str(e)}, 400)
+                try:
+                    token2, u = auth.login(c, b.get('email'), b.get('password'))
+                    return self.send_json({'ok': True, 'user': u}, cookie=self.cookie_of(token2))
+                except ValueError as e:
+                    return self.send_json({'ok': True, 'user': None, 'error': str(e)}, 400)
+            if p == '/api/auth/login':
+                try:
+                    token2, u = auth.login(c, b.get('email'), b.get('password'))
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'error': str(e)}, 401)
+                return self.send_json({'ok': True, 'user': u}, cookie=self.cookie_of(token2))
+            if p == '/api/auth/logout':
+                auth.logout(c, token)
+                return self.send_json({'ok': True}, cookie='aps_session=; Path=/; Max-Age=0')
+            if p == '/api/auth/role':
+                if not user or user['role'] != 'admin':
+                    return self.send_json({'ok': False, 'error': '仅管理员可设置权限'}, 403)
+                try:
+                    auth.set_role(c, b.get('email'), b.get('role'))
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'error': str(e)}, 400)
+                return self.send_json({'ok': True})
+            return self.send_json({'error': '未知接口 ' + p}, 404)
+        finally:
+            c.close()
 
     def send_xlsx(self, data, filename):
         from urllib.parse import quote
@@ -192,6 +274,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def exc_import_xlsx(self):
         """上传填写后的异常 xlsx，按表头名解析并批量入库。口径复用 exc.bulk_insert。"""
+        c0 = db()
+        try:
+            user = self.sess_user(c0)
+        finally:
+            c0.close()
+        if not self.can_edit(user):
+            return self.send_json({'error': '游客只读，登录后才能编辑'}, 403)
         parsed = self.parse_multipart()
         if parsed is None:
             return self.send_json({'error': '需要 multipart/form-data'}, 400)
@@ -207,8 +296,8 @@ class Handler(BaseHTTPRequestHandler):
         c = db()
         try:
             rbatch = 'import-' + exc.now().replace(' ', '_')
-            ok, updated, fail, upd_rows = exc.bulk_insert(c, recs, self.who(), upsert=True, batch=rbatch)
-            log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（新增 %d / 更新 %d / 失败 %d）' % (ok, updated, len(fail)), self.who())
+            ok, updated, fail, upd_rows = exc.bulk_insert(c, recs, user['name'], upsert=True, batch=rbatch)
+            log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（新增 %d / 更新 %d / 失败 %d）' % (ok, updated, len(fail)), user['name'])
             return self.send_json({'ok': True, 'total': len(recs), 'added': ok, 'updated': updated,
                                    'failed': fail,
                                    'report': exc.build_report(head, rows, fail, upd_rows), 'batch': rbatch})
@@ -281,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
             merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
             merged.update(patch)
             merged['creator'] = base.get('creator', '')
-            exc.update_row(c, rid, patch, self.who(), 'edit-' + exc.now().replace(' ', '_'))
+            exc.update_row(c, rid, patch, who, 'edit-' + exc.now().replace(' ', '_'))
             c.commit()
             return self.send_json({'ok': True})
         if p == '/api/exc/close':
@@ -306,7 +395,7 @@ class Handler(BaseHTTPRequestHandler):
                     patch['备注'] = (exc.norm(base.get('note', '')) + '；' + remark).strip('；')
                 if solver:
                     patch['解决人'] = solver
-                exc.update_row(c, r[0], patch, self.who(), rbatch)
+                exc.update_row(c, r[0], patch, who, rbatch)
                 n += 1
             c.commit()
             return self.send_json({'ok': True, 'closed': n})

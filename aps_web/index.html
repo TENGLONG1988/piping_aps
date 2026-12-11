@@ -201,6 +201,7 @@
       <div class="exc-who">
         <span>当前登记人</span><input id="excWho" placeholder="填你的姓名">
         <span class="chip" id="excSync">云端共享</span>
+        <span id="excAuth"></span>
       </div>
     </header>
 
@@ -266,6 +267,10 @@
       <div class="panel">
         <div class="panel-head"><h2>填写设置</h2><span class="panel-note">与原异常看板一致，13 列 + 序号</span></div>
         <div class="panel-body" id="excRules"></div>
+      </div>
+      <div class="panel" id="authAdminPanel" style="display:none">
+        <div class="panel-head"><h2>用户与权限</h2><span class="panel-note">仅管理员可见：设置各账号为 管理员/编辑/只读</span></div>
+        <div class="panel-body" id="authAdmin"></div>
       </div>
     </section>
   </main>
