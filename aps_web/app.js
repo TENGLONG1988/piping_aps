@@ -468,16 +468,33 @@ function renderParamForm() {
   renderParamSummary();
   renderEditBar();
 }
+function cutPerm(k) {
+  if (typeof EXC !== 'undefined' && EXC.isCloud && EXC.isCloud()) {
+    return !!(EXC.perm && EXC.perm(k));
+  }
+  return true;
+}
+window.applyCuttingPerm = function () {
+  if (!cutPerm('cut_params') && state.paramEdit) {
+    state.paramEdit = false;
+    state.params = getParams();
+  }
+  renderParamForm();
+  renderImport();
+  renderOutput();
+  renderReport();
+};
+
 function renderEditBar() {
-  const edit = state.paramEdit;
+  const edit = state.paramEdit, canEdit = cutPerm('cut_params');
   $('#editBar').innerHTML = edit
     ? `<span class="edit-hint">编辑中：全部参数可修改，可新增车间与设备</span>
        <button class="btn btn-primary" id="paramSave">保存参数</button>
        <button class="btn" id="paramCancel">取消编辑</button>
        <button class="btn" id="paramReset">恢复默认</button>
        <button class="btn" id="paramExport">导出配置</button>`
-    : `<span class="edit-hint">只读状态，点击右侧按钮进入整体编辑</span>
-       <button class="btn btn-primary" id="paramEdit">修改参数</button>
+    : `<span class="edit-hint">${canEdit ? '只读状态，点击右侧按钮进入整体编辑' : '只读模式（需「排程参数」权限才能修改）'}</span>
+       ${canEdit ? '<button class="btn btn-primary" id="paramEdit">修改参数</button>' : ''}
        <button class="btn" id="paramExport">导出配置</button>`;
   const bind = (sel, fn) => { const el = $(sel); if (el) el.addEventListener('click', fn); };
   if (edit) {
@@ -488,7 +505,7 @@ function renderEditBar() {
   }
   bind('#paramExport', exportParams);
 }
-function enterEdit() { state.paramEdit = true; renderParamForm(); addParamEvent('进入参数编辑态'); toast('已进入整体编辑状态'); }
+function enterEdit() { if (!cutPerm('cut_params')) { toast('无「排程参数」权限，请联系管理员开通'); return; } state.paramEdit = true; renderParamForm(); addParamEvent('进入参数编辑态'); toast('已进入整体编辑状态'); }
 function cancelEdit() { state.paramEdit = false; state.params = getParams(); renderParamForm(); toast('已取消编辑，参数未变更'); }
 function readParamForm() {
   const out = {}, ps = allParams();
@@ -582,11 +599,11 @@ function renderImport() {
   $('#importGrid').innerHTML = IMPORT_SOURCES.map(s => `<div class="import-card">
     <h3>${esc(s.name)}</h3>
     <div class="ic-desc">${esc(s.desc)}</div>
-    <div class="drop" data-src="${s.id}" tabindex="0">
+    <div class="drop ${cutPerm('cut_import') ? '' : 'is-locked'}" data-src="${s.id}" tabindex="0">
       <div class="drop-icon">⇩</div>
-      <div class="drop-text">点击选择文件，或拖拽到此处　<b>选择文件</b></div>
+      <div class="drop-text">${cutPerm('cut_import') ? '点击选择文件，或拖拽到此处　<b>选择文件</b>' : '只读模式（需「导入原始表」权限才能上传）'}</div>
       <div class="drop-file" id="dropfile-${s.id}">当前样本：${esc(s.file)}</div>
-      <input type="file" accept="${s.accept}" hidden id="file-${s.id}">
+      <input type="file" accept="${s.accept}" hidden id="file-${s.id}" ${cutPerm('cut_import') ? '' : 'disabled'}>
     </div>
     <div class="ic-meta">${esc(s.meta)}</div>
   </div>`).join('');
@@ -599,6 +616,7 @@ function renderImport() {
     ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
     const handle = (f) => {
       if (!f) return;
+      if (!cutPerm('cut_import')) { toast('无「导入原始表」权限，请联系管理员开通'); return; }
       $('#dropfile-' + s.id).textContent = '已选：' + f.name;
       state.imports.unshift({ source: s.name, file: f.name, size: f.size, time: nowStr() });
       localStorage.setItem(LS_IMPORT, JSON.stringify(state.imports));
@@ -629,7 +647,7 @@ function renderOutput() {
   $('#outputCards').innerHTML = `<div class="cards">${p.deliverables.map(d => `<div class="card">
     <div class="card-head"><h3>${esc(d.name)}</h3>${tag(d.tag, 'info')}</div>
     <div class="card-desc">${esc(d.desc)}</div>
-    <div class="card-actions"><button class="btn btn-primary" data-act="run" data-name="${esc(d.name)}">执行本阶段</button><button class="btn" data-act="preview" data-name="${esc(d.name)}">查看/下载</button></div>
+    <div class="card-actions"><button class="btn btn-primary" data-act="run" data-name="${esc(d.name)}" ${cutPerm('cut_run') ? '' : 'disabled title="无「执行排程」权限"'}>执行本阶段</button><button class="btn" data-act="preview" data-name="${esc(d.name)}">查看/下载</button></div>
     <div class="ext-line">扩展点：${esc(d.ext)}</div>
   </div>`).join('')}</div>`;
   document.querySelectorAll('[data-act="path"]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText('E:\\AI\\APS\\' + b.dataset.name); toast('已复制路径：' + b.dataset.name); }));
@@ -643,6 +661,7 @@ function renderOutput() {
     } else toast(b.dataset.name + '：当前为本地演示，需在带后端的应用中查看或下载');
   }));
   document.querySelectorAll('[data-act="run"]').forEach(b => b.addEventListener('click', () => {
+    if (!cutPerm('cut_run')) { toast('无「执行排程」权限，请联系管理员开通'); return; }
     runStage(p.id).then(r => { addEventCloud('执行', p.name + ' 阶段计算'); toast(p.name + ' 已触发计算'); renderHistory(); })
       .catch(e => toast(e.message));
   }));
@@ -680,12 +699,13 @@ function reportRows() {
 function renderReportTable() {
   const rows = reportRows();
   $('#fCount').textContent = '显示 ' + rows.length + ' 刀次';
-  $('#reportCount').textContent = '共 ' + rows.length + ' 条，已报工 ' + rows.filter(r => state.reports[reportKey(r)]).length + ' 条';
+  const canReport = cutPerm('cut_report');
+  $('#reportCount').textContent = '共 ' + rows.length + ' 条，已报工 ' + rows.filter(r => state.reports[reportKey(r)]).length + ' 条' + (canReport ? '' : ' · 只读（需「工人报工」权限）');
   const headers = ['设备', '原料编号', '刀次', '图号', '下料长度', '左端', '右端', '朝向', '计划开始', '计划结束', '实际开始', '实际结束', '完工签字', '异常记录', '操作'];
   const body = rows.map(r => {
     const k = reportKey(r), cur = state.reports[k] || {};
     const done = !!state.reports[k];
-    const inp = (f, v, type) => `<input class="report-input" type="${type || 'text'}" data-key="${esc(k)}" data-field="${f}" value="${esc(v || '')}" placeholder="${f === '异常记录' ? '选填' : ''}">`;
+    const inp = (f, v, type) => `<input class="report-input" type="${type || 'text'}" data-key="${esc(k)}" data-field="${f}" value="${esc(v || '')}" placeholder="${f === '异常记录' ? '选填' : ''}" ${canReport ? '' : 'disabled'}>`;
     return `<tr class="${done ? 'done-row' : ''}" data-row="${esc(k)}">
       <td>${esc(r['设备'])}</td><td>${esc(r['原料编号'])}</td><td>${fmt(num(r['刀次']))}</td><td>${esc(r['图号'])}</td>
       <td>${fmt(num(r['下料长度']))}</td><td>${esc(r['左端'])}</td><td>${esc(r['右端'])}</td><td>${esc(r['朝向'])}</td>
@@ -693,14 +713,15 @@ function renderReportTable() {
       <td>${inp('实际开始', cur['实际开始'], 'time')}</td><td>${inp('实际结束', cur['实际结束'], 'time')}</td>
       <td>${inp('完工签字', cur['完工签字'])}</td>
       <td>${inp('异常记录', cur['异常记录'])}</td>
-      <td><button class="btn ${done ? '' : 'btn-primary'}" data-save="${esc(k)}">${done ? '更新' : '报工'}</button></td></tr>`;
+      <td>${canReport ? `<button class="btn ${done ? '' : 'btn-primary'}" data-save="${esc(k)}">${done ? '更新' : '报工'}</button>` : '<span class="ro-tag">只读</span>'}</td></tr>`;
   });
   $('#reportTable').innerHTML = `<thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body.join('') || '<tr><td colspan="15" class="empty">没有匹配的刀次</td></tr>'}</tbody>`;
   document.querySelectorAll('[data-save]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.save, tr = document.querySelector(`tr[data-row="${CSS.escape(k)}"]`);
     const rec = { time: nowStr() };
     tr.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
-    saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); });
+    if (!cutPerm('cut_report')) { toast('无「工人报工」权限，请联系管理员开通'); return; }
+    saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); }).catch(e => toast(e.message));
   }));
   renderRemnantTable();
 }
@@ -712,22 +733,24 @@ function renderRemnantTable() {
   if (state.reportDevice) gs = gs.filter(g => g['设备'] === state.reportDevice);
   if (kw) gs = gs.filter(g => String(g['原料编号']).toLowerCase().includes(kw));
   const done = gs.filter(g => state.remnants[g.key]).length;
-  $('#remnantCount').textContent = '共 ' + gs.length + ' 根原料，已登记 ' + done + ' 个余料编号';
+  const canReport = cutPerm('cut_report');
+  $('#remnantCount').textContent = '共 ' + gs.length + ' 根原料，已登记 ' + done + ' 个余料编号' + (canReport ? '' : ' · 只读（需「工人报工」权限）');
   const headers = ['设备', '原料编号', 'd', '母料长', '刀次数', '末刀剩余长度', '余料入库编号', '操作'];
   const body = gs.map(g => {
     const cur = state.remnants[g.key];
     return `<tr class="${cur ? 'done-row' : ''}" data-rem="${esc(g.key)}">
       <td>${esc(g['设备'])}</td><td>${esc(g['原料编号'])}</td><td>${esc(g['d'])}</td>
       <td>${fmt(num(g['母料长']))}</td><td>${g['刀次数']}</td><td>${fmt(num(g['余料长度']))}</td>
-      <td><input class="report-input" data-rem-field="余料入库编号" value="${esc(cur ? cur['余料入库编号'] : '')}" placeholder="一根一个编号"></td>
-      <td><button class="btn ${cur ? '' : 'btn-primary'}" data-remsave="${esc(g.key)}">${cur ? '更新' : '登记'}</button></td></tr>`;
+      <td><input class="report-input" data-rem-field="余料入库编号" value="${esc(cur ? cur['余料入库编号'] : '')}" placeholder="一根一个编号" ${canReport ? '' : 'disabled'}></td>
+      <td>${canReport ? `<button class="btn ${cur ? '' : 'btn-primary'}" data-remsave="${esc(g.key)}">${cur ? '更新' : '登记'}</button>` : '<span class="ro-tag">只读</span>'}</td></tr>`;
   });
   $('#remnantTable').innerHTML = `<thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${body.join('') || '<tr><td colspan="8" class="empty">没有匹配的原料</td></tr>'}</tbody>`;
   document.querySelectorAll('[data-remsave]').forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.remsave, tr = document.querySelector(`tr[data-rem="${CSS.escape(k)}"]`);
     const val = tr.querySelector('[data-rem-field="余料入库编号"]').value.trim();
     if (!val) { toast('请填写余料入库编号'); return; }
-    saveRemnant(k, val).then(() => { renderRemnantTable(); renderDashboard(); toast('余料入库编号已登记'); });
+    if (!cutPerm('cut_report')) { toast('无「工人报工」权限，请联系管理员开通'); return; }
+    saveRemnant(k, val).then(() => { renderRemnantTable(); renderDashboard(); toast('余料入库编号已登记'); }).catch(e => toast(e.message));
   }));
 }
 

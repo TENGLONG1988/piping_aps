@@ -550,3 +550,45 @@ table.exc-grid {
 .exc-flt-panel .flt-list label:hover { color: var(--ink); }
 .exc-flt-panel .flt-foot { display: flex; gap: 6px; justify-content: flex-end; padding: 8px 12px; border-top: 1px solid var(--line-2); background: var(--surface-2); }
 .exc-flt-panel .flt-foot .btn { padding: 4px 11px; font-size: 11.5px; }
+
+/* 全站分组权限弹窗与只读态 */
+.perm-group {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  background: var(--bg-soft, rgba(148, 163, 184, 0.06));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.perm-group-h {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+  text-transform: uppercase;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.perm-item {
+  display: flex;
+  flex-direction: row !important;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400 !important;
+  cursor: pointer;
+}
+.perm-hint { color: var(--ink-3); font-size: 12px; }
+.drop.is-locked {
+  opacity: 0.58;
+  cursor: not-allowed;
+  border-style: dashed;
+}
+.ro-tag {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-soft, rgba(148, 163, 184, 0.12));
+}

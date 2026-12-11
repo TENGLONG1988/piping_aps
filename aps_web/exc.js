@@ -54,9 +54,22 @@ const EXC = (function () {
     // 细粒度判权: 以服务端下发的 perms 字典为准(与后端 EXC_WRITE_PERM 同源)
     return ST.cloud && ST.user && ST.user.perms && !!ST.user.perms[k];
   }
-  const PERM_LIST = ['add','import','edit','close','delete','revert','rules','users'];
-  const PERM_NAMES = {add:'登记异常',import:'导入Excel',edit:'编辑明细',close:'关闭异常',
-    delete:'删除异常',revert:'改动回退',rules:'修改规范',users:'用户管理'};
+  const PERM_LIST = [
+    'cut_import','cut_run','cut_report','cut_params',
+    'add','import','edit','close','delete','revert','rules',
+    'users'
+  ];
+  const PERM_NAMES = {
+    cut_import:'导入原始表',cut_run:'执行排程',cut_report:'工人报工',cut_params:'排程参数',
+    add:'登记异常',import:'导入Excel',edit:'编辑明细',close:'关闭异常',
+    delete:'删除异常',revert:'改动回退',rules:'修改规范',
+    users:'用户管理'
+  };
+  const PERM_GROUPS = [
+    {title:'下料作业', keys:['cut_import','cut_run','cut_report','cut_params']},
+    {title:'异常管理', keys:['add','import','edit','close','delete','revert','rules']},
+    {title:'系统管理', keys:['users']}
+  ];
   function toast(msg, bad) {
     const t = $('toast'); if (!t) return;
     t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
@@ -102,7 +115,9 @@ const EXC = (function () {
     if (ST.user) {
       el.innerHTML = '<span id="pendingBadge"></span>' +
         '<span class="chip chip-blue">' + esc(ST.user.name) + '（' + (ROLE_NAMES[ST.user.role] || ST.user.role) + '）</span>' +
+        '<button class="btn" id="siteBtnPwd">改密</button>' +
         '<button class="btn" id="siteBtnLogout">退出</button>';
+      on('siteBtnPwd', openChangePwd);
       on('siteBtnLogout', async () => {
         try { await authApi('logout', {}); } catch (e) { /* 会话可能已过期 */ }
         ST.user = null; renderAuth(); applyPerm(); toast('已退出，当前为游客只读');
@@ -134,10 +149,27 @@ const EXC = (function () {
     try {
       const me = await authApi('me');
       ST.user = me.user || null;
+      ST.cloud = true;
       const cc = $('chipCloud'); // 能取到登录态 = 云端后端在,「本地演示」提示不再适用
       if (cc) cc.style.display = 'none';
-    } catch (e) { ST.user = null; }
+    } catch (e) { ST.user = null; ST.cloud = false; }
     renderAuth();
+    applyPerm();
+  }
+  function openChangePwd() {
+    $('excModalTitle').textContent = '修改密码';
+    $('excModalBody').innerHTML =
+      '<label class="full">当前密码<input id="pwdOld" type="password" placeholder="输入原密码"></label>' +
+      '<label class="full">新密码<input id="pwdNew" type="password" placeholder="至少 8 位"></label>';
+    $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="pwdSave">确认修改</button>';
+    $('pwdSave').onclick = async () => {
+      try {
+        await authApi('password', {old_password:$('pwdOld').value, new_password:$('pwdNew').value});
+        closeModal();
+        toast('密码已更新');
+      } catch (e) { toast(e.message, true); }
+    };
+    $('excMask').classList.add('active');
   }
   function openAuth(register) {
     $('excModalTitle').textContent = register ? '注册（仅 @wison.com）' : '登录';
@@ -172,6 +204,7 @@ const EXC = (function () {
     });
     if (ST.view === 'detail') renderGrid();
     if (ST.view === 'rules') renderRules();
+    if (typeof window.applyCuttingPerm === 'function') window.applyCuttingPerm();
   }
 
   /* ---------- 数据 ---------- */
@@ -273,7 +306,13 @@ const EXC = (function () {
     let rows = [];
     try { const j = await fetch('/api/auth/users'); rows = j.ok ? (await j.json()).rows || [] : []; } catch (e) { /* 忽略 */ }
     const pend = rows.filter(u => u.role === 'pending').length;
-    const permSum = u => PERM_LIST.filter(k => u.perms && u.perms[k]).map(k => PERM_NAMES[k]).join('、') || '（无修改权限）';
+    const permSum = u => {
+      const parts = PERM_GROUPS.map(g => {
+        const hit = g.keys.filter(k => u.perms && u.perms[k]).map(k => PERM_NAMES[k]);
+        return hit.length ? g.title + '：' + hit.join('、') : '';
+      }).filter(Boolean);
+      return parts.join(' ｜ ') || '（无修改权限）';
+    };
     el.innerHTML = rows.length
       ? '<div class="lead" style="margin-bottom:8px">' + (pend
           ? '<b style="color:#FF7D00">' + pend + ' 个账号待审批</b>：点「批准」给编辑权限，或用下拉设为其他角色。'
@@ -313,15 +352,27 @@ const EXC = (function () {
     }));
   }
 
-  /* 权限分类勾选弹窗: 按类目逐项授权, 保存后 perms 成为唯一判权依据 */
+  /* 权限分类勾选弹窗: 按全站模块(下料作业/异常管理/系统管理)逐项授权, 保存后 perms 成为唯一判权依据 */
   function openPermModal(email, have) {
-    $('excModalTitle').textContent = '修改权限 · ' + email;
-    const HINT = {add:'异常登记表单', import:'导入Excel/粘贴导入', edit:'明细表编辑与单条修改',
-      close:'批量/单条关闭', delete:'删除明细', revert:'改动记录回退', rules:'填写规范设置', users:'用户与权限面板、审批注册'};
-    $('excModalBody').innerHTML = '<div class="exc-form-note">改角色会整体套用该角色预设；在这里逐项勾选可精确控制每类修改动作。</div>' +
-      PERM_LIST.map(k => '<label class="full" style="flex-direction:row;align-items:center;gap:8px;font-weight:400">' +
-        '<input type="checkbox" class="permChk" value="' + k + '"' + (have[k] ? ' checked' : '') + '>' +
-        '<b>' + PERM_NAMES[k] + '</b><span style="color:var(--ink-3)">（' + HINT[k] + '）</span></label>').join('');
+    $('excModalTitle').textContent = '修改全站权限 · ' + email;
+    const HINT = {
+      cut_import:'原始表上传与导入（套料清单/托盘需求）',
+      cut_run:'交付表输出「执行本阶段」（列准备/DIN/APS/派工单）',
+      cut_report:'工人报工提交与余料入库编号登记',
+      cut_params:'排程参数编辑/恢复默认、新增车间/设备',
+      add:'异常登记表单', import:'导入Excel/粘贴导入', edit:'明细表编辑与单条修改',
+      close:'批量/单条关闭', delete:'删除明细', revert:'改动记录回退', rules:'填写规范设置',
+      users:'用户与权限面板、审批注册'
+    };
+    $('excModalBody').innerHTML = '<div class="exc-form-note">权限覆盖全站（下料作业 + 异常管理 + 系统管理）。改角色会整体套用预设；逐项勾选可精确控制每类操作。</div>' +
+      PERM_GROUPS.map(g =>
+        '<div class="full perm-group">' +
+          '<div class="perm-group-h">' + esc(g.title) + '</div>' +
+          g.keys.map(k => '<label class="perm-item">' +
+            '<input type="checkbox" class="permChk" value="' + k + '"' + (have[k] ? ' checked' : '') + '>' +
+            '<b>' + PERM_NAMES[k] + '</b><span class="perm-hint">（' + HINT[k] + '）</span></label>').join('') +
+        '</div>'
+      ).join('');
     $('excModalFoot').innerHTML = '<button class="btn" id="permCancel">取消</button>' +
       '<button class="btn btn-primary" id="permSave">保存权限</button>';
     $('permCancel').onclick = closeModal;
@@ -747,7 +798,7 @@ const EXC = (function () {
   function startTimer() { if (!ST.timer) ST.timer = setInterval(() => { if (ST.cloud && ST.view !== 'detail') loadRows().then(renderOverview); }, 8000); }
   function stopTimer() { if (ST.timer) { clearInterval(ST.timer); ST.timer = null; } }
 
-  return {bind, switchPage, switchExcView, closeModal, init, bootAuth, toast, api};
+  return {bind, switchPage, switchExcView, closeModal, init, bootAuth, toast, api, perm, isCloud: () => ST.cloud};
 })();
 
 document.addEventListener('DOMContentLoaded', function () {
