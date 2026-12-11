@@ -259,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
             if not r:
                 return self.send_json({'ok': False, 'errs': ['记录不存在']}, 404)
             base = exc.row_to_dict(r)
-            merged = {k: base.get(k, '') for k in exc.FIELDS}
+            merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
             merged.update(patch)
             merged['creator'] = base.get('creator', '')
             c.execute(UPD, exc.to_row(merged, base=base) + (rid,))
@@ -277,7 +277,7 @@ class Handler(BaseHTTPRequestHandler):
                 base = exc.row_to_dict(r)
                 if base.get('done_date'):
                     continue
-                merged = {k: base.get(k, '') for k in exc.FIELDS}
+                merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
                 merged['实际完成日期'] = exc.now()[:10]
                 if note:
                     merged['进展'] = (exc.norm(merged.get('进展')) + '；' + note).strip('；')

@@ -30,7 +30,7 @@ const EXC = (function () {
     '解决人','要求完成日期','实际完成日期','进展','备注'];
   const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
-    view:'overview',cloud:false,who:'',timer:null,report:null};
+    view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{}};
 
   async function api(path, body) {
     const opt = body === undefined ? {} :
@@ -84,7 +84,7 @@ const EXC = (function () {
       ST.meta = await api('meta');
       ST.cloud = true;
       await loadRows();
-      fillFilters(); renderOverview(); renderRules();
+      renderOverview(); renderRules();
       $('excSync').textContent = '云端共享';
     } catch (e) {
       ST.cloud = false;
@@ -100,19 +100,9 @@ const EXC = (function () {
     ST.rows = j.rows || [];
   }
   function filtered() {
-    const s = ($('excFStatus') && $('excFStatus').value) || '';
-    const c = ($('excFCat') && $('excFCat').value) || '';
-    const sv = ($('excFSolver') && $('excFSolver').value) || '';
-    return ST.rows.filter(r => (!s || r.status === s) && (!c || r.cat1 === c) && (!sv || r.solver === sv));
-  }
-  function fillFilters() {
-    const opts = (sel, vals, label) => {
-      const el = $(sel); if (!el) return;
-      el.innerHTML = '<option value="">' + label + '</option>' + vals.map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
-    };
-    opts('excFStatus', ST.meta.statuses || [], '全部处理状态');
-    opts('excFCat', ST.meta.cats || [], '全部异常大类');
-    opts('excFSolver', [...new Set(ST.rows.map(r => r.solver).filter(Boolean))].sort(), '全部解决人');
+    // Excel 式列筛选：colFilter[k] = Set(允许值)，未出现在 colFilter 里的列不筛
+    return ST.rows.filter(r => Object.keys(ST.colFilter).every(k =>
+      !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k]))));
   }
 
   /* ---------- 概览 ---------- */
@@ -154,22 +144,74 @@ const EXC = (function () {
     $('excRange').textContent = days[0] + ' 至 ' + days[13];
     $('excChartSum').textContent = '14 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
   }
-  function renderRules() {
+  async function renderRules() {
     const el = $('excRules'); if (!el) return;
     const f = ST.meta.fields || Object.keys(F2K);
-    el.innerHTML = '<div class="lead" style="margin-bottom:12px">处理状态由日期自动推导：有实际完成日期为已关闭；要求完成日期严格早于服务端当天且无实际完成日期为已延期；其余待处理。解决天数 = 实际完成日期 − 提出日期。导入必填 8 列：' + esc(REQUIRED.join(' / ')) + '。</div>' +
+    let html = '<div class="lead" style="margin-bottom:12px">处理状态由日期自动推导：有实际完成日期为已关闭；要求完成日期严格早于服务端当天且无实际完成日期为已延期；其余待处理。解决天数 = 实际完成日期 − 提出日期。导入必填 8 列：' + esc(REQUIRED.join(' / ')) + '。</div>' +
       '<div class="table-wrap"><table><thead><tr><th>字段</th><th>说明</th></tr></thead><tbody>' +
       f.map(k => '<tr><td>' + esc(k) + '</td><td>' + (['处理状态','解决天数'].indexOf(k)>=0 ? '自动推导 / 计算，只读' : (k === '异常大类' ? '枚举：' + esc((ST.meta.cats||[]).join(' / ')) : (REQUIRED.indexOf(k)>=0 ? '导入必填' : '可编辑'))) + '</td></tr>').join('') +
       '</tbody></table></div>';
+    if (ST.cloud) {
+      let cur = {rules: [], enabled: false};
+      try { const r = await fetch('/api/exc/rules'); if (r.ok) cur = await r.json(); } catch (e) { /* 读不到按未设置处理 */ }
+      const tsv = (cur.rules || []).map(p => p[0] + '\t' + p[1]).join('\n');
+      const rowsHtml = (cur.rules || []).map(p =>
+        '<tr><td>' + esc(p[0]) + '</td><td>' + esc(p[1]) + '</td></tr>').join('') ||
+        '<tr><td colspan="2" style="color:var(--ink-3)">未设置规范，导入不限制小类</td></tr>';
+      html += '<h3 style="margin:20px 0 8px">填写规范（异常大类 → 允许的异常小类）</h3>' +
+        '<div class="lead" style="margin-bottom:8px">' +
+        (cur.enabled
+          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+解决人组合不允许重复导入。'
+          : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
+        '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
+        rowsHtml + '</tbody></table></div>' +
+        '<div class="lead" style="margin:12px 0 6px">直接在下方编辑或从 Excel 粘贴两列（每行：大类 + Tab + 小类），保存后全量替换：</div>' +
+        '<textarea id="ruleTsv" style="width:100%;min-height:130px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(tsv) + '</textarea>' +
+        '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
+        '<button class="btn btn-primary" id="ruleSave">保存规范</button>' +
+        '<button class="btn" id="ruleClear">清空规范（关闭校验）</button>' +
+        '<span id="ruleMsg" style="font-size:12px;color:var(--ink-2)"></span></div>';
+    }
+    el.innerHTML = html;
+    if (!ST.cloud) return;
+    const parseTsv = t => t.split('\n').map(l => l.replace(/\r/g, '').trim()).filter(Boolean).map(l => {
+      const seg = l.split('\t').map(x => x.trim()).filter(Boolean);
+      if (seg.length >= 2) return [seg[0], seg.slice(1).join(' ')];
+      const m = l.split(/\s+/);
+      return m.length >= 2 ? [m[0], m.slice(1).join(' ')] : null;
+    }).filter(Boolean).filter(p => p[0] !== '异常大类');
+    $('ruleSave').onclick = async () => {
+      const rules = parseTsv($('ruleTsv').value);
+      if (!rules.length) { $('ruleMsg').textContent = '没有可保存的规范行（每行：大类+Tab+小类）'; return; }
+      try {
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({rules})});
+        const j = await r.json();
+        if (!r.ok) throw new Error((j.errs || [j.error || 'HTTP ' + r.status]).join('、'));
+        $('ruleMsg').textContent = j.note || '已保存';
+        toast('填写规范已保存');
+        renderRules();
+      } catch (e) { $('ruleMsg').textContent = '保存失败：' + e.message; toast('保存失败', true); }
+    };
+    $('ruleClear').onclick = async () => {
+      $('ruleTsv').value = '';
+      try {
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({rules: []})});
+        const j = await r.json();
+        $('ruleMsg').textContent = j.note || '已清空';
+        renderRules();
+      } catch (e) { $('ruleMsg').textContent = '清空失败：' + e.message; }
+    };
   }
 
   /* ---------- 明细表 ---------- */
   function renderGrid() {
     const el = $('excGrid'); if (!el) return;
     const rows = filtered();
+    const fltMark = k => ST.colFilter[k] && ST.colFilter[k].size
+      ? ' <span class="exc-flt on">▼</span>' : ' <span class="exc-flt">▽</span>';
     const head = '<thead><tr>' + COLS.map(c =>
       c.k === '_sel' ? '<th style="min-width:34px"><input type="checkbox" id="excSelAll" title="全选本页"></th>'
-        : '<th data-k="' + c.k + '" style="min-width:' + c.w + 'px">' + esc(c.n) + '</th>').join('') + '</tr></thead>';
+        : '<th data-k="' + c.k + '" style="min-width:' + c.w + 'px">' + esc(c.n) + fltMark(c.k) + '</th>').join('') + '</tr></thead>';
     const body = '<tbody>' + rows.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {
         if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="exc-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
@@ -219,17 +261,59 @@ const EXC = (function () {
       const id = b.closest('tr').dataset.id;
       openForm(ST.rows.find(r => String(r.id) === id), true);
     }));
-    el.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click', () => {
+    el.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click', e => {
+      if (e.target.closest('.exc-flt-panel')) return;
       const k = th.dataset.k; if (k === 'seq' || k === '_op') return;
-      const f = Object.keys(F2K).find(x => F2K[x] === k);
-      const vals = [...new Set(ST.rows.map(r => r[k]).filter(v => v !== '' && v != null))].sort();
-      const cur = prompt('筛选 ' + f + '（留空取消）：\n' + vals.join(' / '), '');
-      if (cur === null) return;
-      const map = {status:'excFStatus',cat1:'excFCat',solver:'excFSolver'};
-      if (map[k]) { $(map[k]).value = cur; }
-      else if (cur) { $('excQ').value = cur; }
-      loadRows().then(() => renderGrid());
+      openColFilter(th, k);
     }));
+  }
+  function openColFilter(th, k) {
+    const f = Object.keys(F2K).find(x => F2K[x] === k) || k;
+    let panel = $('excFltPanel');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'excFltPanel';
+      panel.className = 'exc-flt-panel';
+      document.body.appendChild(panel);
+    }
+    const vals = [...new Set(ST.rows.map(r => String(r[k] == null ? '' : r[k])))].sort();
+    const cur = ST.colFilter[k];
+    const disp = v => v === '' ? '(空白)' : v;
+    panel.innerHTML = '<div class="flt-title">筛选：' + esc(f) + '</div>' +
+      '<div class="flt-ops"><button class="btn" data-op="all">全选</button><button class="btn" data-op="none">清空</button></div>' +
+      '<div class="flt-list">' + vals.map(v =>
+        '<label><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> ' + esc(disp(v)) + '</label>').join('') + '</div>' +
+      '<div class="flt-foot"><button class="btn btn-primary" data-op="ok">确定</button><button class="btn" data-op="clear">清除筛选</button></div>';
+    const rect = th.getBoundingClientRect();
+    panel.style.display = 'block';
+    const pw = 220, ph = Math.min(panel.offsetHeight, 320);
+    panel.style.left = Math.min(rect.left, window.innerWidth - pw - 8) + 'px';
+    panel.style.top = (rect.bottom + 4 + window.scrollY <= window.innerHeight + window.scrollY - ph
+      ? rect.bottom + 4 : rect.top - ph - 4) + window.scrollY + 'px';
+    const boxes = [...panel.querySelectorAll('.flt-list input')];
+    const ops = { all: () => boxes.forEach(b => b.checked = true),
+      none: () => boxes.forEach(b => b.checked = false) };
+    panel.onclick = e => {
+      const op = e.target.dataset && e.target.dataset.op;
+      if (op in ops) return ops[op]();
+      if (op === 'ok') {
+        const picked = boxes.filter(b => b.checked).map(b => b.value);
+        if (picked.length === vals.length || !picked.length) delete ST.colFilter[k];
+        else ST.colFilter[k] = new Set(picked);
+        hideColFilter(); renderGrid();
+      } else if (op === 'clear') {
+        delete ST.colFilter[k]; hideColFilter(); renderGrid();
+      }
+    };
+    setTimeout(() => document.addEventListener('click', outsideClose), 0);
+    function outsideClose(e) {
+      if (!panel.contains(e.target) && !th.contains(e.target)) hideColFilter();
+    }
+    function hideColFilter() {
+      panel.style.display = 'none';
+      document.removeEventListener('click', outsideClose);
+    }
+    panel._hide = hideColFilter;
   }
   function beginEdit(td) {
     if (!ST.cloud) return;
@@ -277,7 +361,7 @@ const EXC = (function () {
       if (miss.length) { toast('缺少必填：' + miss.join('、'), true); return; }
       try {
         await api(edit ? 'update' : 'create', edit ? {id: rec.id, patch: rec2} : {rec: rec2});
-        closeModal(); await loadRows(); fillFilters(); renderGrid(); renderOverview(); toast(edit?'已保存':'已登记');
+        closeModal(); await loadRows(); renderGrid(); renderOverview(); toast(edit?'已保存':'已登记');
       } catch (e) { toast('操作失败：' + e.message, true); }
     };
     $('excMask').classList.add('active');
@@ -313,7 +397,7 @@ const EXC = (function () {
   }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（可点「填写规范设置」查看）；管段号+解决人组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（在「字段与口径」页查看与设置）；管段号+解决人组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excImportGo">导入</button>';
     $('excImportGo').onclick = async () => {
       const txt = $('excPaste').value.replace(/\r/g,'').trim();
@@ -324,7 +408,7 @@ const EXC = (function () {
       const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { if (F2K[h]) o[h] = cells[i]; }); return o; });
       try {
         const j = await api('import', {recs: recs, head: head, rows: rows});
-        await loadRows(); fillFilters(); renderGrid(); renderOverview();
+        await loadRows(); renderGrid(); renderOverview();
         showImportResult(j);
       } catch (e) { toast('导入失败：' + e.message, true); }
     };
@@ -332,7 +416,7 @@ const EXC = (function () {
   }
   function openUpload() {
     $('excModalTitle').textContent = '上传填写好的 Excel 导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「导出全表头空表」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（可点「填写规范设置」查看）；管段号+解决人组合不允许重复。</div>' +
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「导出全表头空表」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「字段与口径」页查看与设置）；管段号+解决人组合不允许重复。</div>' +
       '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
     $('excUploadGo').onclick = async () => {
@@ -344,60 +428,12 @@ const EXC = (function () {
         const r = await fetch('/api/exc/import_xlsx', {method:'POST', body: fd});
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-        await loadRows(); fillFilters(); renderGrid(); renderOverview();
+        await loadRows(); renderGrid(); renderOverview();
         showImportResult(j);
       } catch (e) { $('excFail').innerHTML = '<div class="exc-fail-list">导入失败：' + esc(e.message) + '</div>'; toast('导入失败', true); }
     };
     $('excMask').classList.add('active');
   }
-  function openRules() {
-    (async () => {
-      let cur = {rules: [], enabled: false};
-      try {
-        const r = await fetch('/api/exc/rules');
-        if (r.ok) cur = await r.json();
-      } catch (e) { /* 静态演示无后端，展示空规范 */ }
-      const catOpts = (v) => (ST.meta.cats || []).map(c =>
-        '<option' + (c === v ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
-      const rowHtml = (a, b) => '<tr>' +
-        '<td><select class="ruleCat">' + catOpts(a) + '</select></td>' +
-        '<td><input class="ruleSub" value="' + esc(b || '') + '" placeholder="异常小类"></td>' +
-        '<td class="ro"><button class="btn ruleDel" style="padding:2px 7px">删</button></td></tr>';
-      const rows = cur.rules.map(p => rowHtml(p[0], p[1])).join('');
-      $('excModalTitle').textContent = '填写规范设置';
-      $('excModalBody').innerHTML =
-        '<div class="lead" style="margin-bottom:10px">设置「异常大类→允许的异常小类」组合。保存后新导入的表格必须遵循：' +
-        '组合不在规范内的行会导入失败，并提示联系余振华在设置中添加；另外管段号+解决人组合不允许重复导入。' +
-        (cur.enabled ? '<b style="color:var(--danger,#f53f3f)">当前规范已启用。</b>' : '当前未设置规范，导入不限制小类。') + '</div>' +
-        '<table class="exc-grid" id="ruleTable" style="width:100%"><thead><tr><th>异常大类</th><th>异常小类</th><th class="ro">操作</th></tr></thead><tbody>' +
-        (rows || '') + '</tbody></table>' +
-        '<div style="margin-top:10px"><button class="btn" id="ruleAdd">＋ 添加规范项</button></div>' +
-        '<div class="exc-fail" id="ruleMsg"></div>';
-      $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="ruleSave">保存规范</button>';
-      const tb = $('ruleTable').querySelector('tbody');
-      $('ruleAdd').onclick = () => tb.insertAdjacentHTML('beforeend', rowHtml('', ''));
-      tb.addEventListener('click', e => {
-        if (e.target.classList.contains('ruleDel')) e.target.closest('tr').remove();
-      });
-      $('ruleSave').onclick = async () => {
-        const rules = [...tb.querySelectorAll('tr')].map(tr => [
-          tr.querySelector('.ruleCat').value.trim(),
-          tr.querySelector('.ruleSub').value.trim()
-        ]).filter(p => p[0] && p[1]);
-        try {
-          const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'},
-            body: JSON.stringify({rules})});
-          const j = await r.json();
-          if (!r.ok) throw new Error((j.errs || [j.error || 'HTTP ' + r.status]).join('、'));
-          $('ruleMsg').innerHTML = '<div style="color:var(--ok,#00b42a)">' + esc(j.note || '已保存') + '</div>';
-          toast('填写规范已保存');
-          setTimeout(closeModal, 800);
-        } catch (e) { $('ruleMsg').innerHTML = '<div class="exc-fail-list">保存失败：' + esc(e.message) + '</div>'; }
-      };
-      $('excMask').classList.add('active');
-    })();
-  }
-
   function openClose() {
     $('excModalTitle').textContent = '批量处理关闭';
     $('excModalBody').innerHTML = '<label>统一解决人<input id="excOwner" placeholder="可留空"></label><label class="full">统一进展说明<textarea id="excNote"></textarea></label>';
@@ -422,19 +458,14 @@ const EXC = (function () {
     on('excBtnNew', () => openForm(null, false));
     on('excBtnImport', openImport);
     on('excBtnUpload', openUpload);
-    on('excBtnRules', openRules);
     on('excBtnClose', openClose);
     on('excBtnDel', async () => {
       if (!confirm('确认删除选中的 ' + ST.sel.size + ' 条异常记录？删除后不可恢复。')) return;
       try { await api('delete', {ids:[...ST.sel]}); ST.sel.clear(); await loadRows(); renderGrid(); renderOverview(); toast('已删除'); }
       catch(e) { toast('删除失败：' + e.message, true); }
     });
-    ['excQ','excFStatus','excFCat','excFSolver'].forEach(id => {
-      const e = $(id); if (e) e.addEventListener(id==='excQ'?'input':'change', () => {
-        if (id === 'excQ') loadRows().then(() => { renderGrid(); renderOverview(); });
-        else { renderGrid(); renderOverview(); }
-      });
-    });
+    const excQ = $('excQ');
+    if (excQ) excQ.addEventListener('input', () => loadRows().then(() => { renderGrid(); renderOverview(); }));
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/exc/' + path; a.download = name; a.click(); };
     on('excBtnExport', () => dl('export','异常明细.xlsx'));
     on('excBtnTemplate', () => dl('template','异常全表头空表.xlsx'));

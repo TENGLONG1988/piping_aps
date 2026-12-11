@@ -83,3 +83,16 @@ table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-sp
 .exc-fail-list div{padding-left:10px}
 .exc-report-bar{margin-top:10px}
 .exc-foot{font-size:11px;color:var(--ink-3);padding:6px 0}
+
+/* 列头筛选面板（Excel autofilter 风格） */
+.exc-flt{font-size:9px;color:var(--ink-3);margin-left:3px}
+.exc-flt.on{color:var(--blue)}
+.exc-flt-panel{display:none;position:absolute;z-index:60;width:220px;background:var(--card,#fff);
+  border:1px solid var(--line-2);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);font-size:12px}
+.exc-flt-panel .flt-title{padding:8px 12px;font-weight:600;border-bottom:1px solid var(--line)}
+.exc-flt-panel .flt-ops{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line)}
+.exc-flt-panel .flt-ops .btn{padding:3px 10px;font-size:11px}
+.exc-flt-panel .flt-list{max-height:220px;overflow:auto;padding:6px 12px}
+.exc-flt-panel .flt-list label{display:block;padding:3px 0;cursor:pointer}
+.exc-flt-panel .flt-foot{display:flex;gap:6px;justify-content:flex-end;padding:8px 12px;border-top:1px solid var(--line)}
+.exc-flt-panel .flt-foot .btn{padding:3px 10px;font-size:11px}

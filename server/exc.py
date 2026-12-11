@@ -104,6 +104,8 @@ def validate(rec, require_all=False, partial=False):
 
 
 def to_row(rec, base=None):
+    """字段行 → 入库参数元组。新增与更新共用；统一返回 tuple，
+    调用方需要拼接 WHERE id 时可直接 (..., rid)。"""
     b = base or {}
     d = {k: norm(rec.get(k, b.get(k, ''))) for k in FIELDS}
     d['提出日期'] = date10(d['提出日期']) or d['提出日期']
@@ -112,8 +114,9 @@ def to_row(rec, base=None):
     d['处理状态'] = derive_status(d['要求完成日期'], d['实际完成日期'])
     d['解决天数'] = calc_days(d['提出日期'], d['实际完成日期'])
     out = [d[k] for k in FIELDS]
-    return out + [norm(rec.get('creator', b.get('creator', ''))),
-                  now(), now()] if not base else out + [b.get('creator', ''), b.get('created_at', now()), now()]
+    if not base:
+        return tuple(out + [norm(rec.get('creator', b.get('creator', ''))), now(), now()])
+    return tuple(out + [b.get('creator', ''), b.get('created_at', now()), now()])
 
 
 def init_exc_db(c):
@@ -316,7 +319,7 @@ def build_template_xlsx(c=None):
         if rule_on:
             for a in sorted(rules):
                 notes.append(['规范·%s' % a, '异常小类限：' + ' / '.join(sorted(rules[a]))])
-            notes.append(['规范拦截', '不在上述规范内的组合无法导入；如需新增请联系%s在系统「填写规范设置」中添加' % RULE_OWNER])
+            notes.append(['规范拦截', '不在上述规范内的组合无法导入；如需新增请联系%s在系统「字段与口径」页的填写规范中添加' % RULE_OWNER])
     note = sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 64})
     return make_xlsx([('异常明细', xml), ('填写说明', note)])
 
