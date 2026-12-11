@@ -69,7 +69,7 @@ const EXC = (function () {
     ST.view = v;
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(n => n.classList.toggle('active', n.dataset.excView === v));
     document.querySelectorAll('#app-exception .view').forEach(s => s.classList.toggle('active', s.id === 'exc-view-' + v));
-    const titles = {overview:'异常概览',detail:'异常明细',rules:'字段与口径'};
+    const titles = {overview:'异常概览',detail:'异常明细',rules:'填写设置'};
     $('excViewTitle').textContent = titles[v] || v;
     if (v === 'overview') renderOverview();
     if (v === 'detail') renderGrid();
@@ -407,7 +407,7 @@ const EXC = (function () {
   }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（在「字段与口径」页查看与设置）；管段号+解决人组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+解决人组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excImportGo">导入</button>';
     $('excImportGo').onclick = async () => {
       const txt = $('excPaste').value.replace(/\r/g,'').trim();
@@ -426,7 +426,7 @@ const EXC = (function () {
   }
   function openUpload() {
     $('excModalTitle').textContent = '导入 Excel';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「字段与口径」页查看与设置）；管段号+解决人组合不允许重复。</div>' +
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+解决人组合不允许重复。</div>' +
       '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
     $('excUploadGo').onclick = async () => {
