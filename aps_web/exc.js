@@ -122,12 +122,18 @@ const EXC = (function () {
     const names = Object.keys(by).sort();
     const max = Math.max(1, ...names.map(n => Object.values(by[n]).reduce((a,b)=>a+b,0)));
     const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
+    /* column-reverse 下 DOM 首段显示在柱底; 按已关闭->待处理->已延期生成, 视觉自上而下即: 已延期、待处理、已关闭 */
+    const segOrder = ['已关闭','待处理','已延期'];
     $('excChartSolver').innerHTML = names.map(n => {
       const v = by[n]; const tot = Object.values(v).reduce((a,b)=>a+b,0);
-      const segs = Object.keys(colors).map(k => '<div class="exc-bar-seg" style="height:' + (v[k]/max*150) + 'px;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '"></div>').join('');
+      const segs = segOrder.filter(k => v[k] > 0).map(k => {
+        const h = Math.round(v[k]/max*150);
+        const num = h >= 16 ? v[k] : ''; // 段太矮放不下数字, 悬停 title 兜底
+        return '<div class="exc-bar-seg" style="height:' + h + 'px;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '">' + num + '</div>';
+      }).join('');
       return '<div class="exc-bar-col"><div style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
     }).join('') || '<div class="panel-note">暂无数据</div>';
-    $('excLegendSolver').innerHTML = Object.keys(colors).map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
+    $('excLegendSolver').innerHTML = ['已延期','待处理','已关闭'].map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
     $('excSolverSum').textContent = names.length + ' 位解决人';
     // 近 14 天趋势
     const days = []; const today = new Date();
