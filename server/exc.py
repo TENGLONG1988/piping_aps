@@ -360,18 +360,43 @@ def parse_xlsx_records(data, sheet_name='异常明细'):
     return parse_xlsx(data, sheet_name)[2]
 
 
-def bulk_insert(c, recs, creator):
+UPD = 'UPDATE exceptions SET raise_date=?,raiser=?,pipe_no=?,cat1=?,cat2=?,descr=?,solver=?,due_date=?,status=?,done_date=?,solve_days=?,progress=?,note=?,creator=?,created_at=?,updated_at=? WHERE id=?'
+
+def bulk_insert(c, recs, creator, upsert=False):
     """批量入库单一实现：校验、推导、写入口径与粘贴导入完全一致。
-    返回 (added, failed)。
+    返回 (added, updated, failed)。
     - 填写规范：exc_rules 非空时，(异常大类, 异常小类) 必须在规范内；
-    - 防重：(管段号, 解决人) 与库中已有记录或本批次内不允许重复。"""
+    - 防重：(管段号, 解决人) 与库中已有记录或本批次内不允许重复；
+    - upsert=True（导出明细→批量改→重新导入场景）：(管段号, 解决人) 命中库中
+      已有记录时不报错，改为更新该记录的 要求完成日期/实际完成日期/进展/备注
+      （非空才覆盖），处理状态与解决天数按日期自动重推；其余字段保持不变。"""
     INS = ('INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,'
            'due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) '
            'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    UPD_FIELDS = ('要求完成日期', '实际完成日期', '进展', '备注')
     rules, rule_on = get_rules(c)
-    ok, fail = 0, []
+    ok, updated, fail = 0, 0, []
+    updated_rows = []  # 1-based 行号, 报告中区分「导入更新」
     seen = {}  # (pipe_no, solver) -> 本批次内首次出现的行号
     for i, rec in enumerate(recs, start=1):
+        key = (norm(rec.get('管段号')), norm(rec.get('解决人')))
+        rid = None
+        if upsert and all(key):
+            hit = c.execute('SELECT id FROM exceptions WHERE pipe_no=? AND solver=?',
+                            key).fetchone()
+            rid = hit[0] if hit else None
+        if rid is not None:
+            base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?',
+                                         (rid,)).fetchone())
+            merged = {k: base.get(F2K[k], '') for k in FIELDS}
+            for k in UPD_FIELDS:
+                v = norm(rec.get(k))
+                if v:
+                    merged[k] = v
+            merged['creator'] = base.get('creator', '')
+            c.execute(UPD, to_row(merged, base=base) + (rid,))
+            updated += 1; updated_rows.append(i)
+            continue
         errs = validate(rec, require_all=True)
         if not errs and rule_on:
             a, b = norm(rec.get('异常大类')), norm(rec.get('异常小类'))
@@ -379,7 +404,6 @@ def bulk_insert(c, recs, creator):
                 errs.append('异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
                             % (b or '(空)', a or '(空)', RULE_OWNER))
         if not errs:
-            key = (norm(rec.get('管段号')), norm(rec.get('解决人')))
             dup = c.execute('SELECT COUNT(*) FROM exceptions WHERE pipe_no=? AND solver=?',
                             key).fetchone()[0]
             if dup:
@@ -400,19 +424,21 @@ def bulk_insert(c, recs, creator):
         except Exception as e:
             fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')), 'errs': [str(e)]})
     c.commit()
-    return ok, fail
+    return ok, updated, fail, updated_rows
 
 
-def build_report(head, rows, fail):
+def build_report(head, rows, fail, updated_rows=None):
     """构造报错详表数据：导入原表头 + 「导入结果」列。
-    成功行填「导入成功」，失败行填校验原因；fail 为 bulk_insert 返回的失败列表，
-    其 row 为 1-based 记录序号，与 rows 逐行对齐。"""
+    失败行填校验原因；其余行按 updated_rows（1-based，bulk_insert 返回）区分
+    「导入更新」与「导入成功」。"""
     reasons = {f['row']: '、'.join(f.get('errs', [])) for f in fail}
+    upd = set(updated_rows or [])
     out_head = list(head) + ['导入结果']
     out_rows = []
     for i, cells in enumerate(rows, start=1):
         reason = reasons.get(i)
-        out_rows.append(list(cells) + [('失败：' + reason) if reason else '导入成功'])
+        result = ('失败：' + reason) if reason else ('导入更新' if i in upd else '导入成功')
+        out_rows.append(list(cells) + [result])
     fail_idx = [i - 1 for i in sorted(reasons)]  # 0-based 数据行索引
     return {'head': out_head, 'rows': out_rows, 'fail_idx': fail_idx}
 

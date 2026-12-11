@@ -206,10 +206,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'ok': False, 'error': 'xlsx 解析失败：' + str(e)}, 400)
         c = db()
         try:
-            ok, fail = exc.bulk_insert(c, recs, self.who())
-            log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（成功 %d / 失败 %d）' % (ok, len(fail)), self.who())
-            return self.send_json({'ok': True, 'total': len(recs), 'added': ok, 'failed': fail,
-                                   'report': exc.build_report(head, rows, fail)})
+            ok, updated, fail, upd_rows = exc.bulk_insert(c, recs, self.who(), upsert=True)
+            log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（新增 %d / 更新 %d / 失败 %d）' % (ok, updated, len(fail)), self.who())
+            return self.send_json({'ok': True, 'total': len(recs), 'added': ok, 'updated': updated,
+                                   'failed': fail,
+                                   'report': exc.build_report(head, rows, fail, upd_rows)})
         finally:
             c.close()
 
@@ -230,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def exc_post(self, p, b, c, who):
         INS = 'INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
-        UPD = 'UPDATE exceptions SET raise_date=?,raiser=?,pipe_no=?,cat1=?,cat2=?,descr=?,solver=?,due_date=?,status=?,done_date=?,solve_days=?,progress=?,note=?,creator=?,created_at=?,updated_at=? WHERE id=?'
+        UPD = exc.UPD
         if p == '/api/exc/rules':
             try:
                 n = exc.set_rules(c, [tuple(x) for x in (b.get('rules') or [])])
@@ -249,9 +250,9 @@ class Handler(BaseHTTPRequestHandler):
             c.commit()
             return self.send_json({'ok': True})
         if p == '/api/exc/import':
-            ok, fail = exc.bulk_insert(c, b.get('recs', []), who)
-            return self.send_json({'ok': True, 'added': ok, 'failed': fail,
-                                   'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail)})
+            ok, updated, fail, upd_rows = exc.bulk_insert(c, b.get('recs', []), who)
+            return self.send_json({'ok': True, 'added': ok, 'updated': updated, 'failed': fail,
+                                   'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows)})
         if p == '/api/exc/report_xlsx':
             return self.send_xlsx(exc.build_report_xlsx(b.get('report') or {}), '异常导入报错详表.xlsx')
         if p == '/api/exc/update':

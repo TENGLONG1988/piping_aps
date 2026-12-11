@@ -399,7 +399,7 @@ const EXC = (function () {
   function showImportResult(j) {
     ST.report = j.report || null;
     const fails = j.failed || [];
-    let html = '<div>成功导入 ' + j.added + ' 行；失败 ' + fails.length + ' 行。</div>';
+    let html = '<div>新增 ' + (j.added || 0) + ' 行；更新 ' + (j.updated || 0) + ' 行；失败 ' + fails.length + ' 行。</div>';
     if (fails.length) {
       html += '<div class="exc-fail-list">' + fails.map(f =>
         '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no||'') + '：' + esc((f.errs||[]).join('、')) + '</div>').join('') + '</div>';
