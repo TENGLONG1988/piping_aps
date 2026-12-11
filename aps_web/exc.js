@@ -415,8 +415,8 @@ const EXC = (function () {
     $('excMask').classList.add('active');
   }
   function openUpload() {
-    $('excModalTitle').textContent = '上传填写好的 Excel 导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「导出全表头空表」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「字段与口径」页查看与设置）；管段号+解决人组合不允许重复。</div>' +
+    $('excModalTitle').textContent = '导入 Excel';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「字段与口径」页查看与设置）；管段号+解决人组合不允许重复。</div>' +
       '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
     $('excUploadGo').onclick = async () => {
@@ -468,7 +468,7 @@ const EXC = (function () {
     if (excQ) excQ.addEventListener('input', () => loadRows().then(() => { renderGrid(); renderOverview(); }));
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/exc/' + path; a.download = name; a.click(); };
     on('excBtnExport', () => dl('export','异常明细.xlsx'));
-    on('excBtnTemplate', () => dl('template','异常全表头空表.xlsx'));
+    on('excBtnTemplate', () => dl('template','异常明细导入模板.xlsx'));
     const q = $('excQ');
     if (q) q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value=''; loadRows().then(renderGrid); } });
     document.addEventListener('keydown', e => {

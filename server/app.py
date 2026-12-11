@@ -225,7 +225,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/exc/export':
             return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
         if p == '/api/exc/template':
-            return self.send_xlsx(exc.build_template_xlsx(c), '异常全表头空表.xlsx')
+            return self.send_xlsx(exc.build_template_xlsx(c), '异常明细导入模板.xlsx')
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def exc_post(self, p, b, c, who):
