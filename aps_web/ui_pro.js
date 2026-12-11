@@ -1,0 +1,351 @@
+/* ==========================================================================
+   ui_pro.js — Industrial Telemetry Enhancements
+   1. Daylight Industrial / Control-Room Dark Theme Switcher
+   2. Interactive Production Gantt Chart (Equipment × Time, Tray Filter, Popover)
+   3. Global Command Palette (⌘K / Ctrl+K) for Instant Navigation & Pipe Search
+   Zero modifications required to app.js spec registries (Gate 4 100% intact).
+   ========================================================================== */
+window.UI_PRO = (function () {
+  const THEME_KEY = 'aps_ui_theme_v1';
+  const TRAY_COLORS = ['#2563EB', '#0891B2', '#7C3AED', '#D97706', '#059669', '#E11D48'];
+  const statePro = { activeTray: '', cmdIdx: 0, cmdItems: [] };
+
+  const $id = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /* ---------- 1. Theme Engine ---------- */
+  const ICON_MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  const ICON_SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>';
+
+  function applyTheme(theme) {
+    const t = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* ignore */ }
+    const btn = $id('btnTheme');
+    if (btn) {
+      btn.innerHTML = t === 'dark' ? ICON_SUN : ICON_MOON;
+      btn.title = t === 'dark' ? '切换为日间工业白主题' : '切换为夜间中控暗主题';
+    }
+  }
+  function toggleTheme() {
+    applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  }
+  function initTheme() {
+    let saved = 'light';
+    try { saved = localStorage.getItem(THEME_KEY) || 'light'; } catch (e) { /* ignore */ }
+    applyTheme(saved);
+    const btn = $id('btnTheme');
+    if (btn) btn.addEventListener('click', toggleTheme);
+  }
+
+  /* ---------- 2. Interactive Equipment Production Gantt ---------- */
+  function parseClockMin(str) {
+    if (!str) return null;
+    const m = String(str).match(/(\d{1,2}):(\d{2})/);
+    if (!m) return null;
+    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  }
+  function fmtMin(m) {
+    const h = Math.floor(m / 60), mm = m % 60;
+    return String(h).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+  }
+
+  function renderGantt() {
+    const panel = $id('panelGantt');
+    const tb = $id('ganttToolbar');
+    const host = $id('apsGantt');
+    if (!panel || !tb || !host) return;
+
+    const okData = typeof hasData === 'function' ? hasData() : true;
+    const seed = typeof activeSeed === 'function' ? activeSeed() : (window.APS_SEED || {});
+    const rawSched = seed['原料级排程'] || [];
+    const devLoads = seed['设备负荷'] || [];
+
+    if (!okData || !rawSched.length) {
+      tb.innerHTML = '';
+      host.innerHTML = '<div class="empty">当前车间暂无原料级排程时间轴数据</div>';
+      return;
+    }
+
+    const items = rawSched.map((r, idx) => {
+      const s = parseClockMin(r['开始']);
+      const e = parseClockMin(r['结束']);
+      return Object.assign({ _idx: idx, _s: s, _e: e, _dur: (s != null && e != null) ? Math.max(1, e - s) : 1 }, r);
+    }).filter(x => x._s != null && x._e != null);
+
+    if (!items.length) {
+      tb.innerHTML = '';
+      host.innerHTML = '<div class="empty">排程时间字段为空</div>';
+      return;
+    }
+
+    const minT = Math.floor(Math.min(...items.map(i => i._s)) / 30) * 30;
+    const maxRaw = Math.max(...items.map(i => i._e));
+    const maxT = Math.max(minT + 60, Math.ceil(maxRaw / 30) * 30);
+    const span = maxT - minT;
+
+    const trays = [...new Set(items.map(i => i['托盘号']).filter(Boolean))];
+    const trayColor = {};
+    trays.forEach((t, i) => { trayColor[t] = TRAY_COLORS[i % TRAY_COLORS.length]; });
+
+    // Toolbar: tray filter pills
+    tb.innerHTML = '<div class="gantt-filters">' +
+      '<button type="button" class="gantt-pill ' + (!statePro.activeTray ? 'active' : '') + '" data-tray="">全部托盘 (' + items.length + ')</button>' +
+      trays.map(t => {
+        const cnt = items.filter(x => x['托盘号'] === t).length;
+        const active = statePro.activeTray === t ? 'active' : '';
+        return '<button type="button" class="gantt-pill ' + active + '" data-tray="' + esc(t) + '">' +
+          '<span class="gp-dot" style="background:' + trayColor[t] + '"></span>' + esc(t) + ' (' + cnt + ')</button>';
+      }).join('') +
+      '</div><div class="gantt-meta-right">窗口 ' + fmtMin(minT) + ' – ' + fmtMin(maxT) + ' · 共 ' + items.length + ' 根原料</div>';
+
+    tb.querySelectorAll('.gantt-pill').forEach(btn => btn.addEventListener('click', () => {
+      statePro.activeTray = btn.dataset.tray || '';
+      renderGantt();
+    }));
+
+    // Time ticks (every 60 min, or 30 min if span <= 180)
+    const step = span <= 180 ? 30 : 60;
+    const ticks = [];
+    for (let t = minT; t <= maxT; t += step) ticks.push(t);
+    if (ticks[ticks.length - 1] !== maxT) ticks.push(maxT);
+
+    // Equipment lanes ordered by devLoads
+    const devOrder = devLoads.map(d => d['设备']).filter(Boolean);
+    items.forEach(i => { if (devOrder.indexOf(i['设备']) < 0) devOrder.push(i['设备']); });
+
+    const axisHtml = '<div class="gantt-axis-row"><div class="gantt-axis-label">设备 / 负荷</div><div class="gantt-axis">' +
+      ticks.map(t => '<div class="gantt-tick" style="left:' + ((t - minT) / span * 100).toFixed(2) + '%">' + fmtMin(t) + '</div>').join('') +
+      '</div></div>';
+
+    const gridLinesHtml = ticks.map(t =>
+      '<div class="gantt-gridline" style="left:' + ((t - minT) / span * 100).toFixed(2) + '%"></div>').join('');
+
+    const lanesHtml = devOrder.map(dev => {
+      const dItems = items.filter(x => x['设备'] === dev);
+      const dl = devLoads.find(x => x['设备'] === dev);
+      const utilStr = dl ? (Math.round(Number(dl['利用率'] || 0) * 1000) / 10) + '%' : (dItems.length + ' 根');
+      const dinSum = dl ? dl['计算DIN合计'] : dItems.reduce((a, b) => a + Number(b['总计算DIN'] || 0), 0);
+
+      const barsHtml = dItems.map(it => {
+        const left = ((it._s - minT) / span * 100);
+        const width = Math.max(0.9, (it._dur / span * 100));
+        const color = trayColor[it['托盘号']] || '#2563EB';
+        const dim = statePro.activeTray && it['托盘号'] !== statePro.activeTray ? ' dimmed' : (statePro.activeTray ? ' highlighted' : '');
+        const label = width >= 5.5 ? (it['原料编号'] + ' · ' + it['d'] + '"') : (width >= 2.6 ? (it['d'] + '"') : '');
+        return '<div class="gantt-bar' + dim + '" data-gidx="' + it._idx + '" style="left:' + left.toFixed(2) + '%;width:' + width.toFixed(2) + '%;background:' + color + '">' + esc(label) + '</div>';
+      }).join('');
+
+      return '<div class="gantt-lane">' +
+        '<div class="gantt-lane-head"><div class="gantt-lane-name">' + esc(dev) + '</div>' +
+        '<div class="gantt-lane-sub">' + dItems.length + ' 根 · ' + esc(utilStr) + ' · ' + esc(dinSum) + ' DIN</div></div>' +
+        '<div class="gantt-track">' + gridLinesHtml + barsHtml + '</div></div>';
+    }).join('');
+
+    host.innerHTML = '<div class="gantt-inner">' + axisHtml + lanesHtml + '</div>';
+
+    // Hover telemetry popover & click-to-report jump
+    const tip = $id('ganttTip');
+    host.querySelectorAll('.gantt-bar').forEach(bar => {
+      const it = items.find(x => String(x._idx) === bar.dataset.gidx);
+      if (!it) return;
+      bar.addEventListener('mouseenter', e => {
+        if (!tip) return;
+        const c = trayColor[it['托盘号']] || '#2563EB';
+        tip.innerHTML =
+          '<div class="gt-head"><span class="gt-id">' + esc(it['原料编号']) + '</span>' +
+          '<span class="tag" style="background:' + c + '22;color:' + c + '">托盘 ' + esc(it['托盘号']) + '</span></div>' +
+          '<div class="gt-grid">' +
+            '<div class="gt-kv"><span>分配设备</span><b>' + esc(it['设备']) + '</b></div>' +
+            '<div class="gt-kv"><span>管径 / 刀次</span><b>NPS ' + esc(it['d']) + '" · ' + esc(it['总切割次数']) + ' 刀</b></div>' +
+            '<div class="gt-kv"><span>计划时段</span><b>' + fmtMin(it._s) + ' – ' + fmtMin(it._e) + ' (' + it._dur + 'm)</b></div>' +
+            '<div class="gt-kv"><span>计算 DIN</span><b>' + esc(it['总计算DIN']) + '</b></div>' +
+          '</div>' +
+          '<div class="gt-seq"><b>段序：</b>' + esc(it['优化后段序'] || it['成品管段号'] || '-') +
+          '<br><span style="color:var(--ink-3)">点击直达「工人报工」定位此原料</span></div>';
+        tip.classList.add('show');
+        positionTip(e, tip);
+      });
+      bar.addEventListener('mousemove', e => { if (tip) positionTip(e, tip); });
+      bar.addEventListener('mouseleave', () => { if (tip) tip.classList.remove('show'); });
+      bar.addEventListener('click', () => {
+        if (tip) tip.classList.remove('show');
+        jumpToReportRaw(it['原料编号']);
+      });
+    });
+  }
+
+  function positionTip(e, tip) {
+    const pad = 14;
+    let x = e.clientX + pad, y = e.clientY + pad;
+    const rect = tip.getBoundingClientRect();
+    if (x + rect.width > window.innerWidth - 10) x = e.clientX - rect.width - pad;
+    if (y + rect.height > window.innerHeight - 10) y = e.clientY - rect.height - pad;
+    tip.style.left = Math.max(8, x) + 'px';
+    tip.style.top = Math.max(8, y) + 'px';
+  }
+
+  function jumpToReportRaw(rawNo) {
+    if (window.EXC) window.EXC.switchPage('cutting');
+    if (typeof state !== 'undefined') {
+      state.reportDevice = '';
+      state.reportKeyword = rawNo || '';
+    }
+    if (typeof switchView === 'function') switchView('report');
+    if (typeof toast === 'function') toast('已定位原料 ' + rawNo);
+  }
+
+  /* ---------- 3. Global Command Palette (⌘K / Ctrl+K) ---------- */
+  function buildCommands(query) {
+    const q = (query || '').trim().toLowerCase();
+    const out = [];
+
+    const navs = [
+      { group: '页面导航 · 下料作业', title: '看板（KPI + 设备甘特图 + 约束校验）', sub: 'cutting / dashboard', run: () => { EXC.switchPage('cutting'); switchView('dashboard'); } },
+      { group: '页面导航 · 下料作业', title: '原始表导入与参数设置', sub: 'cutting / import', run: () => { EXC.switchPage('cutting'); switchView('import'); } },
+      { group: '页面导航 · 下料作业', title: '交付表输出', sub: 'cutting / output', run: () => { EXC.switchPage('cutting'); switchView('output'); } },
+      { group: '页面导航 · 下料作业', title: '工人报工与余料入库登记', sub: 'cutting / report', run: () => { EXC.switchPage('cutting'); switchView('report'); } },
+      { group: '页面导航 · 下料作业', title: '历史记录与运行流水', sub: 'cutting / history', run: () => { EXC.switchPage('cutting'); switchView('history'); } },
+      { group: '页面导航 · 下料作业', title: '工序管道与扩展约定', sub: 'cutting / pipeline', run: () => { EXC.switchPage('cutting'); switchView('pipeline'); } },
+      { group: '页面导航 · 异常管理', title: '异常概览（堆积图 / 14天趋势 / 分布）', sub: 'exception / overview', run: () => { EXC.switchPage('exception'); EXC.switchExcView('overview'); } },
+      { group: '页面导航 · 异常管理', title: '异常明细（类 Excel 编辑与批量导入）', sub: 'exception / detail', run: () => { EXC.switchPage('exception'); EXC.switchExcView('detail'); } },
+      { group: '页面导航 · 异常管理', title: '填写设置与校验规范', sub: 'exception / rules', run: () => { EXC.switchPage('exception'); EXC.switchExcView('rules'); } }
+    ];
+    const permNode = document.querySelector('.tree-l1[data-page="perms"]');
+    if (permNode && permNode.style.display !== 'none') {
+      navs.push({ group: '页面导航 · 权限管理', title: '权限管理（审批与 8 类细粒度授权）', sub: 'perms / admin', run: () => EXC.switchPage('perms') });
+    }
+
+    const actions = [
+      { group: '快捷操作', title: '切换日间工业白 / 夜间中控暗主题', sub: 'Theme Toggle', run: () => { toggleTheme(); if (typeof toast === 'function') toast('已切换主题'); } },
+      { group: '快捷操作', title: '导出参数配置 aps_params.json', sub: 'Export JSON', run: () => { if (typeof exportParams === 'function') exportParams(); } }
+    ];
+    if (typeof WORKSHOPS !== 'undefined' && typeof switchWorkshop === 'function') {
+      WORKSHOPS.forEach(w => {
+        actions.push({ group: '快捷操作', title: '切换车间：' + w.name, sub: w.id, run: () => { EXC.switchPage('cutting'); switchWorkshop(w.id); } });
+      });
+    }
+
+    const seed = typeof activeSeed === 'function' ? activeSeed() : (window.APS_SEED || {});
+    const raws = (seed['原料级排程'] || []).map(r => ({
+      group: '原料快速定位（跳转工人报工）',
+      title: r['原料编号'] + ' · ' + r['设备'] + ' · NPS ' + r['d'] + '"',
+      sub: '托盘 ' + r['托盘号'] + ' · ' + (r['开始'] || '').slice(11) + '~' + (r['结束'] || '').slice(11) + ' · ' + r['总计算DIN'] + ' DIN',
+      hay: [r['原料编号'], r['设备'], r['托盘号'], r['成品管段号'], r['优化后段序']].join(' ').toLowerCase(),
+      run: () => jumpToReportRaw(r['原料编号'])
+    }));
+
+    const all = [...navs, ...actions, ...raws];
+    all.forEach(item => {
+      const text = (item.title + ' ' + item.sub + ' ' + (item.hay || '')).toLowerCase();
+      if (!q || text.includes(q)) out.push(item);
+    });
+    return out.slice(0, 18);
+  }
+
+  function renderCmdList() {
+    const list = $id('cmdkList');
+    const inp = $id('cmdkInput');
+    if (!list || !inp) return;
+    statePro.cmdItems = buildCommands(inp.value);
+    if (statePro.cmdIdx >= statePro.cmdItems.length) statePro.cmdIdx = 0;
+
+    if (!statePro.cmdItems.length) {
+      list.innerHTML = '<div class="empty">未匹配到页面、操作或原料编号</div>';
+      return;
+    }
+
+    let html = '', lastGroup = '';
+    statePro.cmdItems.forEach((it, idx) => {
+      if (it.group !== lastGroup) {
+        html += '<div class="cmdk-group">' + esc(it.group) + '</div>';
+        lastGroup = it.group;
+      }
+      html += '<div class="cmdk-item' + (idx === statePro.cmdIdx ? ' active' : '') + '" data-cidx="' + idx + '">' +
+        '<div class="cmdk-item-title">' + esc(it.title) + '</div>' +
+        '<div class="cmdk-item-sub">' + esc(it.sub) + '</div></div>';
+    });
+    list.innerHTML = html;
+    list.querySelectorAll('.cmdk-item').forEach(el => {
+      el.addEventListener('mouseenter', () => {
+        statePro.cmdIdx = parseInt(el.dataset.cidx, 10);
+        list.querySelectorAll('.cmdk-item').forEach((n, i) => n.classList.toggle('active', i === statePro.cmdIdx));
+      });
+      el.addEventListener('click', () => runCmd(parseInt(el.dataset.cidx, 10)));
+    });
+  }
+
+  function runCmd(idx) {
+    const it = statePro.cmdItems[idx];
+    closeCmdK();
+    if (it && typeof it.run === 'function') it.run();
+  }
+
+  function openCmdK() {
+    const mask = $id('cmdkMask'), inp = $id('cmdkInput');
+    if (!mask || !inp) return;
+    inp.value = '';
+    statePro.cmdIdx = 0;
+    mask.classList.add('active');
+    renderCmdList();
+    setTimeout(() => inp.focus(), 20);
+  }
+  function closeCmdK() {
+    const mask = $id('cmdkMask');
+    if (mask) mask.classList.remove('active');
+  }
+
+  function initCmdK() {
+    const btn = $id('btnCmdK'), mask = $id('cmdkMask'), inp = $id('cmdkInput');
+    if (btn) btn.addEventListener('click', openCmdK);
+    if (mask) mask.addEventListener('click', e => { if (e.target === mask) closeCmdK(); });
+    if (inp) {
+      inp.addEventListener('input', () => { statePro.cmdIdx = 0; renderCmdList(); });
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          statePro.cmdIdx = (statePro.cmdIdx + 1) % Math.max(1, statePro.cmdItems.length);
+          renderCmdList();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          statePro.cmdIdx = (statePro.cmdIdx - 1 + Math.max(1, statePro.cmdItems.length)) % Math.max(1, statePro.cmdItems.length);
+          renderCmdList();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          runCmd(statePro.cmdIdx);
+        } else if (e.key === 'Escape') {
+          closeCmdK();
+        }
+      });
+    }
+    document.addEventListener('keydown', e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (mask && mask.classList.contains('active')) closeCmdK();
+        else openCmdK();
+      } else if (e.key === 'Escape') {
+        if (mask && mask.classList.contains('active')) closeCmdK();
+        const excMask = $id('excMask');
+        if (excMask && excMask.classList.contains('active') && window.EXC) window.EXC.closeModal();
+      }
+    });
+  }
+
+  /* ---------- Boot & Reactive Hook ---------- */
+  function boot() {
+    initTheme();
+    initCmdK();
+    renderGantt();
+    // Observe KPI container updates (triggered by workshop switch or dashboard re-render)
+    const kpis = $id('kpis');
+    if (kpis && typeof MutationObserver !== 'undefined') {
+      new MutationObserver(() => renderGantt()).observe(kpis, { childList: true });
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+  return { renderGantt, openCmdK, closeCmdK, toggleTheme };
+})();
