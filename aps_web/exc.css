@@ -49,11 +49,19 @@
 .btn-primary:hover{color:#fff;opacity:.9}
 .btn-danger{color:#F53F3F;border-color:#F5C6C6}
 .btn:disabled{opacity:.45;cursor:not-allowed}
-.exc-grid-wrap{overflow:auto;max-height:640px;border:1px solid var(--line-2);border-radius:6px}
-table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-space:nowrap;min-width:100%}
-.exc-grid th{background:var(--line-2);color:var(--ink-2);font-weight:600;padding:8px 10px;
+/* 高度随视口收缩: 顶栏+页头+面板头+提示行约 260px, 保证容器底边(含两个滚动条)始终在可视区内 */
+.exc-grid-wrap{overflow:auto;max-height:calc(100vh - 260px);border:1px solid var(--line-2);border-radius:6px}
+/* 滚动条常显样式(macOS 默认自动隐藏导致"要去找") */
+.exc-grid-wrap::-webkit-scrollbar{width:12px;height:12px}
+.exc-grid-wrap::-webkit-scrollbar-track{background:#F2F3F5}
+.exc-grid-wrap::-webkit-scrollbar-thumb{background:#C0C4CC;border-radius:6px;border:3px solid #F2F3F5}
+.exc-grid-wrap::-webkit-scrollbar-thumb:hover{background:#A9AEB8}
+.exc-grid-wrap::-webkit-scrollbar-corner{background:#F2F3F5}
+/* 表格宽度随内容收缩, 在容器内水平居中(内容超宽时自动占满并可滚动) */
+table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-space:nowrap;margin:0 auto}
+.exc-grid th{background:var(--line-2);color:var(--ink-2);font-weight:600;padding:5px 8px;text-align:center;
   border-right:1px solid var(--line);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2;cursor:pointer}
-.exc-grid td{padding:6px 10px;border-right:1px solid var(--line-2);border-bottom:1px solid var(--line-2);
+.exc-grid td{padding:5px 8px;text-align:center;border-right:1px solid var(--line-2);border-bottom:1px solid var(--line-2);
   color:var(--ink);max-width:260px;overflow:hidden;text-overflow:ellipsis;cursor:cell}
 .exc-grid tr:hover td{background:#FAFBFC}
 .exc-grid td.sel{outline:2px solid var(--blue);outline-offset:-2px;background:var(--blue-soft)}
