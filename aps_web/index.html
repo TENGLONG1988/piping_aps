@@ -33,6 +33,7 @@
         <a class="nav-item" data-exc-view="detail"><span class="ni">▤</span>异常明细</a>
         <a class="nav-item" data-exc-view="rules"><span class="ni">⌘</span>填写设置</a>
       </div>
+      <div class="tree-l1" data-page="perms"><span class="ni">🔐</span>权限管理</div>
     </nav>
     <div class="sidebar-foot">
       <div class="foot-label">当前批次</div>
@@ -185,6 +186,7 @@
         <a class="nav-item" data-exc-view="detail"><span class="ni">▤</span>异常明细</a>
         <a class="nav-item" data-exc-view="rules"><span class="ni">⌘</span>填写设置</a>
       </div>
+      <div class="tree-l1" data-page="perms"><span class="ni">🔐</span>权限管理</div>
     </nav>
     <div class="sidebar-foot">
       <div class="foot-label">数据来源</div>
@@ -267,8 +269,47 @@
         <div class="panel-head"><h2>填写设置</h2><span class="panel-note">与原异常看板一致，13 列 + 序号</span></div>
         <div class="panel-body" id="excRules"></div>
       </div>
-      <div class="panel" id="authAdminPanel" style="display:none">
-        <div class="panel-head"><h2>用户与权限</h2><span class="panel-note">仅管理员可见：设置各账号为 管理员/编辑/只读</span></div>
+    </section>
+  </main>
+</div>
+
+<div class="app" id="app-perms">
+  <aside class="sidebar">
+    <nav class="nav side-tree" id="permsNav">
+      <div class="tree-l1" data-page="cutting"><span class="ni">▣</span>下料作业<span class="tree-caret">⌄</span></div>
+      <div class="tree-l2" data-owner="cutting">
+        <div class="nav-group">工作台</div>
+        <a class="nav-item" data-view="dashboard"><span class="ni">▦</span>看板</a>
+        <a class="nav-item" data-view="import"><span class="ni">⇩</span>原始表导入</a>
+        <a class="nav-item" data-view="output"><span class="ni">⇧</span>交付表输出</a>
+        <div class="nav-group">执行</div>
+        <a class="nav-item" data-view="report"><span class="ni">✎</span>工人报工</a>
+        <a class="nav-item" data-view="history"><span class="ni">◷</span>历史记录</a>
+        <div class="nav-group">扩展</div>
+        <a class="nav-item" data-view="pipeline"><span class="ni">⌘</span>工序管道</a>
+      </div>
+      <div class="tree-l1" data-page="exception"><span class="ni">⚑</span>异常管理<span class="tree-caret">⌄</span></div>
+      <div class="tree-l2" data-owner="exception">
+        <a class="nav-item" data-exc-view="overview"><span class="ni">▦</span>异常概览</a>
+        <a class="nav-item" data-exc-view="detail"><span class="ni">▤</span>异常明细</a>
+        <a class="nav-item" data-exc-view="rules"><span class="ni">⌘</span>填写设置</a>
+      </div>
+      <div class="tree-l1 active" data-page="perms"><span class="ni">🔐</span>权限管理</div>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="foot-label">数据来源</div>
+      <div class="foot-value">云端共享库</div>
+      <div class="foot-status"><i></i><span>账号 · 角色 · 权限</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="exc-topbar">
+      <div><h1>权限管理</h1></div>
+    </header>
+    <section class="view active">
+      <div class="panel">
+        <div class="panel-head"><h2>用户与权限</h2><span class="panel-note">改角色=套用该角色权限预设；点「权限」按 8 类修改权限逐项授权</span></div>
         <div class="panel-body" id="authAdmin"></div>
       </div>
     </section>

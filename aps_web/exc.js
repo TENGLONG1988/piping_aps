@@ -73,14 +73,16 @@ const EXC = (function () {
 
   /* ---------- 页签切换 ---------- */
   function switchPage(page) {
+    if (page === 'perms' && !perm('users')) { toast('无「用户管理」权限', true); return; }
     // 一级节点高亮，只展开当前网页的二级条目
     document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === page));
     document.querySelectorAll('.tree-l2').forEach(g => g.classList.toggle('active', g.dataset.owner === page));
-    ['cutting','exception'].forEach(k => {
+    ['cutting','exception','perms'].forEach(k => {
       const el = $('app-' + k); if (el) el.classList.toggle('active', k === page);
     });
     if (page === 'exception') { init(); startTimer(); }
     else stopTimer();
+    if (page === 'perms') renderAdminPanel();
   }
   function switchExcView(v) {
     ST.view = v;
@@ -104,13 +106,14 @@ const EXC = (function () {
       on('siteBtnLogout', async () => {
         try { await authApi('logout', {}); } catch (e) { /* 会话可能已过期 */ }
         ST.user = null; renderAuth(); applyPerm(); toast('已退出，当前为游客只读');
+        if (document.querySelector('#app-perms.active')) switchPage('cutting');
       });
     } else {
       el.innerHTML = '<button class="btn btn-primary" id="siteBtnLogin">登录 / 注册</button>';
       on('siteBtnLogin', () => openAuth(false));
     }
-    const p = $('authAdminPanel');
-    if (p) p.style.display = perm('users') ? '' : 'none';
+    // 权限管理一级入口按 users 权限显隐
+    document.querySelectorAll('.tree-l1[data-page="perms"]').forEach(n => n.style.display = perm('users') ? '' : 'none');
     renderPendingBadge();
   }
   /* 待审批角标: 有用户管理权限的人在任意页面都能看到注册申请, 点击直达审批面板 */
@@ -124,7 +127,7 @@ const EXC = (function () {
     } catch (e) { return; }
     if (!pend) { el.innerHTML = ''; return; }
     el.innerHTML = '<button class="chip chip-pending" id="pendBtn" title="有新的注册申请待审批">' + pend + ' 个注册待审批</button>';
-    on('pendBtn', () => { switchPage('exception'); switchExcView('rules'); });
+    on('pendBtn', () => { switchPage('perms'); });
   }
   async function bootAuth() {
     // 页面加载即取登录态：登录/注册在顶部右侧，对全站生效，不限于异常管理页
@@ -374,7 +377,6 @@ const EXC = (function () {
       }
     }
     el.innerHTML = html;
-    renderAdminPanel(); // 用户与权限面板与规范渲染相互独立, 任何身份路径都要渲染(内部按 users 权限显隐)
     if (!ST.cloud || !perm('rules')) return;
     const parseTsv = t => t.split('\n').map(l => l.replace(/\r/g, '').trim()).filter(Boolean).map(l => {
       const seg = l.split('\t').map(x => x.trim()).filter(Boolean);
