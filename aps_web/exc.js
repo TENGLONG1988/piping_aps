@@ -261,6 +261,11 @@ const EXC = (function () {
     };
     $('excMask').classList.add('active');
   }
+  function showImportResult(j) {
+    $('excFail').innerHTML = '<div>成功导入 ' + j.added + ' 行；失败 ' + (j.failed||[]).length + ' 行。</div>' +
+      (j.failed||[]).map(f => '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no||'') + '：' + esc((f.errs||[]).join('、')) + '</div>').join('');
+    toast('导入完成');
+  }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
     $('excModalBody').innerHTML = '<label class="full">从 Excel 复制含表头的整块区域，粘贴到下方（制表符分隔）<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
@@ -274,10 +279,28 @@ const EXC = (function () {
       try {
         const j = await api('import', {recs: recs});
         await loadRows(); fillFilters(); renderGrid(); renderOverview();
-        $('excFail').innerHTML = '<div>成功导入 ' + j.added + ' 行；失败 ' + (j.failed||[]).length + ' 行。</div>' +
-          (j.failed||[]).map(f => '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no||'') + '：' + esc((f.errs||[]).join('、')) + '</div>').join('');
-        toast('导入完成');
+        showImportResult(j);
       } catch (e) { toast('导入失败：' + e.message, true); }
+    };
+    $('excMask').classList.add('active');
+  }
+  function openUpload() {
+    $('excModalTitle').textContent = '上传填写好的 Excel 导入';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「导出全表头空表」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。</div>' +
+      '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
+    $('excUploadGo').onclick = async () => {
+      const f = $('excFile').files[0];
+      if (!f) { toast('请先选择 xlsx 文件', true); return; }
+      $('excFail').innerHTML = '<div>正在解析并导入…</div>';
+      const fd = new FormData(); fd.append('file', f);
+      try {
+        const r = await fetch('/api/exc/import_xlsx', {method:'POST', body: fd});
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        await loadRows(); fillFilters(); renderGrid(); renderOverview();
+        showImportResult(j);
+      } catch (e) { $('excFail').innerHTML = '<div>导入失败：' + esc(e.message) + '</div>'; toast('导入失败', true); }
     };
     $('excMask').classList.add('active');
   }
@@ -304,6 +327,7 @@ const EXC = (function () {
     const on = (id, fn) => { const e = $(id); if (e) e.addEventListener('click', fn); };
     on('excBtnNew', () => openForm(null, false));
     on('excBtnImport', openImport);
+    on('excBtnUpload', openUpload);
     on('excBtnClose', openClose);
     on('excBtnDel', async () => {
       if (!confirm('确认删除选中的 ' + ST.sel.size + ' 条异常记录？删除后不可恢复。')) return;
@@ -322,7 +346,7 @@ const EXC = (function () {
     });
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/exc/' + path; a.download = name; a.click(); };
     on('excBtnExport', () => dl('export','异常明细.xlsx'));
-    on('excBtnTemplate', () => dl('template','异常导入表头模板.xlsx'));
+    on('excBtnTemplate', () => dl('template','异常全表头空表.xlsx'));
     const q = $('excQ');
     if (q) q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value=''; loadRows().then(renderGrid); } });
     document.addEventListener('keydown', e => {

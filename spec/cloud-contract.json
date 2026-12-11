@@ -225,7 +225,12 @@
     {
       "method": "POST",
       "path": "/api/exc/import",
-      "desc": "按表头名批量导入，8 列必填"
+      "desc": "按表头名批量导入（粘贴），8 列必填"
+    },
+    {
+      "method": "POST",
+      "path": "/api/exc/import_xlsx",
+      "desc": "上传填写后的全表头空表 xlsx，按表头名批量导入"
     },
     {
       "method": "POST",
@@ -250,7 +255,7 @@
     {
       "method": "GET",
       "path": "/api/exc/template",
-      "desc": "导出表头模板 xlsx"
+      "desc": "导出全表头空表 xlsx（序号+13字段，零数据行）"
     },
     {
       "method": "GET",

@@ -1,0 +1,12 @@
+# 运行产物：本地/沙箱生成，不入库
+__pycache__/
+*.py[cod]
+engine/_run/
+storage/
+*.db
+*.db-wal
+*.db-shm
+
+# 系统与编辑器
+.DS_Store
+*.swp

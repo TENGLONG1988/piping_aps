@@ -9,7 +9,7 @@
 """
 import os, sys, json, io, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 from email.parser import BytesParser
 from email.policy import default as email_policy
 
@@ -150,15 +150,19 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith('/api/'):
             return self.api_get(p, q)
         if p == '/': p = '/index.html'
-        rel = p.lstrip('/')
-        if rel.startswith('storage/'):
-            return self.send_file(os.path.join(ROOT, rel))
-        return self.send_file(os.path.join(WEB, rel))
+        rel = unquote(p).lstrip('/')
+        base = ROOT if rel.startswith('storage/') else WEB
+        fp = os.path.realpath(os.path.join(base, rel))
+        if os.path.commonpath([fp, os.path.realpath(base)]) != os.path.realpath(base):
+            return self.send_json({'error': '非法路径'}, 403)
+        return self.send_file(fp)
 
     def do_POST(self):
         u = urlparse(self.path)
         if u.path == '/api/import':
             return self.api_import()
+        if u.path == '/api/exc/import_xlsx':
+            return self.exc_import_xlsx()
         if u.path.startswith('/api/exc/'):
             c = db()
             try:
@@ -180,6 +184,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def exc_import_xlsx(self):
+        """上传填写后的异常 xlsx，按表头名解析并批量入库。口径复用 exc.bulk_insert。"""
+        parsed = self.parse_multipart()
+        if parsed is None:
+            return self.send_json({'error': '需要 multipart/form-data'}, 400)
+        fields, files = parsed
+        if 'file' not in files:
+            return self.send_json({'error': '缺少 file 字段'}, 400)
+        fn, data = files['file']
+        try:
+            recs = exc.parse_xlsx_records(data)
+        except Exception as e:
+            traceback.print_exc()
+            return self.send_json({'ok': False, 'error': 'xlsx 解析失败：' + str(e)}, 400)
+        c = db()
+        try:
+            ok, fail = exc.bulk_insert(c, recs, self.who())
+            log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（成功 %d / 失败 %d）' % (ok, len(fail)), self.who())
+            return self.send_json({'ok': True, 'total': len(recs), 'added': ok, 'failed': fail})
+        finally:
+            c.close()
+
     def exc_get(self, p, q, c):
         if p == '/api/exc/meta':
             return self.send_json({'fields': exc.FIELDS, 'cats': exc.CAT1, 'statuses': exc.STATUS})
@@ -188,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/exc/export':
             return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
         if p == '/api/exc/template':
-            return self.send_xlsx(exc.build_template_xlsx(), '异常导入表头模板.xlsx')
+            return self.send_xlsx(exc.build_template_xlsx(), '异常全表头空表.xlsx')
         if p == '/api/exc/sync_status':
             return self.send_json({'summary': {'ok': True, 'time': '', 'added': 0,
                                                'updated': 0, 'unchanged': 0, 'total': 0}, 'failed': []})
@@ -207,19 +233,7 @@ class Handler(BaseHTTPRequestHandler):
             c.commit()
             return self.send_json({'ok': True})
         if p == '/api/exc/import':
-            ok, fail = 0, []
-            for i, rec in enumerate(b.get('recs', []), start=1):
-                errs = exc.validate(rec, require_all=True)
-                if errs:
-                    fail.append({'row': i, 'pipe_no': exc.norm(rec.get('管段号')),
-                                 'raise_date': exc.date10(rec.get('提出日期')), 'errs': errs})
-                    continue
-                rec = dict(rec); rec['creator'] = who
-                try:
-                    c.execute(INS, exc.to_row(rec)); ok += 1
-                except Exception as e:
-                    fail.append({'row': i, 'pipe_no': exc.norm(rec.get('管段号')), 'errs': [str(e)]})
-            c.commit()
+            ok, fail = exc.bulk_insert(c, b.get('recs', []), who)
             return self.send_json({'ok': True, 'added': ok, 'failed': fail})
         if p == '/api/exc/update':
             rid = exc.norm(b.get('id'))
@@ -345,10 +359,12 @@ class Handler(BaseHTTPRequestHandler):
                         'stage': stage or '', 'updated_at': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(fp)))})
         return out
 
-    def api_import(self):
+    def parse_multipart(self):
+        """解析 multipart/form-data，返回 (fields, files: name->(filename, bytes))。
+        非 multipart 返回 None。原始表导入与异常 xlsx 导入共用。"""
         ct = self.headers.get('Content-Type', '')
         if 'multipart/form-data' not in ct:
-            return self.send_json({'error': '需要 multipart/form-data'}, 400)
+            return None
         n = int(self.headers.get('Content-Length') or 0)
         raw = self.rfile.read(n)
         msg = BytesParser(policy=email_policy).parsebytes(
@@ -364,6 +380,13 @@ class Handler(BaseHTTPRequestHandler):
             payload = part.get_payload(decode=True)
             if fn: files[name] = (fn, payload)
             else: fields[name] = payload.decode('utf-8', 'replace')
+        return fields, files
+
+    def api_import(self):
+        parsed = self.parse_multipart()
+        if parsed is None:
+            return self.send_json({'error': '需要 multipart/form-data'}, 400)
+        fields, files = parsed
         if 'file' not in files:
             return self.send_json({'error': '缺少 file 字段'}, 400)
         batch = fields.get('batch') or 'F502-J001'
@@ -513,11 +536,11 @@ seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--port', type=int, default=8787)
+    ap.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8787')))
     a = ap.parse_args()
     init_db()
-    srv = ThreadingHTTPServer(('127.0.0.1', a.port), Handler)
-    print('APS 云端后端已启动: http://127.0.0.1:%d' % a.port)
+    srv = ThreadingHTTPServer(('0.0.0.0', a.port), Handler)
+    print('APS 云端后端已启动: http://0.0.0.0:%d' % a.port)
     print('接口前缀 /api，契约 spec/cloud-contract.json，四阶段', STAGES)
     srv.serve_forever()
 

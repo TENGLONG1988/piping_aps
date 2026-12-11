@@ -268,13 +268,67 @@ def build_export_xlsx(rows):
 
 
 def build_template_xlsx():
-    hint = ['2026-12-01', '张三', 'E201-99-P1', '料', '管材缺料', '示例描述', '李四',
-            '2026-12-10', '', '', '', '', '']
-    xml = sheet_xml(FIELDS, [hint], XLSX_WIDTHS, hint_row=2, dv_col='D', dv_items=CAT1)
+    """全表头空表：表头与「异常明细」导出完全一致（序号 + 13 字段），零数据行。
+    填写后可用「粘贴」或「上传填写好的 xlsx」回填；列宽、单选、筛选与明细一致。"""
+    head = ['序号'] + FIELDS
+    xml = sheet_xml(head, [], XLSX_WIDTHS, autofilter='A1:N1', dv_col='E', dv_items=CAT1)
     note = sheet_xml(['项目', '说明'],
-                     [['异常大类', '限 ' + ' / '.join(CAT1)],
+                     [['用法', '在「异常明细」表填数据行；表头 14 列，勿增删或改名'],
+                      ['异常大类', '限 ' + ' / '.join(CAT1)],
                       ['导入必填', ' / '.join(IMPORT_REQUIRED)],
-                      ['处理状态', '按日期自动推导，不采信导入值'],
-                      ['解决天数', '实际完成日期减提出日期，自动计算'],
-                      ['序号', '导出时自动补为第 1 列']], {'项目': 20, '说明': 60})
-    return make_xlsx([('导入模板', xml), ('填写说明', note)])
+                      ['处理状态', '按日期自动推导，不需填写'],
+                      ['解决天数', '实际完成日期减提出日期，自动计算，不需填写'],
+                      ['序号', '留空即可，导出明细时自动补'],
+                      ['回填方式', '填写后上传本文件，或复制含表头区域粘贴到导入弹窗']],
+                     {'项目': 16, '说明': 64})
+    return make_xlsx([('异常明细', xml), ('填写说明', note)])
+
+
+def parse_xlsx_records(data, sheet_name='异常明细'):
+    """解析填写后的 xlsx：首行表头按中文名映射到 F2K，跳过全空行。
+    日期单元格归一为 YYYY-MM-DD；未知表头忽略，避免误写入。"""
+    import openpyxl
+    from datetime import datetime as _dt, date as _date
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+        it = ws.iter_rows(values_only=True)
+        head = [norm(x) for x in next(it, ())]
+        def cell(v):
+            if v is None:
+                return ''
+            if isinstance(v, _dt):
+                return v.date().isoformat()
+            if isinstance(v, _date):
+                return v.isoformat()
+            return norm(v)
+        recs = []
+        for r in it:
+            rec = {h: cell(v) for h, v in zip(head, r) if h in F2K}
+            if any(rec.values()):
+                recs.append(rec)
+        return recs
+    finally:
+        wb.close()
+
+
+def bulk_insert(c, recs, creator):
+    """批量入库单一实现：校验、推导、写入口径与粘贴导入完全一致。
+    返回 (added, failed)。"""
+    INS = ('INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,'
+           'due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) '
+           'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    ok, fail = 0, []
+    for i, rec in enumerate(recs, start=1):
+        errs = validate(rec, require_all=True)
+        if errs:
+            fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')),
+                         'raise_date': date10(rec.get('提出日期')), 'errs': errs})
+            continue
+        rec = dict(rec); rec['creator'] = creator
+        try:
+            c.execute(INS, to_row(rec)); ok += 1
+        except Exception as e:
+            fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')), 'errs': [str(e)]})
+    c.commit()
+    return ok, fail
