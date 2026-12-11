@@ -41,6 +41,8 @@
 .exc-legend{display:flex;gap:14px;font-size:11px;color:var(--ink-3);flex-wrap:wrap;margin-top:8px}
 .exc-legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
 .exc-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+/* 工具栏分组分隔线: 搜索 | 录入(登记/上传) | 处理(关闭/删除) | 导出(明细/空表) */
+.exc-sep{width:1px;height:20px;background:var(--line);margin:0 2px}
 .exc-toolbar input,.exc-toolbar select{border:1px solid var(--line);border-radius:6px;padding:6px 9px;font-size:12px;color:var(--ink);background:#fff}
 .exc-toolbar input:focus,.exc-toolbar select:focus{outline:none;border-color:var(--blue)}
 .btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 11px;font-size:12px;cursor:pointer;color:var(--ink-2)}
