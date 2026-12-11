@@ -7,7 +7,7 @@
 启动: python -m server --port 8787
 网页 aps_web/index.html 由本服务同源托管，/api 与前端同域，无需跨域配置。
 """
-import os, sys, json, io, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes
+import os, re, sys, json, io, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 from email.parser import BytesParser
@@ -34,6 +34,33 @@ CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), 
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
 
 # 写接口 → 权限类目 (server/auth.py PERMS 单一来源; 未列出的写接口如 report_xlsx 不设闸)
+MAX_JSON_BYTES = 8 * 1024 * 1024
+MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+_BATCH_RE = re.compile(r'^[A-Za-z0-9._\-\u4e00-\u9fff]{1,64}$')
+
+
+class _PayloadTooLarge(ValueError):
+    pass
+
+
+def _safe_batch(raw):
+    b = (raw or '').strip() or 'F502-J001'
+    if '..' in b or '/' in b or '\\' in b or not _BATCH_RE.fullmatch(b):
+        raise ValueError('非法批次号')
+    return b
+
+
+def _safe_int_ids(raw, limit=1000):
+    if not isinstance(raw, list) or not raw or len(raw) > limit:
+        raise ValueError('记录 ID 列表无效')
+    out = []
+    for x in raw:
+        if isinstance(x, bool) or not isinstance(x, (int, str)) or not str(x).isdigit():
+            raise ValueError('记录 ID 必须是整数')
+        out.append(int(x))
+    return out
+
+
 EXC_WRITE_PERM = {
     '/api/exc/create': 'add',
     '/api/exc/import': 'import',
@@ -42,6 +69,17 @@ EXC_WRITE_PERM = {
     '/api/exc/delete': 'delete',
     '/api/exc/revert': 'revert',
     '/api/exc/rules': 'rules',
+    '/api/exc/report_xlsx': 'import',
+}
+
+# 下料作业写接口 → 权限类目 (server/auth.py PERMS 单一来源)
+CUT_WRITE_PERM = {
+    '/api/import': 'cut_import',
+    '/api/run': 'cut_run',
+    '/api/reports': 'cut_report',
+    '/api/remnants': 'cut_report',
+    '/api/params': 'cut_params',
+    '/api/batches': 'cut_params',
 }
 
 
@@ -126,12 +164,25 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def _sec_headers(self):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'same-origin')
+
+    def _same_origin_ok(self):
+        origin = self.headers.get('Origin')
+        host = self.headers.get('Host')
+        if not origin or not host:
+            return True
+        return urlparse(origin).netloc == host
+
     def send_json(self, obj, code=200, cookie=None):
         b = json.dumps(obj, ensure_ascii=False).encode('utf-8')
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(b)))
         self.send_header('Cache-Control', 'no-store')
+        self._sec_headers()
         if cookie:
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
@@ -147,12 +198,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', ct)
         self.send_header('Content-Length', str(len(b)))
-        self.send_header('Access-Control-Allow-Origin', '*')
+        self._sec_headers()
         self.end_headers()
         self.wfile.write(b)
 
     def body_json(self):
         n = int(self.headers.get('Content-Length') or 0)
+        if n < 0 or n > MAX_JSON_BYTES:
+            raise _PayloadTooLarge('请求体超过大小限制')
         return json.loads(self.rfile.read(n) or b'{}')
 
     # ---------- 认证与权限 ----------
@@ -208,36 +261,50 @@ class Handler(BaseHTTPRequestHandler):
             return self.api_get(p, q)
         if p == '/': p = '/index.html'
         rel = unquote(p).lstrip('/')
-        base = ROOT if rel.startswith('storage/') else WEB
-        fp = os.path.realpath(os.path.join(base, rel))
+        if rel.startswith('storage/deliverables/'):
+            base = os.path.join(STORAGE, 'deliverables')
+            sub = rel[len('storage/deliverables/'):]
+            fp = os.path.realpath(os.path.join(base, sub))
+        elif rel.startswith('storage/'):
+            return self.send_json({'error': '禁止访问'}, 403)
+        else:
+            base = WEB
+            fp = os.path.realpath(os.path.join(base, rel))
         if os.path.commonpath([fp, os.path.realpath(base)]) != os.path.realpath(base):
             return self.send_json({'error': '非法路径'}, 403)
         return self.send_file(fp)
 
     def do_POST(self):
+        if not self._same_origin_ok():
+            return self.send_json({'error': '跨站请求被拒绝'}, 403)
         u = urlparse(self.path)
-        if u.path == '/api/import':
-            return self.api_import()
-        if u.path.startswith('/api/auth/'):
-            return self.auth_post(u.path, self.body_json())
-        if u.path == '/api/exc/import_xlsx':
-            return self.exc_import_xlsx()
-        if u.path.startswith('/api/exc/'):
-            c = db()
-            try:
-                user = self.sess_user(c)
-                # 按权限类目逐接口设闸(回退批次详表渲染不需要权限)
-                need = EXC_WRITE_PERM.get(u.path)
-                if need and not self.user_can(user, need):
-                    return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES[need]}, 403)
-                return self.exc_post(u.path, self.body_json(), c,
-                                     user['name'] if user else self.who())
-            except Exception as e:
-                traceback.print_exc()
-                return self.send_json({'error': str(e)}, 500)
-            finally:
-                c.close()
-        return self.api_post(u.path)
+        try:
+            if u.path == '/api/import':
+                return self.api_import()
+            if u.path.startswith('/api/auth/'):
+                return self.auth_post(u.path, self.body_json())
+            if u.path == '/api/exc/import_xlsx':
+                return self.exc_import_xlsx()
+            if u.path.startswith('/api/exc/'):
+                c = db()
+                try:
+                    user = self.sess_user(c)
+                    # 按权限类目逐接口设闸(回退批次详表渲染不需要权限)
+                    need = EXC_WRITE_PERM.get(u.path)
+                    if need and not self.user_can(user, need):
+                        return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES[need]}, 403)
+                    return self.exc_post(u.path, self.body_json(), c,
+                                         user['name'] if user else self.who())
+                except Exception as e:
+                    traceback.print_exc()
+                    return self.send_json({'error': str(e)}, 500)
+                finally:
+                    c.close()
+            return self.api_post(u.path)
+        except _PayloadTooLarge as e:
+            return self.send_json({'error': str(e)}, 413)
+        except (ValueError, json.JSONDecodeError) as e:
+            return self.send_json({'error': str(e)}, 400)
 
     def auth_post(self, p, b):
         """注册/登录/登出/角色管理。注册登录开放，角色管理仅管理员。"""
@@ -256,14 +323,26 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({'ok': True, 'user': None, 'error': str(e)}, 400)
             if p == '/api/auth/login':
+                ip = self.client_address[0] if self.client_address else ''
                 try:
-                    token2, u = auth.login(c, b.get('email'), b.get('password'))
+                    token2, u = auth.login(c, b.get('email'), b.get('password'), client_ip=ip)
                 except ValueError as e:
-                    return self.send_json({'ok': False, 'error': str(e)}, 401)
+                    code = 429 if '过多' in str(e) else 401
+                    return self.send_json({'ok': False, 'error': str(e)}, code)
                 return self.send_json({'ok': True, 'user': u}, cookie=self.cookie_of(token2))
             if p == '/api/auth/logout':
                 auth.logout(c, token)
                 return self.send_json({'ok': True}, cookie='aps_session=; Path=/; Max-Age=0')
+            if p == '/api/auth/password':
+                if not user:
+                    return self.send_json({'ok': False, 'error': '请先登录'}, 401)
+                try:
+                    auth.change_password(c, user['email'], b.get('old_password'), b.get('new_password'))
+                    token2, u = auth.login(c, user['email'], b.get('new_password'),
+                                           client_ip=(self.client_address[0] if self.client_address else ''))
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'error': str(e)}, 400)
+                return self.send_json({'ok': True, 'user': u}, cookie=self.cookie_of(token2))
             if p in ('/api/auth/role', '/api/auth/perms'):
                 if not self.user_can(user, 'users'):
                     return self.send_json({'ok': False, 'error': '无「用户管理」权限'}, 403)
@@ -391,12 +470,13 @@ class Handler(BaseHTTPRequestHandler):
             c.commit()
             return self.send_json({'ok': True})
         if p == '/api/exc/close':
-            ids = b.get('ids', [])
+            try:
+                ids = _safe_int_ids(b.get('ids', []))
+            except ValueError as e:
+                return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
             note, solver = exc.norm(b.get('note')), exc.norm(b.get('owner'))
             remark = exc.norm(b.get('remark'))
             done_date = exc.norm(b.get('done_date')) or exc.now()[:10]
-            if not ids:
-                return self.send_json({'ok': False, 'errs': ['未选择记录']}, 400)
             qs = ','.join('?' * len(ids))
             rows = c.execute('SELECT * FROM exceptions WHERE id IN (%s)' % qs, ids).fetchall()
             n = 0
@@ -417,9 +497,10 @@ class Handler(BaseHTTPRequestHandler):
             c.commit()
             return self.send_json({'ok': True, 'closed': n})
         if p == '/api/exc/delete':
-            ids = b.get('ids', [])
-            if not ids:
-                return self.send_json({'ok': False, 'errs': ['未选择记录']}, 400)
+            try:
+                ids = _safe_int_ids(b.get('ids', []))
+            except ValueError as e:
+                return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
             c.execute('DELETE FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
             return self.send_json({'ok': True, 'deleted': len(ids)})
@@ -428,7 +509,7 @@ class Handler(BaseHTTPRequestHandler):
     def api_get(self, p, q):
         c = db()
         try:
-            batch = (q.get('batch') or [''])[0] or 'F502-J001'
+            batch = _safe_batch((q.get('batch') or [''])[0])
             who = self.who()
             if p == '/api/me':
                 return self.send_json({'name': who, 'role': 'planner', 'workshop': 'ws_carbon'})
@@ -462,6 +543,8 @@ class Handler(BaseHTTPRequestHandler):
                                        'locked_rules': w['workshops'][0]['locked_rules'],
                                        'stages': STAGES})
             return self.send_json({'error': '未知接口 ' + p}, 404)
+        except ValueError as e:
+            return self.send_json({'error': str(e)}, 400)
         except Exception as e:
             traceback.print_exc()
             return self.send_json({'error': str(e)}, 500)
@@ -503,6 +586,8 @@ class Handler(BaseHTTPRequestHandler):
         if 'multipart/form-data' not in ct:
             return None
         n = int(self.headers.get('Content-Length') or 0)
+        if n < 0 or n > MAX_UPLOAD_BYTES:
+            raise _PayloadTooLarge('上传文件超过 32MB 限制')
         raw = self.rfile.read(n)
         msg = BytesParser(policy=email_policy).parsebytes(
             b'Content-Type: ' + ct.encode() + b'\r\nMIME-Version: 1.0\r\n\r\n' + raw)
@@ -520,13 +605,20 @@ class Handler(BaseHTTPRequestHandler):
         return fields, files
 
     def api_import(self):
+        c0 = db()
+        try:
+            user = self.sess_user(c0)
+        finally:
+            c0.close()
+        if not self.user_can(user, 'cut_import'):
+            return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES['cut_import']}, 403)
         parsed = self.parse_multipart()
         if parsed is None:
             return self.send_json({'error': '需要 multipart/form-data'}, 400)
         fields, files = parsed
         if 'file' not in files:
             return self.send_json({'error': '缺少 file 字段'}, 400)
-        batch = fields.get('batch') or 'F502-J001'
+        batch = _safe_batch(fields.get('batch'))
         source = fields.get('source') or 'nesting'
         fn, data = files['file']
         d = os.path.join(STORAGE, 'imports', batch)
@@ -534,11 +626,12 @@ class Handler(BaseHTTPRequestHandler):
         safe = os.path.basename(fn)
         path = os.path.join(d, safe)
         io.open(path, 'wb').write(data)
+        who = user['name'] if user else self.who()
         c = db()
         try:
             c.execute('INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
-                      (batch, source, safe, len(data), path, self.who(), now()))
-            log_event(c, batch, '导入', source + '：' + safe, self.who())
+                      (batch, source, safe, len(data), path, who, now()))
+            log_event(c, batch, '导入', source + '：' + safe, who)
             c.commit()
         finally:
             c.close()
@@ -547,9 +640,15 @@ class Handler(BaseHTTPRequestHandler):
     def api_post(self, p):
         c = db()
         try:
+            user = self.sess_user(c)
+            need = CUT_WRITE_PERM.get(p)
+            if need and not self.user_can(user, need):
+                return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES[need]}, 403)
+            if p == '/api/events' and not user:
+                return self.send_json({'error': '请先登录后再记录事件'}, 403)
             b = self.body_json()
-            who = self.who()
-            batch = b.get('batch') or 'F502-J001'
+            who = user['name'] if user else self.who()
+            batch = _safe_batch(b.get('batch'))
             if p == '/api/batches':
                 bid = b.get('name') or ('批次-' + time.strftime('%Y%m%d%H%M%S'))
                 c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?)',

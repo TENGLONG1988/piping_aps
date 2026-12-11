@@ -297,12 +297,21 @@ def make_xlsx(sheets):
     return buf.getvalue()
 
 
+def _safe_xlsx_cell(v):
+    if isinstance(v, str) and v and v[0] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + v
+    return v
+
+
 def build_export_xlsx(rows):
     head = ['序号'] + FIELDS
-    vals = [[r.get('seq', ''), r.get('raise_date', ''), r.get('raiser', ''), r.get('pipe_no', ''),
-             r.get('cat1', ''), r.get('cat2', ''), r.get('descr', ''), r.get('solver', ''),
-             r.get('due_date', ''), r.get('status', ''), r.get('done_date', ''),
-             r.get('solve_days', ''), r.get('progress', ''), r.get('note', '')] for r in rows]
+    vals = [[_safe_xlsx_cell(r.get('seq', '')), _safe_xlsx_cell(r.get('raise_date', '')),
+             _safe_xlsx_cell(r.get('raiser', '')), _safe_xlsx_cell(r.get('pipe_no', '')),
+             _safe_xlsx_cell(r.get('cat1', '')), _safe_xlsx_cell(r.get('cat2', '')),
+             _safe_xlsx_cell(r.get('descr', '')), _safe_xlsx_cell(r.get('solver', '')),
+             _safe_xlsx_cell(r.get('due_date', '')), _safe_xlsx_cell(r.get('status', '')),
+             _safe_xlsx_cell(r.get('done_date', '')), _safe_xlsx_cell(r.get('solve_days', '')),
+             _safe_xlsx_cell(r.get('progress', '')), _safe_xlsx_cell(r.get('note', ''))] for r in rows]
     xml = sheet_xml(head, vals, XLSX_WIDTHS, autofilter='A1:N%d' % (len(vals) + 1))
     return make_xlsx([('异常明细', xml)])
 

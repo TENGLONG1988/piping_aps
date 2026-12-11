@@ -14,8 +14,9 @@ async function api(method, path, body) {
   const opt = { method: method, headers: { 'Content-Type': 'application/json' } };
   if (body !== undefined) opt.body = JSON.stringify(body);
   const res = await fetch(CLOUD.base + path, opt);
-  if (!res.ok) throw new Error('接口 ' + path + ' 返回 ' + res.status);
-  return res.status === 204 ? null : res.json();
+  const j = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((j && j.error) || ('接口 ' + path + ' 返回 ' + res.status));
+  return res.status === 204 ? null : j;
 }
 
 /* 启动时探测后端：能取到身份即认为处于云端部署 */
@@ -63,7 +64,11 @@ function importFile(source, file) {
   const fd = new FormData();
   fd.append('batch', CLOUD.batch || ''); fd.append('source', source); fd.append('file', file);
   return fetch(CLOUD.base + '/import', { method: 'POST', body: fd })
-    .then(r => { if (!r.ok) throw new Error('上传失败 ' + r.status); return r.json(); });
+    .then(async r => {
+      const j = await r.json().catch(() => null);
+      if (!r.ok) throw new Error((j && j.error) || ('上传失败 ' + r.status));
+      return j;
+    });
 }
 /* 触发阶段计算 */
 function runStage(stage) {

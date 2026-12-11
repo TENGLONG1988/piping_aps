@@ -1,33 +1,60 @@
 # -*- coding: utf-8 -*-
-"""认证与权限单一实现：注册/登录/会话/角色/细粒度权限。
+"""认证与权限单一实现：注册/登录/会话/角色/全站细粒度权限。
 
 - 仅允许 @wison.com 邮箱注册；
 - 角色是权限预设的展示标签：admin(全部) / editor(常规编辑) / viewer(只读) / pending(待审批)；
-- 细粒度权限按类目管理(PERMS)，存 auth_users.perms JSON，是唯一判权依据；
-  改角色=套用该角色预设，管理员可在「用户与权限」面板逐项微调；
+- 细粒度权限覆盖全站（下料作业 + 异常管理 + 系统管理），按类目管理(PERMS)，
+  存 auth_users.perms JSON，是唯一判权依据；
+  改角色=套用该角色预设，管理员可在「权限管理」面板逐项微调；
 - 预置管理员 wangtenglong@wison.com（初始密码 12345678，首次登录后应修改）；
 - 会话为 HttpOnly Cookie（aps_session），有效期 7 天。
 密码用标准库 scrypt 加随机盐存储，不存明文。
 """
-import hashlib, json, secrets, time
+import hashlib, hmac, json, os, secrets, threading, time
 
 DOMAIN = '@wison.com'
 ADMIN_EMAIL = 'wangtenglong@wison.com'
+ADMIN_INIT_PWD = os.environ.get('APS_ADMIN_PASSWORD') or '12345678'
 ROLES = ('admin', 'editor', 'viewer', 'pending')
 ROLE_NAMES = {'admin': '管理员', 'editor': '编辑', 'viewer': '只读', 'pending': '待审批'}
 SESSION_DAYS = 7
 
-# 修改权限类目（顺序即面板展示顺序）
-PERMS = ('add', 'import', 'edit', 'close', 'delete', 'revert', 'rules', 'users')
+# 登录防爆破滑窗限流：同一邮箱/IP 5 分钟内连续失败超过 10 次锁定
+_FAIL_WINDOW_SEC = 300
+_FAIL_MAX = 10
+_fail_lock = threading.Lock()
+_fail_log = {}
+
+# 旧版 8 类权限（用于已有数据库的平滑升级迁移）
+_LEGACY_EXC_PERMS = ('add', 'import', 'edit', 'close', 'delete', 'revert', 'rules', 'users')
+_LEGACY_EDITOR_PERMS = ('add', 'import', 'edit', 'close', 'revert')
+_CUTTING_PERMS = ('cut_import', 'cut_run', 'cut_report', 'cut_params')
+
+# 全站修改权限类目（顺序即面板展示顺序：下料作业 4 项 + 异常管理 7 项 + 系统管理 1 项）
+PERMS = (
+    'cut_import', 'cut_run', 'cut_report', 'cut_params',
+    'add', 'import', 'edit', 'close', 'delete', 'revert', 'rules',
+    'users',
+)
 PERM_NAMES = {
-    'add': '登记异常', 'import': '导入Excel', 'edit': '编辑明细',
-    'close': '关闭异常', 'delete': '删除异常', 'revert': '改动回退',
-    'rules': '修改规范', 'users': '用户管理',
+    'cut_import': '导入原始表',
+    'cut_run': '执行排程',
+    'cut_report': '工人报工',
+    'cut_params': '排程参数',
+    'add': '登记异常',
+    'import': '导入Excel',
+    'edit': '编辑明细',
+    'close': '关闭异常',
+    'delete': '删除异常',
+    'revert': '改动回退',
+    'rules': '修改规范',
+    'users': '用户管理',
 }
 # 角色预设：改角色时整组套用
 ROLE_PERMS = {
     'admin': PERMS,
-    'editor': ('add', 'import', 'edit', 'close', 'revert'),
+    'editor': ('cut_import', 'cut_run', 'cut_report', 'cut_params',
+               'add', 'import', 'edit', 'close', 'revert'),
     'viewer': (),
     'pending': (),
 }
@@ -68,6 +95,7 @@ CREATE TABLE IF NOT EXISTS auth_sessions(
 ''')
     # 迁移: 旧库补 perms 列(JSON, 可空)。NULL=旧数据未配置过, 按角色预设回填;
     # 显式 '[]' 是「故意只读」, 永不回填。
+    # 若已有账号停留在旧版 8 类预设，自动补齐新增的下料作业权限。
     cols = [r[1] for r in c.execute('PRAGMA table_info(auth_users)')]
     if 'perms' not in cols:
         c.execute('ALTER TABLE auth_users ADD COLUMN perms TEXT')
@@ -75,11 +103,23 @@ CREATE TABLE IF NOT EXISTS auth_sessions(
         if perms is None:
             c.execute('UPDATE auth_users SET perms=? WHERE email=?',
                       (json.dumps(perms_of_role(role)), email))
+            continue
+        try:
+            cur = json.loads(perms)
+        except (ValueError, TypeError):
+            cur = None
+        if isinstance(cur, list):
+            if role == 'admin' and set(cur) == set(_LEGACY_EXC_PERMS):
+                c.execute('UPDATE auth_users SET perms=? WHERE email=?',
+                          (json.dumps(perms_of_role('admin')), email))
+            elif role == 'editor' and set(cur) == set(_LEGACY_EDITOR_PERMS):
+                c.execute('UPDATE auth_users SET perms=? WHERE email=?',
+                          (json.dumps(perms_of_role('editor')), email))
     if not c.execute('SELECT 1 FROM auth_users WHERE email=?', (ADMIN_EMAIL,)).fetchone():
         salt = secrets.token_hex(16)
         c.execute('INSERT INTO auth_users(email,name,pwd_hash,salt,role,perms,created_at) '
                   'VALUES(?,?,?,?,?,?,?)',
-                  (ADMIN_EMAIL, '管理员', _hash('12345678', salt), salt, 'admin',
+                  (ADMIN_EMAIL, '管理员', _hash(ADMIN_INIT_PWD, salt), salt, 'admin',
                    json.dumps(perms_of_role('admin')), now()))
     c.commit()
 
@@ -105,11 +145,45 @@ def register(c, email, pwd, name=''):
     c.commit()
 
 
-def login(c, email, pwd):
+def _prune_fails(key, now_ts):
+    arr = [t for t in _fail_log.get(key, ()) if now_ts - t < _FAIL_WINDOW_SEC]
+    if arr:
+        _fail_log[key] = arr
+    else:
+        _fail_log.pop(key, None)
+    return arr
+
+
+def check_login_rate(key):
+    now_ts = time.time()
+    with _fail_lock:
+        if len(_prune_fails(key, now_ts)) >= _FAIL_MAX:
+            raise ValueError('登录失败次数过多，请 5 分钟后再试')
+
+
+def record_login_fail(key):
+    now_ts = time.time()
+    with _fail_lock:
+        arr = _prune_fails(key, now_ts)
+        arr.append(now_ts)
+        _fail_log[key] = arr
+
+
+def clear_login_fail(key):
+    with _fail_lock:
+        _fail_log.pop(key, None)
+
+
+def login(c, email, pwd, client_ip=''):
     email = norm_email(email)
+    rate_key = (client_ip or '') + '|' + email
+    check_login_rate(rate_key)
     row = c.execute('SELECT * FROM auth_users WHERE email=?', (email,)).fetchone()
-    if not row or _hash(pwd or '', row['salt']) != row['pwd_hash']:
+    ok = bool(row) and hmac.compare_digest(_hash(pwd or '', row['salt']), row['pwd_hash'])
+    if not ok:
+        record_login_fail(rate_key)
         raise ValueError('邮箱或密码错误')
+    clear_login_fail(rate_key)
     token = secrets.token_urlsafe(32)
     expires = time.strftime('%Y-%m-%d %H:%M:%S',
                             time.gmtime(time.time() + SESSION_DAYS * 86400))
@@ -177,4 +251,19 @@ def set_perms(c, email, perms):
         raise ValueError('预置管理员必须保留用户管理权限')
     c.execute('UPDATE auth_users SET perms=? WHERE email=?',
               (json.dumps(plist), email))
+    c.commit()
+
+
+def change_password(c, email, old_pwd, new_pwd):
+    """验证原密码并更新为新密码，同时清理该用户旧会话。"""
+    email = norm_email(email)
+    if len(new_pwd or '') < 8:
+        raise ValueError('新密码至少 8 位')
+    row = c.execute('SELECT * FROM auth_users WHERE email=?', (email,)).fetchone()
+    if not row or not hmac.compare_digest(_hash(old_pwd or '', row['salt']), row['pwd_hash']):
+        raise ValueError('原密码错误')
+    salt = secrets.token_hex(16)
+    c.execute('UPDATE auth_users SET pwd_hash=?, salt=? WHERE email=?',
+              (_hash(new_pwd, salt), salt, email))
+    c.execute('DELETE FROM auth_sessions WHERE email=?', (email,))
     c.commit()

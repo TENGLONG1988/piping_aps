@@ -39,14 +39,20 @@ def main():
     check('管理员登录', st == 200 and j['ok'])
     st, j = api('/api/auth/me', opener=admin_op)
     perms = j['user']['perms']
-    check('管理员8类权限齐全', all(perms.values()) and len(perms) == 8)
+    check('管理员12类全站权限齐全', all(perms.values()) and len(perms) == 12)
 
     # 注册一个新用户(默认 pending, 无任何权限)
     u1_op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     st, j = api('/api/auth/register', {'email': 't1@wison.com', 'password': 'password1', 'name': '测试一'}, u1_op)
     check('注册成功且pending', st == 200 and j['user']['role'] == 'pending' and not any(j['user']['perms'].values()))
     st, j = api('/api/exc/create', {'rec': {}}, u1_op)
-    check('pending写接口403', st == 403)
+    check('pending异常写接口403', st == 403)
+    st, j = api('/api/reports', {'key': 'k1'}, u1_op)
+    check('pending报工写接口403', st == 403)
+    st, j = api('/api/params', {'workshop': 'ws_carbon', 'values': {}}, u1_op)
+    check('pending参数写接口403', st == 403)
+    st, j = api('/api/run', {'stage': 'column-prep'}, u1_op)
+    check('pending排程执行403', st == 403)
 
     # 管理员把 t1 设为 viewer 再逐项只给 edit + delete
     st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['edit', 'delete']}, admin_op)
@@ -93,7 +99,27 @@ def main():
     st, j = api('/api/auth/role', {'email': 't1@wison.com', 'role': 'editor'}, admin_op)
     st, j = api('/api/auth/me', opener=u1_op)
     p = j['user']['perms']
-    check('editor预设5项', p['add'] and p['import'] and p['edit'] and p['close'] and p['revert'] and not p['delete'] and not p['users'])
+    check('editor预设9项(含下料4项+异常5项)', p['cut_import'] and p['cut_run'] and p['cut_report'] and p['cut_params'] and p['add'] and p['import'] and p['edit'] and p['close'] and p['revert'] and not p['delete'] and not p['users'])
+    st, j = api('/api/reports', {'key': 'test|R01|1', '实际开始': '08:00', '实际结束': '08:15', '完工签字': '测试一'}, u1_op)
+    check('editor可提交工人报工', st == 200 and j['ok'])
+    st, j = api('/api/remnants', {'key': 'test|R01', '余料入库编号': 'YL-001'}, u1_op)
+    check('editor可登记余料', st == 200 and j['ok'])
+    st, j = api('/api/params', {'workshop': 'ws_carbon', 'values': {'test_k': 1}}, u1_op)
+    check('editor可保存排程参数', st == 200 and j['ok'])
+
+    # 红蓝对抗安全回归测试
+    st, j = api('/api/deliverables?batch=../etc')
+    check('目录穿越batch参数400', st == 400)
+    st, j = api('/api/exc/delete', {'ids': '123'}, admin_op)
+    check('非列表ids被拒400', st == 400)
+    st, j = api('/api/exc/report_xlsx', {'report': {}})
+    check('未授权report_xlsx被拒403', st == 403)
+    st, j = api('/api/auth/password', {'old_password': 'password1', 'new_password': 'password2'}, u1_op)
+    check('修改密码成功', st == 200 and j['ok'])
+    st, j = api('/api/auth/login', {'email': 't1@wison.com', 'password': 'password1'})
+    check('旧密码登录失败401', st == 401)
+    st, j = api('/api/auth/login', {'email': 't1@wison.com', 'password': 'password2'})
+    check('新密码登录成功', st == 200 and j['ok'])
 
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
