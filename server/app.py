@@ -15,7 +15,13 @@ from email.policy import default as email_policy
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, 'aps_web')
-STORAGE = os.path.join(ROOT, 'storage')
+# 数据目录默认放仓库外：部署会把整个项目目录重新上传替换（仅排除 node_modules/.git 等），
+# 数据若放在项目目录内，重部署时会被上传副本覆盖（2026-12-11 异常明细丢失的根因）。
+# 代码与数据生命周期解耦——部署只同步代码，数据留在沙箱/本机的固定数据目录。
+# 用 APS_DATA_DIR 环境变量可显式指定（如多实例隔离或回归测试时指向临时目录）。
+DATA_DIR = os.environ.get('APS_DATA_DIR') or os.path.join(
+    os.path.expanduser('~'), '.aps_workbench_data')
+STORAGE = DATA_DIR
 DB_PATH = os.path.join(STORAGE, 'aps.db')
 sys.path.insert(0, ROOT)
 
