@@ -26,9 +26,9 @@
 
 /* ---------- 异常管理页 ---------- */
 .exc-nav .nav-group{margin-top:12px}
-.exc-topbar{background:var(--white);border-bottom:1px solid var(--line);padding:16px 28px;
+.exc-topbar{background:var(--white);border-bottom:1px solid var(--line);padding:10px 28px;
   display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.exc-topbar h1{font-size:20px;font-weight:600}
+.exc-topbar h1{font-size:16px;font-weight:600}
 .exc-who{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-3)}
 .exc-who input{border:1px solid var(--line);border-radius:6px;padding:5px 9px;font-size:12px;width:110px;color:var(--ink)}
 .exc-who input:focus{outline:none;border-color:var(--blue)}
@@ -41,6 +41,8 @@
 .exc-legend{display:flex;gap:14px;font-size:11px;color:var(--ink-3);flex-wrap:wrap;margin-top:8px}
 .exc-legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
 .exc-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+/* 异常页视图底部留白收紧, 给表格让出可视高度 */
+.app#app-exception .view{padding-bottom:16px}
 /* 工具栏分组分隔线: 搜索 | 录入(登记/上传) | 处理(关闭/删除) | 导出(明细/空表) */
 .exc-sep{width:1px;height:20px;background:var(--line);margin:0 2px}
 .exc-toolbar input,.exc-toolbar select{border:1px solid var(--line);border-radius:6px;padding:6px 9px;font-size:12px;color:var(--ink);background:#fff}

@@ -70,7 +70,6 @@ const EXC = (function () {
     document.querySelectorAll('#app-exception .view').forEach(s => s.classList.toggle('active', s.id === 'exc-view-' + v));
     const titles = {overview:'异常概览',detail:'异常明细',rules:'字段与口径'};
     $('excViewTitle').textContent = titles[v] || v;
-    $('excCrumb').textContent = '异常管理 / ' + (titles[v] || v);
     if (v === 'overview') renderOverview();
     if (v === 'detail') renderGrid();
     if (v === 'rules') renderRules();
@@ -209,7 +208,7 @@ const EXC = (function () {
     const wrap = document.querySelector('.exc-grid-wrap'); if (!wrap) return;
     const r = wrap.getBoundingClientRect();
     if (r.height === 0 && r.top === 0) return; // 视图未显示, 略过
-    const h = window.innerHeight - r.top - 88; // 88 = 计数行 + 面板/视图底部留白
+    const h = window.innerHeight - r.top - 60; // 60 = 计数行 + 面板/视图底部留白(已收紧)
     wrap.style.maxHeight = Math.max(160, h) + 'px';
   }
   window.addEventListener('resize', fitGridHeight);
