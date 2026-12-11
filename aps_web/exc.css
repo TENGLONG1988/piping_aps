@@ -63,9 +63,9 @@
 .exc-grid-wrap::-webkit-scrollbar-corner{background:#F2F3F5}
 /* 表格宽度随内容收缩, 在容器内水平居中(内容超宽时自动占满并可滚动) */
 table.exc-grid{border-collapse:separate;border-spacing:0;font-size:12px;white-space:nowrap;margin:0 auto}
-.exc-grid th{background:var(--line-2);color:var(--ink-2);font-weight:600;padding:8px 10px;text-align:center;
+.exc-grid th{background:var(--line-2);color:var(--ink-2);font-weight:600;padding:8px 6px;text-align:center;
   border-right:1px solid var(--line);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2;cursor:pointer}
-.exc-grid td{padding:5px 8px;text-align:center;border-right:1px solid var(--line-2);border-bottom:1px solid var(--line-2);
+.exc-grid td{padding:5px 6px;text-align:center;border-right:1px solid var(--line-2);border-bottom:1px solid var(--line-2);
   color:var(--ink);max-width:200px;overflow:hidden;text-overflow:ellipsis;cursor:cell}
 .exc-grid tr:hover td{background:#FAFBFC}
 .exc-grid td.sel{outline:2px solid var(--blue);outline-offset:-2px;background:var(--blue-soft)}
