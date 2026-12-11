@@ -374,7 +374,8 @@ const EXC = (function () {
       }
     }
     el.innerHTML = html;
-    if (!ST.cloud || !perm('rules')) { renderAdminPanel(); return; }
+    renderAdminPanel(); // 用户与权限面板与规范渲染相互独立, 任何身份路径都要渲染(内部按 users 权限显隐)
+    if (!ST.cloud || !perm('rules')) return;
     const parseTsv = t => t.split('\n').map(l => l.replace(/\r/g, '').trim()).filter(Boolean).map(l => {
       const seg = l.split('\t').map(x => x.trim()).filter(Boolean);
       if (seg.length >= 2) return [seg[0], seg.slice(1).join(' ')];
