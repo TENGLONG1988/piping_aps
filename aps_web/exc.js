@@ -32,7 +32,7 @@ const EXC = (function () {
   const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
     view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{},user:null};
-  const ROLE_NAMES = {admin:'管理员',editor:'编辑',viewer:'只读'};
+  const ROLE_NAMES = {admin:'管理员',editor:'编辑',viewer:'只读',pending:'待审批'};
 
   async function api(path, body) {
     const opt = body === undefined ? {} :
@@ -122,7 +122,8 @@ const EXC = (function () {
     $('excModalBody').innerHTML =
       (register ? '<label>姓名<input id="authName" placeholder="显示名，可留空"></label>' : '') +
       '<label class="full">邮箱<input id="authEmail" type="email" placeholder="name@wison.com"></label>' +
-      '<label class="full">密码<input id="authPwd" type="password" placeholder="至少 8 位"></label>';
+      '<label class="full">密码<input id="authPwd" type="password" placeholder="至少 8 位"></label>' +
+      (register ? '<div class="exc-form-note">仅限 @wison.com 邮箱。注册后为待审批状态，只能浏览；管理员批准后才能编辑。</div>' : '');
     $('excModalFoot').innerHTML =
       '<button class="btn" id="authToggle">' + (register ? '已有账号？去登录' : '没有账号？注册') + '</button>' +
       '<button class="btn btn-primary" id="authGo">' + (register ? '注册并登录' : '登录') + '</button>';
@@ -134,7 +135,7 @@ const EXC = (function () {
         const j = await authApi(register ? 'register' : 'login', body);
         ST.user = j.user; closeModal(); renderAuth(); applyPerm();
         if (ST.user && $('excWho') && !$('excWho').value.trim()) $('excWho').value = ST.user.name;
-        toast('已登录：' + ST.user.name);
+        toast(ST.user.role === 'pending' ? '注册成功，等待管理员审批，审批前只能浏览' : '已登录：' + ST.user.name);
         if (ST.view === 'rules') renderRules();
       } catch (e) { toast(e.message, true); }
     };
@@ -248,14 +249,29 @@ const EXC = (function () {
     if (!ST.user || ST.user.role !== 'admin') { el.innerHTML = ''; return; }
     let rows = [];
     try { const j = await fetch('/api/auth/users'); rows = j.ok ? (await j.json()).rows || [] : []; } catch (e) { /* 忽略 */ }
+    const pend = rows.filter(u => u.role === 'pending').length;
     el.innerHTML = rows.length
-      ? '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th style="width:130px">角色</th><th>注册时间</th></tr></thead><tbody>' +
-        rows.map(u => '<tr><td>' + esc(u.email) + '</td><td>' + esc(u.name) + '</td>' +
+      ? '<div class="lead" style="margin-bottom:8px">' + (pend
+          ? '<b style="color:#FF7D00">' + pend + ' 个账号待审批</b>：点「批准」给编辑权限，或用下拉设为其他角色。'
+          : '没有待审批账号。') + '</div>' +
+        '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th style="width:130px">角色</th><th>操作</th><th>注册时间</th></tr></thead><tbody>' +
+        rows.map(u => '<tr' + (u.role === 'pending' ? ' style="background:#FFF7E8"' : '') + '><td>' + esc(u.email) + '</td><td>' + esc(u.name) + '</td>' +
           '<td><select data-email="' + esc(u.email) + '" class="roleSel">' +
-          ['admin','editor','viewer'].map(r => '<option' + (u.role === r ? ' selected' : '') + ' value="' + r + '">' + ROLE_NAMES[r] + '</option>').join('') +
-          '</select></td><td>' + esc(u.created_at) + '</td></tr>').join('') +
+          ['pending','editor','viewer','admin'].map(r => '<option' + (u.role === r ? ' selected' : '') + ' value="' + r + '">' + ROLE_NAMES[r] + '</option>').join('') +
+          '</select></td>' +
+          '<td>' + (u.role === 'pending'
+            ? '<button class="btn btn-primary" data-approve="' + esc(u.email) + '">批准</button>'
+            : '') + '</td>' +
+          '<td>' + esc(u.created_at) + '</td></tr>').join('') +
         '</tbody></table></div><div id="authMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>'
       : '<div class="lead">用户列表读取失败。</div>';
+    el.querySelectorAll('button[data-approve]').forEach(btn => btn.addEventListener('click', async () => {
+      try {
+        await authApi('role', {email: btn.dataset.approve, role: 'editor'});
+        toast('已批准 ' + btn.dataset.approve + ' 为编辑');
+        renderAdminPanel();
+      } catch (e) { $('authMsg').textContent = '批准失败：' + e.message; toast('批准失败', true); }
+    }));
     el.querySelectorAll('select.roleSel').forEach(sel => sel.addEventListener('change', async () => {
       try {
         await authApi('role', {email: sel.dataset.email, role: sel.value});

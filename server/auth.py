@@ -11,8 +11,8 @@ import hashlib, secrets, time
 
 DOMAIN = '@wison.com'
 ADMIN_EMAIL = 'wangtenglong@wison.com'
-ROLES = ('admin', 'editor', 'viewer')
-ROLE_NAMES = {'admin': '管理员', 'editor': '编辑', 'viewer': '只读'}
+ROLES = ('admin', 'editor', 'viewer', 'pending')
+ROLE_NAMES = {'admin': '管理员', 'editor': '编辑', 'viewer': '只读', 'pending': '待审批'}
 SESSION_DAYS = 7
 
 
@@ -54,10 +54,11 @@ def register(c, email, pwd, name=''):
     if c.execute('SELECT 1 FROM auth_users WHERE email=?', (email,)).fetchone():
         raise ValueError('该邮箱已注册，请直接登录')
     salt = secrets.token_hex(16)
+    # 注册不直接给权限: 默认 pending, 管理员在「用户与权限」面板批准后才能编辑
     c.execute('INSERT INTO auth_users(email,name,pwd_hash,salt,role,created_at) '
               'VALUES(?,?,?,?,?,?)',
               (email, (name or '').strip() or email.split('@')[0],
-               _hash(pwd, salt), salt, 'editor', now()))
+               _hash(pwd, salt), salt, 'pending', now()))
     c.commit()
 
 
