@@ -119,7 +119,8 @@ const EXC = (function () {
     // 各解决人堆积
     const by = {};
     rows.forEach(r => { const k = r.solver || '未指派'; by[k] = by[k] || {'待处理':0,'已关闭':0,'已延期':0}; by[k][r.status] = (by[k][r.status] || 0) + 1; });
-    const names = Object.keys(by).sort();
+    const totOf = n => Object.values(by[n]).reduce((a,b)=>a+b,0);
+    const names = Object.keys(by).sort((a,b) => totOf(b)-totOf(a) || a.localeCompare(b,'zh')); // 总数多的排前面
     const max = Math.max(1, ...names.map(n => Object.values(by[n]).reduce((a,b)=>a+b,0)));
     const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
     /* column-reverse 下 DOM 首段显示在柱底; 按已关闭->待处理->已延期生成, 视觉自上而下即: 已延期、待处理、已关闭 */
@@ -149,6 +150,19 @@ const EXC = (function () {
       '<div class="exc-bar-label">' + d.slice(5) + '</div></div>').join('');
     $('excRange').textContent = days[0] + ' 至 ' + days[13];
     $('excChartSum').textContent = '14 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
+    /* 分布图: 大类/小类/描述, 横向条形, 从多到少 */
+    const hbar = (el, items, color, sumEl) => {
+      const mx = Math.max(1, ...items.map(i => i.v));
+      $(el).innerHTML = items.length ? items.map(i =>
+        '<div class="exc-hbar-row"><div class="exc-hbar-name" title="' + esc(i.k) + '">' + esc(i.k) + '</div>' +
+        '<div class="exc-hbar-track"><div class="exc-hbar-fill" style="width:' + (i.v/mx*100) + '%;background:' + color + '"></div></div>' +
+        '<div class="exc-hbar-val">' + i.v + '</div></div>').join('') : '<div class="panel-note">暂无数据</div>';
+      if (sumEl) $(sumEl).textContent = items.length + ' 类 / 共 ' + items.reduce((a,b)=>a+b.v,0) + ' 条';
+    };
+    const dist = key => { const m = {}; rows.forEach(r => { const k = (r[key] || '').trim() || '（空）'; m[k] = (m[k]||0)+1; }); return Object.keys(m).map(k => ({k:k, v:m[k]})).sort((a,b) => b.v-a.v); };
+    hbar('excChartCat1', dist('cat1'), '#2B7FFF', 'excCat1Sum');
+    hbar('excChartCat2', dist('cat2'), '#14C9C9', 'excCat2Sum');
+    hbar('excChartDescr', dist('descr'), '#FF7D00');
   }
   async function renderRules() {
     const el = $('excRules'); if (!el) return;
