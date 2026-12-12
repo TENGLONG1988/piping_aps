@@ -985,15 +985,6 @@ const EXC = (function () {
     on('excBtnTemplate', () => dl('template','异常明细导入模板.xlsx'));
     const q = $('excQ');
     if (q) q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value=''; loadRows().then(renderGrid); } });
-    document.addEventListener('keydown', e => {
-      const tgt = e.target;
-      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.isContentEditable)) return; // 输入框内正常粘贴, 不拦截
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && ST.view === 'detail' && ST.selCell &&
-          document.querySelector('#exc-view-detail.active')) { // 仅异常明细视图真正显示中才响应
-        e.preventDefault(); openImport();
-        setTimeout(() => { const t = $('excPaste'); if (t) { navigator.clipboard.readText().then(x => { t.value = x; }); } }, 60);
-      }
-    });
     const mask = $('excMask');
     if (mask) mask.addEventListener('click', e => { if (e.target === mask) closeModal(); });
   }

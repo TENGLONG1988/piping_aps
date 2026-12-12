@@ -692,22 +692,6 @@ const PLAN = (function () {
     const pSel = $('planFilterProj'), sSel = $('planFilterSup');
     if (pSel) pSel.addEventListener('change', () => { ST.boardProj = pSel.value; renderBoard(); });
     if (sSel) sSel.addEventListener('change', () => { ST.boardSup = sSel.value; renderBoard(); });
-
-    document.addEventListener('keydown', e => {
-      const tgt = e.target;
-      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.isContentEditable)) return; // 输入框内正常粘贴, 不拦截
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' &&
-          document.querySelector('#app-plan.active') && document.querySelector('#plan-view-detail.active') &&
-          ST.view === 'detail' && ST.selCell && perm('plan_edit')) {
-        e.preventDefault(); openImport();
-        setTimeout(() => {
-          const t = $('planPaste');
-          if (t && navigator.clipboard && navigator.clipboard.readText) {
-            navigator.clipboard.readText().then(x => { t.value = x; }).catch(() => {});
-          }
-        }, 60);
-      }
-    });
   }
 
   return { bind, init, switchView, applyPerm, renderBoard, renderGrid };
