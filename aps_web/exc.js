@@ -207,21 +207,14 @@ const EXC = (function () {
   const LAYOUT_SIZE_LABEL = {full:'全宽',half:'半宽',third:'三分之一'};
   const LAYOUT_HEIGHT_LABEL = {short:'矮',normal:'标准',tall:'高'};
   const LAYOUT_HEIGHT_SEQ = ['short','normal','tall'];
-  // 按当前网格排布动态识别同行卡片：grid 6 列，宽度档 full=6/half=3/third=2，
-  // 累加跨度跨过 6 即换行。同行卡片高度必须一起调，否则被 grid 拉平看起来「没反应」。
+  // 同行识别：直接读卡片在页面上的真实 top 坐标，同一行的卡 top 必然相同。
+  // 不再用宽度档累加去「猜」换行——那样点行内右卡会把下一行误判为同行。
   function rowMates(el) {
     const box = layoutContainer(); if (!box) return [el];
-    const span = {full:6, half:3, third:2};
-    const items = [...box.querySelectorAll('[data-exc-card]')];
-    const row = []; let used = 0;
-    for (const it of items) {
-      if (it === el) { row.push(it); used += span[it.dataset.size] || 6; continue; }
-      if (row.length) {
-        if (used >= 6) break;
-        row.push(it); used += span[it.dataset.size] || 6;
-      }
-    }
-    return row.length ? row : [el];
+    const top = el.getBoundingClientRect().top;
+    const mates = [...box.querySelectorAll('[data-exc-card]')]
+      .filter(it => Math.abs(it.getBoundingClientRect().top - top) < 4);
+    return mates.length ? mates : [el];
   }
   function setCardHeight(el, ht) {
     rowMates(el).forEach(card => {
