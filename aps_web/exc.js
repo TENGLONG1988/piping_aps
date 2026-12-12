@@ -207,6 +207,31 @@ const EXC = (function () {
   const LAYOUT_SIZE_LABEL = {full:'全宽',half:'半宽',third:'三分之一'};
   const LAYOUT_HEIGHT_LABEL = {short:'矮',normal:'标准',tall:'高'};
   const LAYOUT_HEIGHT_SEQ = ['short','normal','tall'];
+  // 按当前网格排布动态识别同行卡片：grid 6 列，宽度档 full=6/half=3/third=2，
+  // 累加跨度跨过 6 即换行。同行卡片高度必须一起调，否则被 grid 拉平看起来「没反应」。
+  function rowMates(el) {
+    const box = layoutContainer(); if (!box) return [el];
+    const span = {full:6, half:3, third:2};
+    const items = [...box.querySelectorAll('[data-exc-card]')];
+    const row = []; let used = 0;
+    for (const it of items) {
+      if (it === el) { row.push(it); used += span[it.dataset.size] || 6; continue; }
+      if (row.length) {
+        if (used >= 6) break;
+        row.push(it); used += span[it.dataset.size] || 6;
+      }
+    }
+    return row.length ? row : [el];
+  }
+  function setCardHeight(el, ht) {
+    rowMates(el).forEach(card => {
+      card.dataset.height = ht;
+      const btn = card.querySelector('.exc-card-height');
+      if (btn) btn.textContent = LAYOUT_HEIGHT_LABEL[ht] || '标准';
+      const sBtn = card.querySelector('.exc-card-size');
+      if (sBtn) sBtn.title = '点击切换宽度（当前同行 ' + rowMates(card).length + ' 张，高度一起变）';
+    });
+  }
   let layoutEditing = false;
   function layoutContainer() { return $('excLayout'); }
   function isAdmin() { return !!(ST.cloud && ST.user && ST.user.role === 'admin'); }
@@ -263,7 +288,7 @@ const EXC = (function () {
         heightBtn = document.createElement('button'); heightBtn.className = 'exc-card-height';
         heightBtn.type = 'button';
         heightBtn.textContent = LAYOUT_HEIGHT_LABEL[el.dataset.height] || '标准';
-        heightBtn.title = '点击切换高度（同行取最高档，自动等高）';
+        heightBtn.title = '点击切换高度（同一行卡片一起变，保持齐整）';
         ctl.appendChild(heightBtn);
       }
       head.appendChild(ctl);
@@ -276,12 +301,12 @@ const EXC = (function () {
         const next = seq[(seq.indexOf(cur) + 1) % seq.length];
         el.dataset.size = next; sizeBtn.textContent = LAYOUT_SIZE_LABEL[next];
       });
-      // 高度档循环 矮 -> 标准 -> 高 -> 矮
+      // 高度档循环 矮 -> 标准 -> 高 -> 矮；同行卡片一起切，保证可见且齐整
       if (heightBtn) heightBtn.addEventListener('click', () => {
         if (!layoutEditing) return;
         const cur = el.dataset.height || 'normal';
         const next = LAYOUT_HEIGHT_SEQ[(LAYOUT_HEIGHT_SEQ.indexOf(cur) + 1) % LAYOUT_HEIGHT_SEQ.length];
-        el.dataset.height = next; heightBtn.textContent = LAYOUT_HEIGHT_LABEL[next];
+        setCardHeight(el, next);
       });
       // 仅手柄可拖，避免误触卡片内按钮/输入
       handle.addEventListener('dragstart', e => {
@@ -313,7 +338,7 @@ const EXC = (function () {
     const show = id => { const e = $(id); if (e) e.style.display = ''; };
     const hide = id => { const e = $(id); if (e) e.style.display = 'none'; };
     hide('excLayoutEdit'); show('excLayoutSave'); show('excLayoutReset'); show('excLayoutDone');
-    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '拖动 ⋮⋮ 调顺序；「全宽/半宽」切宽度，「矮/标准/高」切高度（同行取最高档）；改完点保存布局';
+    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '拖动 ⋮⋮ 调顺序；「全宽/半宽」切宽度，「矮/标准/高」切高度（同行一起变）；改完点保存布局';
   }
   function exitLayoutEdit() {
     layoutEditing = false;
