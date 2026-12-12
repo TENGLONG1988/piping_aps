@@ -30,6 +30,7 @@ from engine import __main__ as engine_main
 from server import exc
 from server import auth
 from server import plan
+from server import todo
 
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
@@ -310,6 +311,34 @@ class Handler(BaseHTTPRequestHandler):
         # 登录态的显示名由调用方在拿到 db 连接后用 sess_user 覆盖。
         return self.headers.get('X-User-Name') or '当前登录用户'
 
+    # ---------- 记录归属（待办）校验：非管理员只能操作自己的 ----------
+    OWNER_LABEL = {'exc': '解决人', 'plan': '主管'}
+
+    @staticmethod
+    def owner_guard(user, owners, kind='exc'):
+        """owners: 目标记录的 解决人/主管 值列表。管理员放行，其余必须全部是自己。"""
+        if not user or user.get('role') == 'admin':
+            return None
+        me = (user.get('name') or '').strip()
+        if not me:
+            return '账号未填写姓名，无法匹配待办归属：请联系管理员补姓名或代为处理'
+        for o in owners:
+            if (o or '').strip() != me:
+                return '只能处理自己的待办：该记录的%s是「%s」，不是你；需要管理员处理' % (
+                    Handler.OWNER_LABEL[kind], (o or '').strip() or '（空）')
+        return None
+
+    def exc_owners(self, c, ids):
+        rows = c.execute('SELECT solver FROM exceptions WHERE id IN (%s)'
+                         % ','.join('?' * len(ids)), ids).fetchall()
+        return [r[0] for r in rows]
+
+    def plan_owners(self, c, ids):
+        rows = c.execute('SELECT supervisor FROM plan_items WHERE id IN (%s)'
+                         % ','.join('?' * len(ids)), ids).fetchall()
+        return [r[0] for r in rows]
+
+
     def do_GET(self):
         u = urlparse(self.path)
         p, q = u.path, parse_qs(u.query)
@@ -338,6 +367,21 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 c.close()
             return self.send_json({'error': '未知接口 ' + p}, 404)
+        if p.startswith('/api/todo/'):
+            c = db()
+            try:
+                user = self.sess_user(c)
+                if not user:
+                    return self.send_json({'error': '请先登录后查看待办', 'ok': False}, 401)
+                if p == '/api/todo/list':
+                    scope = (q.get('scope') or [None])[0] or None
+                    data = todo.collect(c, user, scope)
+                    return self.send_json({'ok': True,
+                                           'user': {'name': user.get('name'), 'role': user.get('role')},
+                                           **data})
+                return self.send_json({'error': '未知接口 ' + p}, 404)
+            finally:
+                c.close()
         if p.startswith('/api/'):
             return self.api_get(p, q)
         if p == '/': p = '/index.html'
@@ -394,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
                     if need and not self.user_can(user, need):
                         return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES[need]}, 403)
                     return self.plan_post(u.path, self.body_json(), c,
-                                          user['name'] if user else self.who())
+                                          user['name'] if user else self.who(), user=user)
                 except Exception as e:
                     traceback.print_exc()
                     return self.send_json({'error': str(e)}, 500)
@@ -409,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
                     if need and not self.user_can(user, need):
                         return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES[need]}, 403)
                     return self.exc_post(u.path, self.body_json(), c,
-                                         user['name'] if user else self.who())
+                                         user['name'] if user else self.who(), user=user)
                 except Exception as e:
                     traceback.print_exc()
                     return self.send_json({'error': str(e)}, 500)
@@ -534,7 +578,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_xlsx(exc.build_template_xlsx(c), '异常明细导入模板.xlsx')
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
-    def exc_post(self, p, b, c, who):
+    def exc_post(self, p, b, c, who, user=None):
         # INSERT 列清单唯一来源在 exc.INS：新增字段时不再两处漏改
         INS = exc.INS
         if p == '/api/exc/rules':
@@ -601,6 +645,9 @@ class Handler(BaseHTTPRequestHandler):
             note, solver = exc.norm(b.get('note')), exc.norm(b.get('owner'))
             remark = exc.norm(b.get('remark'))
             done_date = exc.norm(b.get('done_date')) or exc.now()[:10]
+            deny = self.owner_guard(user, self.exc_owners(c, ids), 'exc')
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
             qs = ','.join('?' * len(ids))
             rows = c.execute('SELECT * FROM exceptions WHERE id IN (%s)' % qs, ids).fetchall()
             n = 0
@@ -682,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_xlsx(plan.build_template_xlsx(c), '计划明细导入模板.xlsx')
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
-    def plan_post(self, p, b, c, who):
+    def plan_post(self, p, b, c, who, user=None):
         if p == '/api/plan/create':
             row, errs, act = plan.create_item(c, b.get('rec') or {}, who)
             if errs:
@@ -706,6 +753,9 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
             adate = exc.date10(b.get('actual_date')) or plan.now()[:10]
+            deny = self.owner_guard(user, self.plan_owners(c, ids), 'plan')
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
             n = 0
             for pid in ids:
                 row, errs, _ = plan.update_item(c, pid, {'实际完成日期': adate}, who, allow_partial_exc=True)

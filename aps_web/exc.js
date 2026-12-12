@@ -96,13 +96,20 @@ const EXC = (function () {
     // 一级节点高亮，只展开当前网页的二级条目
     document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === page));
     document.querySelectorAll('.tree-l2').forEach(g => g.classList.toggle('active', g.dataset.owner === page));
-    ['cutting','plan','exception','perms'].forEach(k => {
+    ['cutting','plan','exception','perms','todo'].forEach(k => {
       const el = $('app-' + k); if (el) el.classList.toggle('active', k === page);
     });
     if (page === 'exception') { init(); startTimer(); }
     else stopTimer();
     if (page === 'plan' && typeof PLAN !== 'undefined' && PLAN.init) PLAN.init();
     if (page === 'perms') renderAdminPanel();
+    if (page === 'todo') {
+      document.querySelectorAll('#app-todo .view').forEach(s => s.classList.add('active'));
+      if (window.TODO) TODO.enter();
+    } else {
+      document.querySelectorAll('#app-todo .view').forEach(s => s.classList.remove('active'));
+    }
+    if (window.TODO) TODO.refreshBadge();
   }
   function switchExcView(v) {
     ST.view = v;
@@ -120,7 +127,8 @@ const EXC = (function () {
   function renderAuth() {
     const el = $('siteAuth'); if (!el) return;
     if (ST.user) {
-      el.innerHTML = '<span id="pendingBadge"></span>' +
+      el.innerHTML = '<span id="todoBadge"></span>' +
+        '<span id="pendingBadge"></span>' +
         '<span class="chip chip-blue">' + esc(ST.user.name) + '（' + (ROLE_NAMES[ST.user.role] || ST.user.role) + '）</span>' +
         '<button class="btn" id="siteBtnPwd">改密</button>' +
         '<button class="btn" id="siteBtnLogout">退出</button>';
@@ -128,7 +136,7 @@ const EXC = (function () {
       on('siteBtnLogout', async () => {
         try { await authApi('logout', {}); } catch (e) { /* 会话可能已过期 */ }
         ST.user = null; renderAuth(); applyPerm(); toast('已退出，当前为游客只读');
-        if (document.querySelector('#app-perms.active')) switchPage('cutting');
+        if (document.querySelector('#app-perms.active') || document.querySelector('#app-todo.active')) switchPage('cutting');
       });
     } else {
       el.innerHTML = '<button class="btn btn-primary" id="siteBtnLogin">登录 / 注册</button>';
@@ -136,7 +144,10 @@ const EXC = (function () {
     }
     // 权限管理一级入口按 users 权限显隐
     document.querySelectorAll('.tree-l1[data-page="perms"]').forEach(n => n.style.display = perm('users') ? '' : 'none');
+    // 待办入口只对登录用户显示（游客没有待办）
+    document.querySelectorAll('.tree-l1[data-page="todo"]').forEach(n => n.style.display = ST.user ? '' : 'none');
     renderPendingBadge();
+    if (window.TODO) TODO.refreshBadge();
   }
   /* 待审批角标: 有用户管理权限的人在任意页面都能看到注册申请, 点击直达审批面板 */
   async function renderPendingBadge() {
@@ -1003,7 +1014,8 @@ const EXC = (function () {
     renderGrid();
     toast('已定位异常明细：' + (pipeNo || ''));
   }
-  return {bind, switchPage, switchExcView, jumpToPipe, closeModal, init, bootAuth, toast, api, perm, isCloud: () => ST.cloud};
+  return {bind, switchPage, switchExcView, jumpToPipe, closeModal, init, bootAuth, toast, api, perm,
+          me: () => ST.user, isCloud: () => ST.cloud};
 })();
 
 document.addEventListener('DOMContentLoaded', function () {

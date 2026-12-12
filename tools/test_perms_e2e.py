@@ -33,8 +33,10 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
     results = []
-    def check(name, ok):
-        results.append((name, ok))
+    def check(name, ok, detail=''):
+        results.append((name, bool(ok)))
+        if not ok and detail != '':
+            print('  detail:', detail)
 
     # 管理员登录
     admin_op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -150,7 +152,7 @@ def main():
     st, j = api('/api/exc/rules', {'rules': [['料', '缺管材'], ['机', '设备故障']]}, admin_op)
     check('设置异常填写规范', st == 200 and j['enabled'])
     st, j = api('/api/plan/create', {'rec': {
-        '项目号': 'F502', '管段号': 'P-001', '计划完成日期': '2026-12-20', '主管': '张工'
+        '项目号': 'F502', '管段号': 'P-001', '计划完成日期': '2026-12-20', '主管': '测试一'
     }}, u1_op)
     check('editor可新增普通日计划', st == 200 and j['ok'] and j['exc_sync'] == 'none' and not j['row']['exc_id'])
     pid_norm = j['row']['id']
@@ -162,7 +164,7 @@ def main():
     check('计划异常小类受exc_rules规范拦截', st == 400 and '余振华' in j.get('error', ''))
 
     st, j = api('/api/plan/create', {'rec': {
-        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '李工',
+        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '测试一',
         '异常大类': '料', '异常小类': '缺管材', '异常描述': 'DN100无缝管未到货'
     }}, u1_op)
     check('计划填齐异常自动转入异常明细', st == 200 and j['exc_sync'] == 'created' and bool(j['row']['exc_id']))
@@ -170,7 +172,7 @@ def main():
     linked_eid = j['row']['exc_id']
 
     st, j = api('/api/exc/list?q=P-002')
-    check('异常明细中可查到自动转入记录', st == 200 and len(j['rows']) == 1 and j['rows'][0]['id'] == linked_eid and j['rows'][0]['solver'] == '李工')
+    check('异常明细中可查到自动转入记录', st == 200 and len(j['rows']) == 1 and j['rows'][0]['id'] == linked_eid and j['rows'][0]['solver'] == '测试一')
 
     st, j = api('/api/plan/update', {'id': pid_exc, 'patch': {'异常描述': 'DN100无缝管延期至周三'}, 'inline': False}, u1_op)
     check('更新计划异常幂等同步不重复建单', st == 200 and j['exc_sync'] == 'updated' and j['row']['exc_id'] == linked_eid)
@@ -253,6 +255,58 @@ def main():
         check('导入更新正确识别序列号日期', upd_ok == 1 and not fail_ok and after == '2026-12-10')
     finally:
         c.close()
+
+    # 待办：未登录 401；登录后只汇总自己的；非管理员只能处理自己的记录
+    st, j = api('/api/todo/list')
+    check('游客看待办401', st == 401)
+    st, j = api('/api/auth/perms', {'email': 't1@wison.com',
+                                   'perms': ['edit', 'delete', 'close', 'plan_edit']}, admin_op)
+    check('给t1补close/plan_edit', st == 200 and j['ok'])
+    own = {'提出日期': '2026-12-01', '提出人': '管理员', '管段号': 'TODO-MINE',
+           '异常大类': '人', '异常小类': '待图纸升版', '异常描述': '甲的待办',
+           '解决人': '测试一', '要求完成日期': '2026-12-05'}
+    other = dict(own, 管段号='TODO-OTHER', 异常描述='别人的待办', 解决人='别人')
+    for rec in (own, other):
+        st, j = api('/api/exc/create', {'rec': rec}, admin_op)
+        check('管理员造待办行 ' + rec['管段号'], st == 200 and j['ok'])
+    st, j = api('/api/todo/list', opener=u1_op)
+    items = (j or {}).get('items') or []
+    check('待办只含本人记录', st == 200 and items and all(i['owner'] == '测试一' for i in items), items[:3])
+    check('待办口径含异常与计划字段', all('kind' in i and 'due' in i for i in items))
+    st, j = api('/api/exc/list')
+    rid_mine = [r['id'] for r in j['rows'] if r.get('pipe_no') == 'TODO-MINE'][0]
+    rid_other = [r['id'] for r in j['rows'] if r.get('pipe_no') == 'TODO-OTHER'][0]
+    st, j = api('/api/exc/close', {'ids': [rid_other]}, u1_op)
+    check('非管理员关他人待办403', st == 403 and '自己的待办' in j.get('error', ''), j)
+    st, j = api('/api/exc/update', {'id': rid_other, 'patch': {'备注': '编辑权限内可改'}}, u1_op)
+    check('明细编辑按权限类目(非归属)放行', st == 200 and j['ok'])
+    st, j = api('/api/exc/close', {'ids': [rid_mine]}, u1_op)
+    check('非管理员关自己待办200', st == 200 and j['ok'])
+
+    # 计划侧：主管归本人
+    st, j = api('/api/plan/create', {'rec': {'项目号': 'P1', '管段号': 'TODO-P-MINE',
+                 '计划完成日期': '2026-12-20', '实际完成日期': '', '主管': '测试一',
+                 '异常大类': '', '异常小类': '', '异常描述': ''}}, admin_op)
+    pid_mine = (j.get('row') or {}).get('id')
+    check('管理员造计划待办', st == 200 and pid_mine)
+    st, j = api('/api/plan/create', {'rec': {'项目号': 'P1', '管段号': 'TODO-P-OTHER',
+                 '计划完成日期': '2026-12-21', '实际完成日期': '', '主管': '别人',
+                 '异常大类': '', '异常小类': '', '异常描述': ''}}, admin_op)
+    pid_other = (j.get('row') or {}).get('id')
+    st, j = api('/api/todo/list', opener=u1_op)
+    p_items = [i for i in ((j or {}).get('items') or []) if i['kind'] == 'plan']
+    check('待办含本人计划', st == 200 and any(i['id'] == pid_mine for i in p_items)
+          and all(i['owner'] == '测试一' for i in p_items), p_items)
+    st, j = api('/api/plan/complete', {'ids': [pid_other]}, u1_op)
+    check('非管理员完成他人计划403', st == 403 and '自己的待办' in j.get('error', ''), j)
+    st, j = api('/api/plan/complete', {'ids': [pid_mine]}, u1_op)
+    check('非管理员完成自己计划200', st == 200 and j.get('completed') == 1)
+    st, j = api('/api/exc/close', {'ids': [rid_other]}, admin_op)
+    check('管理员可关闭他人记录', st == 200 and j['ok'])
+    st, j = api('/api/exc/delete', {'ids': [rid_mine, rid_other]}, admin_op)
+    check('管理员可删他人记录(清理)', st == 200 and j.get('deleted') == 2)
+    st, j = api('/api/plan/delete', {'ids': [pid_other, pid_mine]}, admin_op)
+    check('管理员可清理计划待办', st == 200 and j.get('deleted') == 2)
 
     # 单条登记/编辑的唯一键查重（口径同导入：管段号+解决人）
     base_rec = {'提出日期': '2026-12-01', '提出人': '查重测试', '管段号': 'DUP-01',

@@ -1,5 +1,5 @@
 {
-  "api_version": "1.2.0",
+  "api_version": "1.3.0",
   "base": "/api",
   "note": "WorkBuddy 开启云服务后由云函数或 Node.js 服务端实现这些接口；数据库用 PostgreSQL，行级权限用 RLS 以 SQL 显式定义。",
   "auth": {
@@ -360,6 +360,11 @@
     },
     {
       "method": "GET",
+      "path": "/api/todo/list",
+      "desc": "个人待办汇总：异常（解决人=我，未完成）+ 计划（主管=我，未完成），支持 scope=all（仅管理员）；未登录 401"
+    },
+    {
+      "method": "GET",
       "path": "/api/plan/export",
       "desc": "导出计划明细 xlsx"
     },
@@ -476,6 +481,11 @@
       "id": "exception",
       "name": "异常管理",
       "desc": "异常概览、堆积图、趋势、异常明细 Excel 式编辑"
+    },
+    {
+      "id": "todo",
+      "name": "我的待办",
+      "desc": "右上角角标显示本人待办数；汇总异常与计划待办，可直接关闭异常/标记计划完成；管理员可看全部"
     }
   ]
 }
