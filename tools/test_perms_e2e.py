@@ -332,6 +332,45 @@ def main():
     st, j = api('/api/exc/delete', {'ids': [id_a, id_b]}, admin_op)
     check('查重测试数据清理', st == 200 and j.get('deleted') == 2)
 
+    # 用户姓名可改（姓名是跨模块身份键：异常解决人 / 计划主管）
+    st, j = api('/api/auth/name', {'email': 't1@wison.com', 'name': '偷偷改名'}, u1_op)
+    check('无users权限改名403', st == 403)
+    st, j = api('/api/auth/name', {'email': 't1@wison.com', 'name': '   '}, admin_op)
+    check('空姓名被拒400', st == 400)
+    st, j = api('/api/auth/name', {'email': 't2@wison.com', 'name': '测试一'}, admin_op)
+    check('与他人重名被拒400', st == 400 and '重名' in j.get('error', ''))
+    # 造一条 t1 名下待办（异常+计划），改名后归属必须跟着走
+    st, j = api('/api/exc/create', {'rec': {'提出日期': '2026-12-01', '提出人': '管理员',
+                 '管段号': 'RENAME-01', '异常大类': '人', '异常小类': '待图纸升版',
+                 '异常描述': '改名迁移测试', '解决人': '测试一', '要求完成日期': '2026-12-30'}}, admin_op)
+    rid_rn = [r['id'] for r in (api('/api/exc/list?q=RENAME-01')[1] or {}).get('rows', [])
+              if r.get('pipe_no') == 'RENAME-01'][0]
+    check('改名测试造异常待办', st == 200 and rid_rn)
+    st, j = api('/api/plan/create', {'rec': {'项目号': 'P1', '管段号': 'RENAME-P01',
+                 '计划完成日期': '2026-12-30', '实际完成日期': '', '主管': '测试一',
+                 '异常大类': '', '异常小类': '', '异常描述': ''}}, admin_op)
+    pid_rn = (j.get('row') or {}).get('id')
+    check('改名测试造计划待办', st == 200 and pid_rn)
+    st, j = api('/api/auth/name', {'email': 't1@wison.com', 'name': '测试一甲'}, admin_op)
+    check('管理员改名成功', st == 200 and j['ok'] and j['name'] == '测试一甲'
+          and j['exc'] >= 1 and j['plan'] >= 1, j)
+    st, j = api('/api/auth/me', opener=u1_op)
+    check('改名后会话姓名即时生效', st == 200 and j['user']['name'] == '测试一甲')
+    st, j = api('/api/todo/list', opener=u1_op)
+    rn_items = (j or {}).get('items') or []
+    check('改名后待办跟随新姓名', st == 200 and rn_items
+          and all(i['owner'] == '测试一甲' for i in rn_items)
+          and any(i['id'] == rid_rn for i in rn_items if i['kind'] == 'exc'), rn_items[:3])
+    st, j = api('/api/exc/close', {'ids': [rid_rn]}, u1_op)
+    check('改名后仍能处理自己待办', st == 200 and j['ok'])
+    st, j = api('/api/exc/list?q=RENAME-01')
+    check('提出人历史记录不随改名变动',
+          st == 200 and j['rows'] and j['rows'][0]['raiser'] == '管理员'
+          and j['rows'][0]['solver'] == '测试一甲')
+    api('/api/plan/complete', {'ids': [pid_rn]}, admin_op)
+    api('/api/exc/delete', {'ids': [rid_rn]}, admin_op)
+    api('/api/plan/delete', {'ids': [pid_rn]}, admin_op)
+
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
     for n, ok in results:

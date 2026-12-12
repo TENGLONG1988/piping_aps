@@ -502,14 +502,33 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({'ok': False, 'error': str(e)}, 400)
                 return self.send_json({'ok': True, 'user': u}, cookie=self.cookie_of(token2))
-            if p in ('/api/auth/role', '/api/auth/perms'):
+            if p in ('/api/auth/role', '/api/auth/perms', '/api/auth/name'):
                 if not self.user_can(user, 'users'):
                     return self.send_json({'ok': False, 'error': '无「用户管理」权限'}, 403)
                 try:
                     if p == '/api/auth/role':
                         auth.set_role(c, b.get('email'), b.get('role'))
-                    else:
+                    elif p == '/api/auth/perms':
                         auth.set_perms(c, b.get('email'), b.get('perms') or [])
+                    else:
+                        # 改名会把「异常.解决人 / 计划.主管」上的归属一并迁走，否则
+                        # 该用户的待办与处理权限会当场失联；提出人属历史记录，不动。
+                        old, new = auth.set_name(c, b.get('email'), b.get('name'))
+                        n_exc = n_plan = 0
+                        if old and old != new:
+                            n_exc = c.execute(
+                                'UPDATE exceptions SET solver=? WHERE TRIM(solver)=?',
+                                (new, old)).rowcount
+                            n_plan = c.execute(
+                                'UPDATE plan_items SET supervisor=? WHERE TRIM(supervisor)=?',
+                                (new, old)).rowcount
+                            log_event(c, '', '改名',
+                                      '用户 %s 姓名「%s」→「%s」；迁移异常解决人 %d 条、计划主管 %d 条'
+                                      % (b.get('email'), old, new, n_exc, n_plan),
+                                      user['name'] if user else self.who())
+                        c.commit()
+                        return self.send_json({'ok': True, 'old': old, 'name': new,
+                                               'exc': n_exc, 'plan': n_plan})
                 except ValueError as e:
                     return self.send_json({'ok': False, 'error': str(e)}, 400)
                 return self.send_json({'ok': True})

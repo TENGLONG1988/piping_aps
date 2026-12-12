@@ -266,6 +266,34 @@ def set_perms(c, email, perms):
     c.commit()
 
 
+def set_name(c, email, name):
+    """改显示姓名，返回 (旧姓名, 新姓名)。
+
+    姓名是跨模块的身份键（异常.解决人 / 计划.主管），因此：
+    - 空姓名拒绝：没有姓名的人无法匹配任何待办；
+    - 与其它账号重名拒绝：重名会让归属无法判定，先改名或合并账号；
+    - 只改 auth_users，不在这里提交，调用方负责连同归属迁移一起 commit。
+    """
+    email = norm_email(email)
+    name = (name or '').strip()
+    if not name:
+        raise ValueError('姓名不能为空')
+    if len(name) > 20:
+        raise ValueError('姓名最多 20 个字')
+    if any(ch in name for ch in '\t\r\n'):
+        raise ValueError('姓名不能包含换行或制表符')
+    row = c.execute('SELECT name FROM auth_users WHERE email=?', (email,)).fetchone()
+    if not row:
+        raise ValueError('用户不存在')
+    dup = c.execute('SELECT email FROM auth_users WHERE name=? AND email<>?',
+                    (name, email)).fetchone()
+    if dup:
+        raise ValueError('姓名「%s」已被 %s 使用，两个账号重名会导致待办归属错乱' % (name, dup['email']))
+    old = row['name'] or ''
+    c.execute('UPDATE auth_users SET name=? WHERE email=?', (name, email))
+    return old, name
+
+
 def change_password(c, email, old_pwd, new_pwd):
     """验证原密码并更新为新密码，同时清理该用户旧会话。"""
     email = norm_email(email)

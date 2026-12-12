@@ -594,6 +594,25 @@ table.exc-grid {
   cursor: pointer;
 }
 .perm-hint { color: var(--ink-3); font-size: 12px; }
+/* 用户面板里的姓名就地编辑：常态像正文，悬停/聚焦才显输入框，避免一眼全是控件 */
+#authAdmin input.nameEdit {
+  width: 100%;
+  min-width: 96px;
+  font: inherit;
+  color: inherit;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  transition: border-color .12s, background .12s;
+}
+#authAdmin input.nameEdit:hover { border-color: var(--line); background: #fff; }
+#authAdmin input.nameEdit:focus {
+  border-color: var(--blue, #2B7FFF);
+  background: #fff;
+  outline: none;
+  box-shadow: 0 0 0 3px var(--blue-ring, rgba(43, 127, 255, .16));
+}
 .drop.is-locked {
   opacity: 0.58;
   cursor: not-allowed;

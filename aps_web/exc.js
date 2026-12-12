@@ -525,9 +525,12 @@ const EXC = (function () {
     el.innerHTML = rows.length
       ? '<div class="lead" style="margin-bottom:8px">' + (pend
           ? '<b style="color:#FF7D00">' + pend + ' 个账号待审批</b>：点「批准」给编辑权限，或用下拉设为其他角色。'
-          : '没有待审批账号。') + '</div>' +
-        '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th>姓名</th><th style="width:130px">角色</th><th>修改权限（点「权限」逐项勾选）</th><th style="width:150px">操作</th><th>注册时间</th></tr></thead><tbody>' +
-        rows.map(u => '<tr' + (u.role === 'pending' ? ' style="background:#FFF7E8"' : '') + '><td>' + esc(u.email) + '</td><td>' + esc(u.name) + '</td>' +
+          : '没有待审批账号。') +
+        '姓名直接在表格里改（回车保存、Esc 放弃）：姓名是待办归属的唯一依据，改名会同步迁移该账号名下的「异常解决人」与「计划主管」；提出人属历史记录不改。姓名不可与其他账号重复。' + '</div>' +
+        '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th style="width:150px">姓名（可直接改）</th><th style="width:130px">角色</th><th>修改权限（点「权限」逐项勾选）</th><th style="width:150px">操作</th><th>注册时间</th></tr></thead><tbody>' +
+        rows.map(u => '<tr' + (u.role === 'pending' ? ' style="background:#FFF7E8"' : '') + '><td>' + esc(u.email) + '</td>' +
+          '<td><input class="nameEdit" data-email="' + esc(u.email) + '" data-old="' + esc(u.name || '') +
+          '" value="' + esc(u.name || '') + '" maxlength="20" title="改完按回车保存（Esc 放弃）"></td>' +
           '<td><select data-email="' + esc(u.email) + '" class="roleSel">' +
           ['pending','editor','viewer','admin'].map(r => '<option' + (u.role === r ? ' selected' : '') + ' value="' + r + '">' + ROLE_NAMES[r] + '</option>').join('') +
           '</select></td>' +
@@ -538,6 +541,36 @@ const EXC = (function () {
           '<td>' + esc(u.created_at) + '</td></tr>').join('') +
         '</tbody></table></div><div id="authMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>'
       : '<div class="lead">用户列表读取失败。</div>';
+    el.querySelectorAll('input.nameEdit').forEach(inp => {
+      const restore = () => { inp.value = inp.dataset.old || ''; };
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+        else if (e.key === 'Escape') { restore(); inp.blur(); }
+      });
+      inp.addEventListener('change', async () => {
+        const old = (inp.dataset.old || '').trim();
+        const val = (inp.value || '').trim();
+        if (val === old) { restore(); return; }
+        if (!val) { restore(); toast('姓名不能为空', true); return; }
+        inp.disabled = true;
+        try {
+          // 姓名是跨模块身份键（异常解决人/计划主管），服务端会同步迁移归属
+          const j = await authApi('name', {email: inp.dataset.email, name: val});
+          toast('已改名为 ' + j.name);
+          // 面板重渲染会清空 #authMsg，提示必须写在重渲染之后，否则等于没提示
+          await reloadAdminPanel('已改名：' + (j.old || '（空）') + ' → ' + j.name +
+            '；同步迁移异常解决人 ' + (j.exc || 0) + ' 条、计划主管 ' + (j.plan || 0) + ' 条');
+          if (inp.dataset.email === ST.user.email) {
+            await refreshSelf();
+            if (typeof TODO !== 'undefined' && TODO.refreshBadge) TODO.refreshBadge();
+          }
+        } catch (e) {
+          restore(); inp.disabled = false;
+          $('authMsg').textContent = '改名失败：' + e.message;
+          toast('改名失败：' + e.message, true);
+        }
+      });
+    });
     el.querySelectorAll('button[data-permsbtn]').forEach(btn => btn.addEventListener('click', () => {
       let have = {};
       try { have = JSON.parse(btn.dataset.permshave) || {}; } catch (e) { /* 按空处理 */ }
@@ -547,18 +580,24 @@ const EXC = (function () {
       try {
         await authApi('role', {email: btn.dataset.approve, role: 'editor'});
         toast('已批准 ' + btn.dataset.approve + ' 为编辑');
-        renderAdminPanel(); renderPendingBadge();
+        await reloadAdminPanel('已批准 ' + btn.dataset.approve + ' 为编辑');
       } catch (e) { $('authMsg').textContent = '批准失败：' + e.message; toast('批准失败', true); }
     }));
     el.querySelectorAll('select.roleSel').forEach(sel => sel.addEventListener('change', async () => {
       try {
         await authApi('role', {email: sel.dataset.email, role: sel.value});
-        $('authMsg').textContent = '已把 ' + sel.dataset.email + ' 设为 ' + ROLE_NAMES[sel.value] + '（权限已套用该角色预设）';
         toast('权限已更新');
-        renderAdminPanel(); renderPendingBadge();
+        await reloadAdminPanel('已把 ' + sel.dataset.email + ' 设为 ' + ROLE_NAMES[sel.value] + '（权限已套用该角色预设）');
         if (sel.dataset.email === ST.user.email) await refreshSelf();
       } catch (e) { $('authMsg').textContent = '设置失败：' + e.message; toast('设置失败', true); }
     }));
+  }
+
+  // 面板重渲染后补写提示：innerHTML 重写会把旧的 #authMsg 一起冲掉
+  async function reloadAdminPanel(msg) {
+    await renderAdminPanel();
+    const m = $('authMsg'); if (m && msg) m.textContent = msg;
+    renderPendingBadge();
   }
 
   /* 权限分类勾选弹窗: 按全站模块(下料作业/异常管理/系统管理)逐项授权, 保存后 perms 成为唯一判权依据 */
