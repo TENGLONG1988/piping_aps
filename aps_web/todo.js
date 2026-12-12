@@ -49,7 +49,8 @@
     return Math.round((d2 - d1) / 86400000);
   }
   const keyOf = it => it.kind + ':' + it.id;
-  const selItems = () => ST.items.filter(it => ST.sel.has(keyOf(it)));
+  // 批量只作用于「当前筛选下可见且已勾选」的项：切到只看异常后，计划里的旧勾选不应被静默处理
+  const selItems = () => visible().filter(it => ST.sel.has(keyOf(it)));
 
   /* ---------- 数据 ---------- */
   async function fetchList() {
@@ -95,10 +96,16 @@
   function renderSummary() {
     const el = $('todoSum'); if (!el) return;
     const c = ST.counts || {total: 0, exc: 0, plan: 0, overdue: 0};
+    // 概览标签即筛选入口：点「异常 / 计划」只看该分类，点「待办合计」回到全部。
+    // 与顶部 #todoKind 下拉共用 ST.kind，单一口径，不另存状态。
+    const kpi = (kind, label, n) =>
+      '<button type="button" class="todo-kpi kpi-btn' + (ST.kind === kind ? ' is-on' : '') +
+      '" data-kpi-kind="' + kind + '" title="只看' + (kind ? label : '全部待办') + '">' +
+      label + ' <b>' + n + '</b></button>';
     el.innerHTML =
-      '<span class="todo-kpi">待办合计 <b>' + c.total + '</b></span>' +
-      '<span class="todo-kpi">异常 <b>' + (c.exc || 0) + '</b></span>' +
-      '<span class="todo-kpi">计划 <b>' + (c.plan || 0) + '</b></span>' +
+      kpi('', '待办合计', c.total) +
+      kpi('exc', '异常', c.exc || 0) +
+      kpi('plan', '计划', c.plan || 0) +
       '<span class="todo-kpi' + (c.overdue ? ' bad' : '') + '">已逾期 <b>' + (c.overdue || 0) + '</b></span>' +
       '<span class="todo-kpi-note">' + (ST.scope === 'all' ? '当前显示：全部人员' : '当前显示：仅本人') + '</span>';
   }
@@ -244,7 +251,7 @@
   /* ---------- 批量操作条 ---------- */
   function renderBatchBar() {
     const info = $('todoSelInfo'); if (!info) return;
-    const n = ST.sel.size;
+    const n = selItems().length;   // 与 selItems 同口径：只算当前筛选下可见且已选
     info.textContent = n ? ('已选 ' + n + ' 项') : '未选择（勾选左侧方框后可批量处理）';
     const dis = n === 0 || ST.busy;
     const canDone = perm(NEED.complete.exc) || perm(NEED.complete.plan);
@@ -312,7 +319,7 @@
     {v: 'owner', n: '转派负责人', hint: '异常改「解决人」、计划改「主管」；需用户管理权限，撞唯一键会被拒', type: 'text', need: 'owner'},
   ];
   function openBatchModal() {
-    const n = ST.sel.size;
+    const n = selItems().length;
     if (!n) { toast('先勾选待办', true); return; }
     const acts = BATCH_ACTIONS.filter(a => !a.need || perm(NEED[a.need].exc));
     if (!acts.length) { toast('没有可用的批量动作权限', true); return; }
@@ -428,7 +435,16 @@
   }
   function bind() {
     const k = $('todoKind');
-    if (k) k.addEventListener('change', () => { ST.kind = k.value; render(); });
+    if (k) k.addEventListener('change', () => { ST.kind = k.value; ST.sel.clear(); render(); });
+    // 概览标签点选：异常 / 计划 / 合计，与 #todoKind 共用 ST.kind（事件委托，标签每次重渲染都有效）
+    const sum = $('todoSum');
+    if (sum) sum.addEventListener('click', e => {
+      const b = e.target.closest('[data-kpi-kind]'); if (!b) return;
+      ST.kind = b.getAttribute('data-kpi-kind') || '';
+      if (k) k.value = ST.kind;   // 下拉与胶囊双向同步，避免两处状态漂移
+      ST.sel.clear();
+      render();
+    });
     const s = $('todoScope');
     if (s) s.addEventListener('change', async () => {
       ST.scope = s.value === 'all' ? 'all' : 'mine';
@@ -453,7 +469,7 @@
     if (bd) bd.addEventListener('click', () => {
       const dd = $('todoDoneDate');
       const v = (dd && dd.value) || today();
-      if (!confirm('把选中的 ' + ST.sel.size + ' 项标记为完成（日期 ' + v + '）？')) return;
+      if (!confirm('把选中的 ' + selItems().length + ' 项标记为完成（日期 ' + v + '）？')) return;
       runBatch('complete', v, '批量完成');
     });
     const be = $('todoBatchEdit');

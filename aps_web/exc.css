@@ -756,6 +756,16 @@ table.exc-grid {
 .todo-kpi b{color:var(--ink);font-size:14px;margin-left:2px;font-variant-numeric:tabular-nums}
 .todo-kpi.bad{color:#F53F3F;border-color:rgba(245,63,63,.35);background:rgba(245,63,63,.06)}
 .todo-kpi.bad b{color:#F53F3F}
+/* 概览标签同时是筛选入口：可点 + 选中态，点「异常/计划」只看该类，点「待办合计」回全部 */
+.todo-kpi.kpi-btn{cursor:pointer;font-family:inherit;font-size:12px;line-height:1.4;
+  border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink-3);
+  padding:5px 11px;appearance:none;-webkit-appearance:none;
+  transition:border-color .12s ease,background .12s ease,color .12s ease}
+.todo-kpi.kpi-btn:hover{border-color:var(--blue);color:var(--blue)}
+.todo-kpi.kpi-btn:hover b{color:var(--blue)}
+.todo-kpi.kpi-btn.is-on{border-color:var(--blue);background:var(--blue-soft);color:var(--blue);font-weight:650}
+.todo-kpi.kpi-btn.is-on b{color:var(--blue)}
+.todo-kpi.kpi-btn:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 .todo-kpi-note{font-size:12px;color:var(--ink-3);margin-left:auto}
 .todo-tools .todo-q{width:210px}
 .todo-chk{display:inline-flex;align-items:center;gap:5px;font-size:13px;color:var(--ink-2);cursor:pointer;white-space:nowrap}
