@@ -694,8 +694,11 @@ const PLAN = (function () {
     if (sSel) sSel.addEventListener('change', () => { ST.boardSup = sSel.value; renderBoard(); });
 
     document.addEventListener('keydown', e => {
+      const tgt = e.target;
+      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.isContentEditable)) return; // 输入框内正常粘贴, 不拦截
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' &&
-          document.querySelector('#app-plan.active') && ST.view === 'detail' && ST.selCell && perm('plan_edit')) {
+          document.querySelector('#app-plan.active') && document.querySelector('#plan-view-detail.active') &&
+          ST.view === 'detail' && ST.selCell && perm('plan_edit')) {
         e.preventDefault(); openImport();
         setTimeout(() => {
           const t = $('planPaste');
