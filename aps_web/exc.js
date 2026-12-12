@@ -252,26 +252,39 @@ const EXC = (function () {
     $('excCards').innerHTML = cards.map(c =>
       '<div class="kpi' + (c.l === '待处理' ? ' accent' : '') + '"><div class="kpi-label">' + c.l +
       '</div><div class="kpi-value">' + c.v + '</div></div>').join('');
-    // 各解决人堆积
-    const by = {};
-    rows.forEach(r => { const k = r.solver || '未指派'; by[k] = by[k] || {'待处理':0,'已关闭':0,'已延期':0}; by[k][r.status] = (by[k][r.status] || 0) + 1; });
-    const totOf = n => Object.values(by[n]).reduce((a,b)=>a+b,0);
-    const names = Object.keys(by).sort((a,b) => totOf(b)-totOf(a) || a.localeCompare(b,'zh')); // 总数多的排前面
-    const max = Math.max(1, ...names.map(n => Object.values(by[n]).reduce((a,b)=>a+b,0)));
-    const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
-    /* column-reverse 下 DOM 首段显示在柱底; 按已关闭->待处理->已延期生成, 视觉自上而下即: 已延期、待处理、已关闭 */
-    const segOrder = ['已关闭','待处理','已延期'];
-    $('excChartSolver').innerHTML = names.map(n => {
-      const v = by[n]; const tot = Object.values(v).reduce((a,b)=>a+b,0);
-      const segs = segOrder.filter(k => v[k] > 0).map(k => {
-        const h = Math.round(v[k]/max*150);
-        const num = h >= 16 ? v[k] : ''; // 段太矮放不下数字, 悬停 title 兜底
-        return '<div class="exc-bar-seg" style="height:' + h + 'px;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '">' + num + '</div>';
-      }).join('');
-      return '<div class="exc-bar-col"><div style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
-    }).join('') || '<div class="panel-note">暂无数据</div>';
-    $('excLegendSolver').innerHTML = ['已延期','待处理','已关闭'].map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
-    $('excSolverSum').textContent = names.length + ' 位解决人';
+    /* 解决人状态堆积图：传入数据子集 + 容器 id，全部异常与前道工序两处复用同一实现。
+       column-reverse 下 DOM 首段显示在柱底；按 已关闭->待处理->已延期 生成，
+       视觉自上而下即 已延期、待处理、已关闭。解决人按其在该图范围内的总数降序。 */
+    const stackBySolver = (src, chartId, legendId) => {
+      const by = {};
+      src.forEach(r => {
+        const k = r.solver || '未指派';
+        by[k] = by[k] || {'待处理':0,'已关闭':0,'已延期':0};
+        by[k][r.status] = (by[k][r.status] || 0) + 1;
+      });
+      const totOf = n => Object.values(by[n]).reduce((a,b)=>a+b,0);
+      const names = Object.keys(by).sort((a,b) => totOf(b)-totOf(a) || a.localeCompare(b,'zh'));
+      const max = Math.max(1, ...names.map(totOf));
+      const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
+      const segOrder = ['已关闭','待处理','已延期'];
+      $(chartId).innerHTML = names.map(n => {
+        const v = by[n]; const tot = totOf(n);
+        const segs = segOrder.filter(k => v[k] > 0).map(k => {
+          const h = Math.round(v[k]/max*150);
+          const num = h >= 16 ? v[k] : ''; // 段太矮放不下数字, 悬停 title 兜底
+          return '<div class="exc-bar-seg" style="height:' + h + 'px;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '">' + num + '</div>';
+        }).join('');
+        return '<div class="exc-bar-col" title="' + esc(n) + ' 共 ' + tot + ' 条"><div style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
+      }).join('') || '<div class="panel-note">暂无数据</div>';
+      if (legendId) $(legendId).innerHTML = ['已延期','待处理','已关闭'].map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
+      return names.length;
+    };
+    const solverCount = stackBySolver(rows, 'excChartSolver', 'excLegendSolver');
+    $('excSolverSum').textContent = solverCount + ' 位解决人';
+    // 前道工序：只取小类为「前道工序」的异常，解决人同样按异常数量降序
+    const front = rows.filter(r => (r.cat2 || '').trim() === '前道工序');
+    const frontCount = stackBySolver(front, 'excChartFront', 'excLegendFront');
+    $('excFrontSum').textContent = '前道工序 ' + front.length + ' 条 / ' + frontCount + ' 位解决人';
     // 近 14 天趋势
     const days = []; const today = new Date();
     for (let i = 13; i >= 0; i--) { const d = new Date(today); d.setDate(d.getDate()-i); days.push(d.toISOString().slice(0,10)); }
