@@ -270,7 +270,7 @@
     {
       "method": "GET",
       "path": "/api/exc/template",
-      "desc": "导出全表头空表 xlsx（序号+13字段，零数据行）"
+      "desc": "导出全表头空表 xlsx（序号+14字段，零数据行）"
     },
     {
       "method": "GET",
