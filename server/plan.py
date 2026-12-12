@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS plan_items(
  created_at TEXT,
  updated_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_plan_key ON plan_items(project_no, pipe_no, plan_date);
+CREATE INDEX IF NOT EXISTS idx_plan_uniq ON plan_items(pipe_no, supervisor);
 CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(plan_date);
 ''')
     c.commit()
@@ -261,22 +262,32 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
 
 
 def bulk_insert(c, recs, who):
-    """批量导入日计划（支持按 项目号+管段号+计划完成日期 幂等更新，含异常行自动转入异常明细）。"""
+    """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+解决人」同口径）。
+    - 库中已存在同键 → 更新该行「其余列」（非空才覆盖，空单元格保留原值），不重复插入；
+    - 同批次内 (管段号, 主管) 重复 → 报错，不允许重复导入；
+    - 异常三项齐全且合规时自动转入 / 同步同站异常明细。"""
     ok, updated, synced, fail, upd_rows = 0, 0, 0, [], []
+    seen = {}  # (pipe_no, supervisor) -> 本批次首次出现行号
     for i, rec in enumerate(recs, start=1):
         errs = validate(c, rec, partial=False, allow_partial_exc=False)
         if errs:
             fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')), 'errs': errs})
             continue
-        proj = norm(rec.get('项目号'))
         pipe_no = norm(rec.get('管段号'))
-        pdate = exc.date10(rec.get('计划完成日期')) or norm(rec.get('计划完成日期'))
+        sup = norm(rec.get('主管'))
+        key = (pipe_no, sup)
+        if key in seen:
+            fail.append({'row': i, 'pipe_no': pipe_no,
+                         'errs': ['管段号「%s」+主管「%s」与本次导入第 %d 行重复，不能重复导入'
+                                  % (pipe_no, sup, seen[key])]})
+            continue
+        seen[key] = i
         hit = c.execute(
-            'SELECT id FROM plan_items WHERE project_no=? AND pipe_no=? AND plan_date=?',
-            (proj, pipe_no, pdate),
-        ).fetchone()
+            'SELECT id FROM plan_items WHERE pipe_no=? AND supervisor=?', key).fetchone()
         if hit:
-            _, uerrs, act = update_item(c, hit[0], rec, who, allow_partial_exc=False)
+            # 非空才覆盖：空单元格保留库中原值（与异常明细 upsert 同口径）
+            patch = {k: norm(rec.get(k)) for k in FIELDS if norm(rec.get(k))}
+            _, uerrs, act = update_item(c, hit[0], patch, who, allow_partial_exc=False)
             if uerrs:
                 fail.append({'row': i, 'pipe_no': pipe_no, 'errs': uerrs})
             else:
@@ -355,7 +366,7 @@ def build_template_xlsx(c=None):
         ['必填列', ' / '.join(REQUIRED)],
         ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
         ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],
-        ['幂等更新', '同一「项目号 + 管段号 + 计划完成日期」重复导入时自动更新该行'],
+        ['唯一键', '同一「管段号 + 主管」只允许一行；重复导入时自动更新该行其他列，空单元格保留原值'],
     ]
     if c is not None:
         rules, rule_on = exc.get_rules(c)
