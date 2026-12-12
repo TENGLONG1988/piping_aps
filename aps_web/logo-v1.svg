@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 288 64" fill="none">
+  <defs>
+    <linearGradient id="lbg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="52%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0891B2"/>
+    </linearGradient>
+    <linearGradient id="lrim" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.65"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#67E8F9" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="lpipe" x1="16" y1="12" x2="48" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+    <linearGradient id="ltag" x1="0" y1="0" x2="44" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#0891B2"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Brand Icon Mark -->
+  <g>
+    <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#lbg)"/>
+    <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" stroke="url(#lrim)" stroke-width="1.5"/>
+    <path d="M18 49V20a6 6 0 0 1 6-6h14a10 10 0 0 1 0 20H18" stroke="url(#lpipe)" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <line x1="13.5" y1="48.5" x2="22.5" y2="48.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+    <line x1="13.5" y1="24" x2="22.5" y2="24" stroke="#DBEAFE" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="27.5" y1="10" x2="27.5" y2="18" stroke="#DBEAFE" stroke-width="2.4" stroke-linecap="round"/>
+    <line x1="43.5" y1="24" x2="52" y2="24" stroke="#BAE6FD" stroke-width="2.4" stroke-linecap="round"/>
+    <circle cx="18" cy="34" r="3.4" fill="#22D3EE" stroke="#FFFFFF" stroke-width="1.8"/>
+    <rect x="27" y="42.5" width="23" height="7.5" rx="2.4" fill="#0F172A" fill-opacity="0.24" stroke="#BAE6FD" stroke-opacity="0.65" stroke-width="1.2"/>
+    <rect x="29" y="44.8" width="7.5" height="3" rx="1.5" fill="#FFFFFF"/>
+    <rect x="38" y="44.8" width="5.5" height="3" rx="1.5" fill="#22D3EE"/>
+    <rect x="45" y="44.8" width="3.5" height="3" rx="1.5" fill="#E0F2FE"/>
+  </g>
+
+  <!-- Wordmark -->
+  <text x="76" y="30" font-family="'Inter','PingFang SC','Microsoft YaHei',sans-serif" font-size="18.5" font-weight="700" letter-spacing="-0.02em" fill="#0F172A">管道预制管理工作台</text>
+  <text x="76" y="49" font-family="'JetBrains Mono','Inter',monospace" font-size="11" font-weight="600" letter-spacing="0.11em" fill="#64748B">PIPING PREFAB</text>
+  <rect x="192" y="36.5" width="42" height="17" rx="5" fill="url(#ltag)"/>
+  <text x="213" y="48.5" text-anchor="middle" font-family="'JetBrains Mono',monospace" font-size="10.5" font-weight="700" letter-spacing="0.08em" fill="#FFFFFF">APS</text>
+</svg>

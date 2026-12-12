@@ -1,38 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="bg" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1D4ED8"/>
-      <stop offset="52%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#0891B2"/>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="55%" stop-color="#1E40AF"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
     </linearGradient>
     <linearGradient id="rim" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.65"/>
-      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.18"/>
-      <stop offset="100%" stop-color="#67E8F9" stop-opacity="0.55"/>
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.18"/>
     </linearGradient>
-    <linearGradient id="pipe" x1="16" y1="12" x2="48" y2="46" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E0F2FE"/>
+    <linearGradient id="bar" x1="27.5" y1="46.6" x2="46" y2="46.6" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
   </defs>
-  <!-- Rounded industrial badge -->
+  <!-- Swiss-grid cobalt squircle -->
   <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)"/>
-  <rect x="3.5" y="3.5" width="57" height="57" rx="13.5" stroke="url(#rim)" stroke-width="1.5"/>
-
-  <!-- Flanged pipe manifold forming stylized "P" -->
-  <path d="M18 49V20a6 6 0 0 1 6-6h14a10 10 0 0 1 0 20H18" stroke="url(#pipe)" stroke-width="6.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Flange collars -->
-  <line x1="13.5" y1="48.5" x2="22.5" y2="48.5" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
-  <line x1="13.5" y1="24" x2="22.5" y2="24" stroke="#DBEAFE" stroke-width="2.4" stroke-linecap="round"/>
-  <line x1="27.5" y1="10" x2="27.5" y2="18" stroke="#DBEAFE" stroke-width="2.4" stroke-linecap="round"/>
-  <line x1="43.5" y1="24" x2="52" y2="24" stroke="#BAE6FD" stroke-width="2.4" stroke-linecap="round"/>
-
-  <!-- Active cyan telemetry node at tee intersection -->
-  <circle cx="18" cy="34" r="3.4" fill="#22D3EE" stroke="#FFFFFF" stroke-width="1.8"/>
-
-  <!-- Mini APS Gantt scheduling bar -->
-  <rect x="27" y="42.5" width="23" height="7.5" rx="2.4" fill="#0F172A" fill-opacity="0.24" stroke="#BAE6FD" stroke-opacity="0.65" stroke-width="1.2"/>
-  <rect x="29" y="44.8" width="7.5" height="3" rx="1.5" fill="#FFFFFF"/>
-  <rect x="38" y="44.8" width="5.5" height="3" rx="1.5" fill="#22D3EE"/>
-  <rect x="45" y="44.8" width="3.5" height="3" rx="1.5" fill="#E0F2FE"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="url(#rim)" stroke-width="1.2"/>
+  <!-- Continuous pipe-bend arch with exact 45-degree bevel cut -->
+  <path d="M20.5 50V28a11 11 0 1 1 18.78 7.78" stroke="#FFFFFF" stroke-width="6.8" stroke-linecap="butt"/>
+  <!-- Precision cut spool / APS schedule capsule -->
+  <rect x="27.5" y="43.2" width="18.5" height="6.8" rx="3.4" fill="url(#bar)"/>
 </svg>

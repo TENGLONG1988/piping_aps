@@ -43,6 +43,12 @@
   height: 100%;
   display: block;
 }
+.pagebar-mark .logo-dark { display: none; }
+[data-theme="dark"] .pagebar-mark .logo-light { display: none; }
+[data-theme="dark"] .pagebar-mark .logo-dark { display: block; }
+[data-theme="dark"] .pagebar-mark {
+  box-shadow: 0 2px 12px rgba(34, 211, 238, 0.16);
+}
 .pagebar-brand:hover .pagebar-mark {
   transform: translateY(-1px);
   box-shadow: 0 4px 14px rgba(8, 145, 178, 0.38);
