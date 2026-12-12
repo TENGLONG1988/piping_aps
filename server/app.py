@@ -450,7 +450,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def exc_post(self, p, b, c, who):
-        INS = 'INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+        # INSERT 列清单唯一来源在 exc.INS：新增字段时不再两处漏改
+        INS = exc.INS
         if p == '/api/exc/rules':
             try:
                 n = exc.set_rules(c, [tuple(x) for x in (b.get('rules') or [])])

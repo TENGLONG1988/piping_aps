@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """异常管理模块：把「作业异常登记与关闭看板」的口径并入同一云端后端。
 
-字段 13 列 + 序号，处理状态由日期自动推导，8 列导入必填，导出与模板为 xlsx。
+字段 14 列 + 序号，处理状态由日期自动推导，8 列导入必填，导出与模板为 xlsx。
 口径来源：APS异常看板/使用说明.md，原 server.py 实现迁移而来，不改动业务规则。
 """
 import os, io, re, json, sqlite3, threading, zipfile, time
 from datetime import datetime, date
 from xml.sax.saxutils import escape
 
-FIELDS = ['提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
+FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
           '解决人', '要求完成日期', '处理状态', '实际完成日期', '解决天数', '进展', '备注']
-COLS = ['raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr',
+COLS = ['project', 'raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr',
         'solver', 'due_date', 'status', 'done_date', 'solve_days', 'progress', 'note']
 STATUS = ['待处理', '已关闭', '已延期']
 CAT1 = ['人', '机', '料', '法', '环', '测', '预警']
@@ -20,7 +20,7 @@ RULE_OWNER = '余振华'  # 填写规范维护人：导入被规范拦截时报�
 F2K = dict(zip(FIELDS, COLS))
 LOCK = threading.Lock()
 
-XLSX_WIDTHS = {'提出日期': 13, '提出人': 11, '管段号': 16, '异常大类': 11,
+XLSX_WIDTHS = {'项目': 16, '提出日期': 13, '提出人': 11, '管段号': 16, '异常大类': 11,
                '异常小类': 14, '异常描述': 30, '解决人': 11, '要求完成日期': 14,
                '处理状态': 11, '实际完成日期': 14, '解决天数': 11,
                '进展': 30, '备注': 24}
@@ -84,7 +84,10 @@ def derive_status(due, done):
 
 
 def row_to_dict(r):
-    return dict(zip(['id'] + COLS + ['creator', 'created_at', 'updated_at'], r))
+    # 按列名取值，不按位置 zip：存量库 ALTER 出来的 project 在表末尾，
+    # 位置映射会把全部字段错位（导入更新、留痕、回退全部会写错列）。
+    d = dict(r)
+    return {k: d.get(k, '') for k in ['id'] + COLS + ['creator', 'created_at', 'updated_at']}
 
 
 def validate(rec, require_all=False, partial=False):
@@ -123,7 +126,7 @@ def init_exc_db(c):
     c.executescript('''
 CREATE TABLE IF NOT EXISTS exceptions(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
- raise_date TEXT, raiser TEXT, pipe_no TEXT, cat1 TEXT, cat2 TEXT, descr TEXT,
+ project TEXT, raise_date TEXT, raiser TEXT, pipe_no TEXT, cat1 TEXT, cat2 TEXT, descr TEXT,
  solver TEXT, due_date TEXT, status TEXT, done_date TEXT, solve_days TEXT,
  progress TEXT, note TEXT, creator TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS exc_rules(
@@ -135,6 +138,9 @@ CREATE TABLE IF NOT EXISTS exc_changes(
 CREATE INDEX IF NOT EXISTS idx_changes_batch ON exc_changes(batch);
 CREATE INDEX IF NOT EXISTS idx_changes_rec ON exc_changes(rec_id);
 ''')
+    # 存量库补「项目」列：老数据该项目为空，不猜测、不回填（用户未给映射口径）
+    if 'project' not in [r[1] for r in c.execute('PRAGMA table_info(exceptions)')]:
+        c.execute('ALTER TABLE exceptions ADD COLUMN project TEXT')
     c.commit()
 
 
@@ -181,10 +187,12 @@ def migrate_legacy(c, legacy_path):
         return 0
     want = ['id'] + COLS + ['creator', 'created_at', 'updated_at']
     idx = [cols.index(k) if k in cols else -1 for k in want]
+    # 显式列名：存量库 ALTER 出来的列顺序与建表顺序不同，不再依赖 VALUES 位置
+    sql = 'INSERT INTO exceptions(%s) VALUES(%s)' % (','.join(want), ','.join('?' * len(want)))
     n = 0
     for r in rows:
         vals = [r[i] if 0 <= i < len(r) else '' for i in idx]
-        c.execute('INSERT INTO exceptions VALUES(%s)' % ','.join('?' * len(want)), vals)
+        c.execute(sql, vals)
         n += 1
     return n
 
@@ -305,14 +313,12 @@ def _safe_xlsx_cell(v):
 
 def build_export_xlsx(rows):
     head = ['序号'] + FIELDS
-    vals = [[_safe_xlsx_cell(r.get('seq', '')), _safe_xlsx_cell(r.get('raise_date', '')),
-             _safe_xlsx_cell(r.get('raiser', '')), _safe_xlsx_cell(r.get('pipe_no', '')),
-             _safe_xlsx_cell(r.get('cat1', '')), _safe_xlsx_cell(r.get('cat2', '')),
-             _safe_xlsx_cell(r.get('descr', '')), _safe_xlsx_cell(r.get('solver', '')),
-             _safe_xlsx_cell(r.get('due_date', '')), _safe_xlsx_cell(r.get('status', '')),
-             _safe_xlsx_cell(r.get('done_date', '')), _safe_xlsx_cell(r.get('solve_days', '')),
-             _safe_xlsx_cell(r.get('progress', '')), _safe_xlsx_cell(r.get('note', ''))] for r in rows]
-    xml = sheet_xml(head, vals, XLSX_WIDTHS, autofilter='A1:N%d' % (len(vals) + 1))
+    # 值顺序必须与 FIELDS 一致：项目在序号之后、提出日期之前
+    keys = ['seq', 'project', 'raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr',
+            'solver', 'due_date', 'status', 'done_date', 'solve_days', 'progress', 'note']
+    vals = [[_safe_xlsx_cell(r.get(k, '')) for k in keys] for r in rows]
+    last_col = chr(64 + len(head))  # A=65+序号列; 列数随字段定义变化, 不写死
+    xml = sheet_xml(head, vals, XLSX_WIDTHS, autofilter='A1:%s%d' % (last_col, len(vals) + 1))
     return make_xlsx([('异常明细', xml)])
 
 
@@ -321,8 +327,11 @@ def build_template_xlsx(c=None):
     填写后可用「粘贴」或「上传填写好的 xlsx」回填；列宽、单选、筛选与明细一致。
     传入 c 时把当前填写规范（大类→小类）写入填写说明，让线下填写即对齐口径。"""
     head = ['序号'] + FIELDS
-    xml = sheet_xml(head, [], XLSX_WIDTHS, autofilter='A1:N1', dv_col='E', dv_items=CAT1)
-    notes = [['用法', '在「异常明细」表填数据行；表头 14 列，勿增删或改名'],
+    # 列位置随字段定义派生：A=序号，异常大类的下拉校验列因此是 66+index
+    xml = sheet_xml(head, [], XLSX_WIDTHS,
+                    autofilter='A1:%s1' % chr(64 + len(head)),
+                    dv_col=chr(66 + FIELDS.index('异常大类')), dv_items=CAT1)
+    notes = [['用法', '在「异常明细」表填数据行；表头 15 列，勿增删或改名'],
              ['异常大类', '限 ' + ' / '.join(CAT1)],
              ['导入必填', ' / '.join(IMPORT_REQUIRED)],
              ['处理状态', '按日期自动推导，不需填写'],
@@ -375,13 +384,17 @@ def parse_xlsx_records(data, sheet_name='异常明细'):
     return parse_xlsx(data, sheet_name)[2]
 
 
-UPD = 'UPDATE exceptions SET raise_date=?,raiser=?,pipe_no=?,cat1=?,cat2=?,descr=?,solver=?,due_date=?,status=?,done_date=?,solve_days=?,progress=?,note=?,creator=?,created_at=?,updated_at=? WHERE id=?'
+UPD = 'UPDATE exceptions SET project=?,raise_date=?,raiser=?,pipe_no=?,cat1=?,cat2=?,descr=?,solver=?,due_date=?,status=?,done_date=?,solve_days=?,progress=?,note=?,creator=?,created_at=?,updated_at=? WHERE id=?'
+# 单条登记与批量导入共用同一条 INSERT，避免两处列清单漂移
+INS = ('INSERT INTO exceptions(project,raise_date,raiser,pipe_no,cat1,cat2,descr,solver,'
+       'due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) '
+       'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
 
 # 留痕字段 = 用户可编辑列; 处理状态/解决天数为日期推导值, 由日期变更隐含, 不单独留痕
-TRACK_FIELDS = ['提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
+TRACK_FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
                 '解决人', '要求完成日期', '实际完成日期', '进展', '备注']
 # 重新导入更新时可覆盖的字段 = 除定位列(管段号+解决人)外全部可编辑列
-UPSERT_FIELDS = ['提出日期', '提出人', '异常大类', '异常小类', '异常描述',
+UPSERT_FIELDS = ['项目', '提出日期', '提出人', '异常大类', '异常小类', '异常描述',
                  '要求完成日期', '实际完成日期', '进展', '备注']
 
 def log_change(c, batch, rid, field, old, new, who):
@@ -464,9 +477,6 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
       已有记录时不报错，改为更新该记录（定位列之外全部字段，非空才覆盖），
       改动大类/小类时同样过填写规范校验，状态与解决天数按日期自动重推；
       全部字段级变更以 batch 留痕，可按批次回退。"""
-    INS = ('INSERT INTO exceptions(raise_date,raiser,pipe_no,cat1,cat2,descr,solver,'
-           'due_date,status,done_date,solve_days,progress,note,creator,created_at,updated_at) '
-           'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
     rules, rule_on = get_rules(c)
     ok, updated, fail = 0, 0, []
     updated_rows = []  # 1-based 行号, 报告中区分「导入更新」

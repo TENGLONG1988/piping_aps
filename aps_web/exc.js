@@ -5,13 +5,14 @@ const EXC = (function () {
   const $ = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const F2K = {'提出日期':'raise_date','提出人':'raiser','管段号':'pipe_no','异常大类':'cat1',
+  const F2K = {'项目':'project','提出日期':'raise_date','提出人':'raiser','管段号':'pipe_no','异常大类':'cat1',
     '异常小类':'cat2','异常描述':'descr','解决人':'solver','要求完成日期':'due_date',
     '处理状态':'status','实际完成日期':'done_date','解决天数':'solve_days','进展':'progress','备注':'note'};
   /* 列显示名用短名控制列宽(标题长度决定列宽); 编辑表单/导入匹配/导出仍用后端全名, 互不影响 */
   const COLS = [
     {k:'_sel',n:'',w:34,ro:true},
     {k:'seq',n:'序号',w:56,ro:true},
+    {k:'project',n:'项目',w:120},
     {k:'raise_date',n:'提出',w:110},
     {k:'raiser',n:'提出人',w:90},
     {k:'pipe_no',n:'管段号',w:110},
@@ -27,7 +28,7 @@ const EXC = (function () {
     {k:'note',n:'备注',w:160},
     {k:'_op',n:'操作',w:100,ro:true}
   ];
-  const EDITABLE = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述',
+  const EDITABLE = ['项目','提出日期','提出人','管段号','异常大类','异常小类','异常描述',
     '解决人','要求完成日期','实际完成日期','进展','备注'];
   const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
