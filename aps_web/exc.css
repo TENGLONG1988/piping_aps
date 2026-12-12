@@ -697,11 +697,15 @@ table.exc-grid {
 .exc-layout-item[data-size="full"]{grid-column:span 6}
 .exc-layout-item[data-size="half"]{grid-column:span 3}
 .exc-layout-item[data-size="third"]{grid-column:span 2}
-/* 高度档控制卡片最小高度；同行取最高档，图表区弹性填满，卡片必定齐整 */
-.exc-layout-item[data-height="short"]{--exc-card-h:250px}
-.exc-layout-item[data-height="normal"]{--exc-card-h:310px}
-.exc-layout-item[data-height="tall"]{--exc-card-h:430px}
-.exc-layout-item:not([data-exc-card="kpi"]){min-height:var(--exc-card-h,310px)}
+/* 高度档用固定 height（min-height 在内容撑高时够不着，点了不动）；
+   图表区超高时内部滚动，卡片高度三档强制生效；KPI 卡内容自适应不设高。
+   同行档位由 JS 联动保持一致，grid stretch 下必然齐整。 */
+.exc-layout-item[data-height="short"]{height:250px}
+.exc-layout-item[data-height="normal"]{height:310px}
+.exc-layout-item[data-height="tall"]{height:430px}
+.exc-layout-item[data-exc-card="kpi"]{height:auto}
+.exc-layout-item .exc-chart{overflow-y:auto;max-height:100%}
+.exc-layout-item .exc-hbar-wrap{max-height:100%}
 .exc-layout-bar{display:flex;align-items:center;gap:10px;padding:9px 14px;margin-bottom:14px;
   background:var(--blue-soft,#E8F1FF);border:1px solid var(--blue,#2B7FFF);border-radius:8px}
 .exc-layout.editing .exc-layout-item{position:relative;cursor:grab;border:1px dashed var(--blue,#2B7FFF)}
