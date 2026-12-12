@@ -209,6 +209,19 @@ def get_rules(c):
     return d, True
 
 
+def rule_errs(rules, rule_on, cat1, cat2):
+    """填写规范的唯一实现：小类必须属于大类。规范未启用（表为空）时放行。
+    导入、单条登记、编辑三处共用，避免同一约束三份实现漂移。
+    未填分类（两者都空）不算违规——「填就得填对」而不是「必须填」，
+    是否必须填由各自的必填/三项齐全规则管，别在这里重复设门槛。"""
+    if not rule_on or not norm(cat1) or not norm(cat2):
+        return []
+    if norm(cat2) in rules.get(norm(cat1), set()):
+        return []
+    return ['异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
+            % (norm(cat2) or '(空)', norm(cat1) or '(空)', RULE_OWNER)]
+
+
 def set_rules(c, pairs):
     """全量替换规范。pairs: [(cat1, cat2)]，cat1 必须属于 CAT1。"""
     seen, clean = set(), []
@@ -580,14 +593,12 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
             # 与新增分支同口径：更新前校验日期，杜绝非法值绕过校验原样入库
             errs = validate({k: v for k, v in patch.items()
                              if k in ('提出日期', '要求完成日期', '实际完成日期')}, partial=True)
-            if rule_on and ('异常大类' in patch or '异常小类' in patch):
+            if '异常大类' in patch or '异常小类' in patch:
                 base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?',
                                              (rid,)).fetchone())
-                a = patch.get('异常大类') or base.get('cat1') or ''
-                b2 = patch.get('异常小类') or base.get('cat2') or ''
-                if norm(b2) not in rules.get(norm(a), set()):
-                    errs.append('异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
-                                % (b2 or '(空)', a or '(空)', RULE_OWNER))
+                errs.extend(rule_errs(rules, rule_on,
+                                      patch.get('异常大类') or base.get('cat1'),
+                                      patch.get('异常小类') or base.get('cat2')))
             if errs:
                 fail.append({'row': i, 'pipe_no': key[0],
                              'raise_date': date10(rec.get('提出日期')), 'errs': errs})
@@ -599,11 +610,7 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
                 fail.append({'row': i, 'pipe_no': key[0], 'errs': ['记录不存在']})
             continue
         errs = validate(rec, require_all=True)
-        if not errs and rule_on:
-            a, b = norm(rec.get('异常大类')), norm(rec.get('异常小类'))
-            if b not in rules.get(a, set()):
-                errs.append('异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
-                            % (b or '(空)', a or '(空)', RULE_OWNER))
+        errs.extend(rule_errs(rules, rule_on, rec.get('异常大类'), rec.get('异常小类')))
         if not errs:
             dup = c.execute('SELECT COUNT(*) FROM exceptions WHERE pipe_no=? AND solver=?',
                             key).fetchone()[0]

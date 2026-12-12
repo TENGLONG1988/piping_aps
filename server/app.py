@@ -636,6 +636,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/exc/create':
             rec = b.get('rec', {})
             errs = exc.validate(rec, require_all=True)
+            # 登记与导入同口径过填写规范（原先只有导入校验，手工建能绕过）
+            errs.extend(exc.rule_errs(*exc.get_rules(c),
+                                      rec.get('异常大类'), rec.get('异常小类')))
             if not errs:
                 # 单条登记与批量导入同口径：(管段号, 解决人) 唯一，避免手工建出重复行
                 errs = exc.dup_key_errs(c, rec.get('管段号'), rec.get('解决人'))
@@ -673,6 +676,12 @@ class Handler(BaseHTTPRequestHandler):
             merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
             merged.update(patch)
             merged['creator'] = base.get('creator', '')
+            if '异常大类' in patch or '异常小类' in patch:
+                # 改大类而小类未动时，也要按「新大类 + 原小类」这个真实组合判规范
+                errs = exc.rule_errs(*exc.get_rules(c),
+                                     merged.get('异常大类'), merged.get('异常小类'))
+                if errs:
+                    return self.send_json({'ok': False, 'errs': errs}, 400)
             if '管段号' in patch or '解决人' in patch:
                 # 编辑改到定位列时同样查重（排除自身），否则会把唯一键改重
                 errs = exc.dup_key_errs(c, merged.get('管段号'), merged.get('解决人'), exclude_id=rid)

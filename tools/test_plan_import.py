@@ -101,6 +101,22 @@ def main():
     check('被拒的编辑未落库', c.execute('SELECT supervisor FROM plan_items WHERE id=?',
                                        (pid,)).fetchone()[0] == '李四')
 
+    # 9) 分类校验的边界：只改其他列不该被存量异常组合拦；改到分类时按合并后的组合判规范
+    pid2 = c.execute("SELECT id FROM plan_items WHERE pipe_no='A-001' AND supervisor='张三'"
+                     ).fetchone()[0]
+    _, e9, _ = plan.update_item(c, pid2, {'计划完成日期': '2027-01-05'}, 'tester')
+    check('只改日期不触发「异常三项齐全」', not e9, e9)
+    exc.set_rules(c, [('料', '缺管材'), ('人', '待图纸升版')])
+    _, e9b, _ = plan.update_item(c, pid2, {'异常大类': '料', '异常小类': '缺管材',
+                                          '异常描述': '等管材'}, 'tester')
+    check('分类改到规范内的组合放行', not e9b, e9b)
+    _, e9c, _ = plan.update_item(c, pid2, {'异常大类': '人'}, 'tester')
+    check('只改大类致组合不合规被拒', bool(e9c) and '填写规范' in ''.join(e9c), e9c)
+    check('被拒的分类未落库',
+          c.execute('SELECT cat1 FROM plan_items WHERE id=?', (pid2,)).fetchone()[0] == '料')
+    _, e9d, _ = plan.update_item(c, pid2, {'异常大类': '人', '异常小类': '待图纸升版'}, 'tester')
+    check('大类小类一起改到合规组合放行', not e9d, e9d)
+
     c.close()
     print('RESULT OK' if not fails else 'RESULT FAIL %d 项' % len(fails))
     sys.exit(1 if fails else 0)

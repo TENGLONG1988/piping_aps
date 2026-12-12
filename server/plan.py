@@ -10,10 +10,10 @@ from datetime import date
 from server import exc
 
 FIELDS = ['项目号', '管段号', '计划完成日期', '实际完成日期', '主管',
-          '异常大类', '异常小类', '异常描述', '进展', '备注']
+          '异常大类', '异常小类', '异常描述']
 # 业务列 / 系统列分开：业务列要出现在表单、导入、导出里，系统列只在库里
 BIZ = ['project_no', 'pipe_no', 'plan_date', 'actual_date', 'supervisor',
-       'cat1', 'cat2', 'descr', 'progress', 'note']
+       'cat1', 'cat2', 'descr']
 SYS = ['exc_id', 'exc_synced_at', 'creator', 'created_at', 'updated_at']
 COLS = BIZ
 REQUIRED = ['项目号', '管段号', '计划完成日期', '主管']
@@ -24,7 +24,6 @@ SEL = 'id,' + ','.join(BIZ + SYS)
 XLSX_WIDTHS = {
     '序号': 8, '项目号': 14, '管段号': 18, '计划完成日期': 14, '实际完成日期': 14,
     '主管': 11, '异常大类': 11, '异常小类': 14, '异常描述': 30,
-    '进展': 28, '备注': 24,
     '履约状态': 11, '偏差(天)': 10, '关联异常ID': 12,
 }
 
@@ -79,8 +78,6 @@ CREATE TABLE IF NOT EXISTS plan_items(
  cat1 TEXT DEFAULT '',
  cat2 TEXT DEFAULT '',
  descr TEXT DEFAULT '',
- progress TEXT DEFAULT '',
- note TEXT DEFAULT '',
  exc_id INTEGER,
  exc_synced_at TEXT DEFAULT '',
  creator TEXT DEFAULT '',
@@ -90,19 +87,7 @@ CREATE INDEX IF NOT EXISTS idx_plan_key ON plan_items(project_no, pipe_no, plan_
 CREATE INDEX IF NOT EXISTS idx_plan_uniq ON plan_items(pipe_no, supervisor);
 CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(plan_date);
 ''')
-    migrate_plan_cols(c)
     c.commit()
-
-
-def migrate_plan_cols(c):
-    """幂等补列：建库早于「进展/备注」的老库没有这两列，补上后待办工作台才能写计划侧。"""
-    have = {r[1] for r in c.execute('PRAGMA table_info(plan_items)').fetchall()}
-    added = []
-    for col in ('progress', 'note'):
-        if col not in have:
-            c.execute("ALTER TABLE plan_items ADD COLUMN %s TEXT DEFAULT ''" % col)
-            added.append(col)
-    return added
 
 
 def row_to_dict(r):
@@ -125,7 +110,9 @@ def all_rows(c, q=''):
     return rs
 
 
-def validate(c, rec, partial=False, allow_partial_exc=False):
+def validate(c, rec, partial=False, allow_partial_exc=False, touched=None):
+    """touched = 本次实际改动的列集合。异常三项（大类/小类/描述）是一个整体约束，
+    只在本次真正改到它们时才校验；否则改一个截止日期也会被存量数据的旧组合拦住。"""
     errs = []
     req_keys = REQUIRED if not partial else [k for k in REQUIRED if k in rec]
     for k in req_keys:
@@ -134,6 +121,10 @@ def validate(c, rec, partial=False, allow_partial_exc=False):
     for k in ('计划完成日期', '实际完成日期'):
         if k in rec and norm(rec.get(k)) and not exc.date10(rec[k]):
             errs.append(k + ' 不是合法日期')
+    cat_touched = touched is None or any(
+        k in touched for k in ('异常大类', '异常小类', '异常描述'))
+    if not cat_touched:
+        return errs
     cat1 = norm(rec.get('异常大类'))
     cat2 = norm(rec.get('异常小类'))
     descr = norm(rec.get('异常描述'))
@@ -143,11 +134,7 @@ def validate(c, rec, partial=False, allow_partial_exc=False):
     has_all_exc = bool(cat1 and cat2 and descr)
     if has_any_exc and not allow_partial_exc and not has_all_exc:
         errs.append('填写异常时，异常大类、异常小类、异常描述须同时完整')
-    rules, rule_on = exc.get_rules(c)
-    if rule_on and cat1 and cat2 and cat1 in exc.CAT1:
-        if cat2 not in rules.get(cat1, set()):
-            errs.append('异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
-                        % (cat2, cat1, exc.RULE_OWNER))
+    errs.extend(exc.rule_errs(*exc.get_rules(c), cat1, cat2))
     return errs
 
 
@@ -248,7 +235,7 @@ def create_item(c, rec, who):
         'VALUES(' + ','.join('?' * (len(BIZ) + 3)) + ')',
         (norm(rec.get('项目号')), norm(rec.get('管段号')), pdate, adate,
          norm(rec.get('主管')), norm(rec.get('异常大类')), norm(rec.get('异常小类')),
-         norm(rec.get('异常描述')), norm(rec.get('进展')), norm(rec.get('备注')), who, ts, ts),
+         norm(rec.get('异常描述')), who, ts, ts),
     )
     pid = cur.lastrowid
     row = row_to_dict(c.execute(
@@ -269,7 +256,8 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
     for k, v in patch.items():
         if k in F2K:
             merged[k] = norm(v)
-    errs = validate(c, merged, partial=False, allow_partial_exc=allow_partial_exc)
+    errs = validate(c, merged, partial=False, allow_partial_exc=allow_partial_exc,
+                    touched=set(patch))
     if not errs:
         # 编辑改到定位列时同样查重（排除自身），否则唯一键会被改重
         errs = dup_key_errs(c, merged['管段号'], merged['主管'], exclude_id=pid)
@@ -279,11 +267,10 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
     adate = exc.date10(merged['实际完成日期']) if norm(merged['实际完成日期']) else ''
     ts = now()
     sets = ['project_no=?', 'pipe_no=?', 'plan_date=?', 'actual_date=?', 'supervisor=?',
-            'cat1=?', 'cat2=?', 'descr=?', 'progress=?', 'note=?', 'updated_at=?']
+            'cat1=?', 'cat2=?', 'descr=?', 'updated_at=?']
     c.execute('UPDATE plan_items SET ' + ','.join(sets) + ' WHERE id=?',
               (merged['项目号'], merged['管段号'], pdate, adate, merged['主管'],
-               merged['异常大类'], merged['异常小类'], merged['异常描述'],
-               merged['进展'], merged['备注'], ts, pid))
+               merged['异常大类'], merged['异常小类'], merged['异常描述'], ts, pid))
     row = row_to_dict(c.execute(
         'SELECT ' + SEL + ' FROM plan_items WHERE id=?', (pid,),
     ).fetchone())
@@ -402,8 +389,6 @@ def build_export_xlsx(rows):
         exc._safe_xlsx_cell(r.get('cat1', '')),
         exc._safe_xlsx_cell(r.get('cat2', '')),
         exc._safe_xlsx_cell(r.get('descr', '')),
-        exc._safe_xlsx_cell(r.get('progress', '')),
-        exc._safe_xlsx_cell(r.get('note', '')),
         exc._safe_xlsx_cell(r.get('plan_status', '')),
         exc._safe_xlsx_cell(r.get('delay_days', '')),
         exc._safe_xlsx_cell(r.get('exc_id') or ''),
@@ -416,7 +401,7 @@ def build_export_xlsx(rows):
 def build_template_xlsx(c=None):
     head = ['序号'] + FIELDS
     # 序号(A) 项目号(B) 管段号(C) 计划完成日期(D) 实际完成日期(E) 主管(F)
-    # 异常大类(G) 异常小类(H) 异常描述(I) 进展(J) 备注(K)
+    # 异常大类(G) 异常小类(H) 异常描述(I)
     xml = exc.sheet_xml(head, [], XLSX_WIDTHS,
                         autofilter='A1:%s1' % chr(64 + len(head)), dv_col='G', dv_items=exc.CAT1)
     notes = [

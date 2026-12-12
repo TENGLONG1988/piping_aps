@@ -9,8 +9,7 @@ const PLAN = (function () {
   const F2K = {
     '项目号': 'project_no', '管段号': 'pipe_no', '计划完成日期': 'plan_date',
     '实际完成日期': 'actual_date', '主管': 'supervisor',
-    '异常大类': 'cat1', '异常小类': 'cat2', '异常描述': 'descr',
-    '进展': 'progress', '备注': 'note'
+    '异常大类': 'cat1', '异常小类': 'cat2', '异常描述': 'descr'
   };
   const COLS = [
     { k: '_sel', n: '', ro: true },
@@ -23,8 +22,6 @@ const PLAN = (function () {
     { k: 'cat1', n: '异常大类', type: 'cat1' },
     { k: 'cat2', n: '异常小类', type: 'cat2' },
     { k: 'descr', n: '异常描述' },
-    { k: 'progress', n: '进展' },
-    { k: 'note', n: '备注' },
     { k: 'plan_status', n: '履约状态', ro: true },
     { k: 'delay_days', n: '偏差(天)', ro: true },
     { k: 'exc_id', n: '异常联动', ro: true },
@@ -589,8 +586,6 @@ const PLAN = (function () {
       '</select></label>' +
       '<label>异常小类<span id="planFormCat2Wrap">' + buildCat2Control(curC1, curC2) + '</span></label>' +
       '<label class="full">异常描述<textarea data-f="异常描述" placeholder="填写异常大类、小类、描述后，保存将自动转入同站「异常明细」管理">' + esc(vOf('异常描述')) + '</textarea></label>' +
-      '<label class="full">进展<input data-f="进展" value="' + esc(vOf('进展')) + '" placeholder="当前做到哪一步，如「管材已到场，等焊接」"></label>' +
-      '<label class="full">备注<input data-f="备注" value="' + esc(vOf('备注')) + '" placeholder="其他需说明的事项"></label>' +
       '<div class="exc-form-note">异常大类/小类/描述遵循「异常管理 → 填写设置」的统一约束规则。三项填齐保存后，系统将自动转入（或同步更新）同站「异常明细」中闭环跟踪。</div>';
 
     const c1El = $('planFormCat1');
@@ -682,7 +677,7 @@ const PLAN = (function () {
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入计划';
     $('excModalBody').innerHTML =
-      '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的区域粘贴到下方（制表符分隔）。表头支持：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述、进展、备注。</div>' +
+      '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的区域粘贴到下方（制表符分隔）。表头支持：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述。</div>' +
       '<div class="panel-note" style="margin-bottom:8px">同一「管段号 + 主管」重复导入会更新该行其他列（空单元格保留原值），同批次内重复将报错。</div>' +
       '<label class="full">粘贴区域<textarea id="planPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planImportGo">导入</button>';

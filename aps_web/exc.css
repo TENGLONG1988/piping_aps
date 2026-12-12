@@ -806,6 +806,16 @@ table.exc-grid {
 .todo-late{color:#F53F3F;font-weight:600;font-variant-numeric:tabular-nums}
 .todo-na{color:var(--ink-4,#94A3B8)}
 .todo-ro{color:var(--ink-2)}
+/* 定位键（管段号/负责人）：唯一键的一半，只读但要看得出是"内容"而非缺失 */
+.todo-key{color:var(--ink);font-family:var(--font-mono,Menlo,Consolas,monospace);font-size:12px}
+.todo-grid .c-pipe .todo-key{font-weight:600}
+/* 异常分类：一个按钮承载大类+小类，点开按规范级联，常态像正文 */
+.todo-catbtn{display:block;width:100%;text-align:left;font:inherit;color:var(--ink-2);
+  background:transparent;border:1px solid transparent;border-radius:5px;padding:3px 5px;
+  cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.todo-catbtn:hover{border-color:var(--line);background:#fff;color:var(--ink)}
+.todo-catbtn:focus-visible{outline:none;border-color:var(--blue,#2B7FFF);
+  box-shadow:0 0 0 3px var(--blue-ring,rgba(43,127,255,.16))}
 .todo-kind{font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600;display:inline-block}
 .todo-kind.exc{color:#F53F3F;background:rgba(245,63,63,.1)}
 .todo-kind.plan{color:#00A870;background:rgba(0,168,112,.1)}

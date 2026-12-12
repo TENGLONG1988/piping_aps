@@ -14,23 +14,31 @@ from server import plan
 
 STATUS_CLOSED = '已关闭'
 
-# 公共字段 → 两条来源的真实列名。两条来源都具备全部公共字段（计划表已补进展/备注），
-# 前端按服务端下发的列名写回，不许自己猜。None 仅作为未来某来源缺列的防御分支保留。
+# 表格列 → 两条来源的真实列名。None = 该来源没有这一列，前端出「—」不给假输入框。
+# 行内编辑按这张表取列名，前端不许自己猜；改哪一列只提交哪一列。
 FIELD_MAP = {
+    'project':  {'exc': '项目', 'plan': '项目号'},
+    'pipe_no':  {'exc': '管段号', 'plan': '管段号'},
     'title':    {'exc': '异常描述', 'plan': '异常描述'},
+    'cat1':     {'exc': '异常大类', 'plan': '异常大类'},
+    'cat2':     {'exc': '异常小类', 'plan': '异常小类'},
+    'owner':    {'exc': '解决人', 'plan': '主管'},
     'due':      {'exc': '要求完成日期', 'plan': '计划完成日期'},
     'done':     {'exc': '实际完成日期', 'plan': '实际完成日期'},
-    'progress': {'exc': '进展', 'plan': '进展'},
-    'note':     {'exc': '备注', 'plan': '备注'},
-    'owner':    {'exc': '解决人', 'plan': '主管'},
+    'progress': {'exc': '进展', 'plan': None},
+    'note':     {'exc': '备注', 'plan': None},
 }
+
+# 定位键＝唯一键的两半（异常「管段号+解决人」、计划「管段号+主管」）。
+# 改动它等于换一条记录，所以待办页只读；改身份去明细页按新建/删除处理。
+KEY_FIELDS = ['pipe_no', 'owner']
 
 # 批量动作 → 所需权限类目（与 auth.PERMS 同源；None=该来源不支持此动作）
 ACTION_PERM = {
     'complete': {'exc': 'close', 'plan': 'plan_edit'},
     'due':      {'exc': 'edit', 'plan': 'plan_edit'},
-    'note':     {'exc': 'edit', 'plan': 'plan_edit'},
-    'progress': {'exc': 'edit', 'plan': 'plan_edit'},
+    'note':     {'exc': 'edit', 'plan': None},
+    'progress': {'exc': 'edit', 'plan': None},
     # 转派=把待办交给别人，属派活，按用户管理权限（管理员级）收口
     'owner':    {'exc': 'users', 'plan': 'users'},
 }
@@ -64,6 +72,8 @@ def _exc_items(c, name=None):
             'project': norm(d.get('project')),
             'pipe_no': norm(d.get('pipe_no')),
             'title': norm(d.get('descr')),
+            'cat1': norm(d.get('cat1')),
+            'cat2': norm(d.get('cat2')),
             'cat': ' / '.join(x for x in (norm(d.get('cat1')), norm(d.get('cat2'))) if x),
             'owner': solver,
             'raiser': norm(d.get('raiser')),
@@ -80,7 +90,7 @@ def _exc_items(c, name=None):
 
 def _plan_items(c, name=None):
     rows = c.execute(
-        "SELECT * FROM plan_items WHERE IFNULL(actual_date,'')='' ORDER BY id").fetchall()
+        "SELECT " + plan.SEL + " FROM plan_items WHERE IFNULL(actual_date,'')='' ORDER BY id").fetchall()
     out = []
     for r in rows:
         d = plan.row_to_dict(r)
@@ -93,6 +103,8 @@ def _plan_items(c, name=None):
             'project': norm(d.get('project_no')),
             'pipe_no': norm(d.get('pipe_no')),
             'title': norm(d.get('descr')) or '计划完成',
+            'cat1': norm(d.get('cat1')),
+            'cat2': norm(d.get('cat2')),
             'cat': ' / '.join(x for x in (norm(d.get('cat1')), norm(d.get('cat2'))) if x),
             'owner': sup,
             'raiser': '',
@@ -138,7 +150,11 @@ def collect(c, user, scope=None, today=None):
         'plan': sum(1 for i in items if i['kind'] == 'plan'),
         'overdue': sum(1 for i in items if i.get('due') and i['due'] < today),
     }
-    return {'items': items, 'counts': counts, 'scope': scope, 'me': name}
+    rules, rule_on = exc.get_rules(c)
+    return {'items': items, 'counts': counts, 'scope': scope, 'me': name,
+            'key_fields': KEY_FIELDS,
+            'rules': {'cats': exc.CAT1, 'enabled': rule_on,
+                      'map': {a: sorted(bs) for a, bs in rules.items()}}}
 
 
 # ---------------- 批量写 ----------------

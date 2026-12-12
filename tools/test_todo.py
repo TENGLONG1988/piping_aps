@@ -82,6 +82,23 @@ def main():
           [i['pipe_no'] for i in r['items']])
     check('scope 回显 mine', r['scope'] == 'mine')
 
+    # 下发元数据：除定位键外每一列都有「逻辑列 → 真实列名」映射，前端照此渲染与回写
+    exc_it = [i for i in r['items'] if i['kind'] == 'exc'][0]
+    plan_it = [i for i in r['items'] if i['kind'] == 'plan'][0]
+    check('异常行可编辑列齐全',
+          all(exc_it['keys'].get(k) for k in
+              ('project', 'title', 'cat1', 'cat2', 'due', 'progress', 'note')),
+          exc_it['keys'])
+    check('计划行没有进展/备注列(如实为空)',
+          plan_it['keys'].get('progress') is None and plan_it['keys'].get('note') is None,
+          plan_it['keys'])
+    check('计划行其余列齐全',
+          all(plan_it['keys'].get(k) for k in ('project', 'title', 'cat1', 'cat2', 'due')),
+          plan_it['keys'])
+    check('定位键下发为管段号+负责人', sorted(r['key_fields']) == ['owner', 'pipe_no'], r['key_fields'])
+    check('填写规范随列表下发', 'cats' in r['rules'] and 'map' in r['rules'] and 'enabled' in r['rules'],
+          list(r['rules']))
+
     # 非管理员传 all 也只能看自己
     r2 = todo.collect(c, me, 'all', today=today)
     check('非管理员 scope=all 被降级', r2['scope'] == 'mine'
@@ -170,22 +187,13 @@ def main():
           isolated and isolated['progress'] == '已催料；已到货' and isolated['note'] == '等甲方确认',
           dict(isolated) if isolated else None)
 
-    # 6) 计划侧也有进展/备注（与异常同口径，待办页不该分来源区别对待）
+    # 6) 计划明细没有进展/备注列：该来源明确失败，不静默跳过（不给假列，也不假装成功）
     kp, ip = ids_of('PA-1')
-    r6 = todo.batch(c, can, 'progress', [{'kind': kp, 'id': ip}], '管材已到场')
-    r6b = todo.batch(c, can, 'note', [{'kind': kp, 'id': ip}], '等甲方确认')
-    check('计划侧批量写进展/备注成功', r6['ok'] == 1 and r6b['ok'] == 1, [r6, r6b])
-    c3 = sqlite3.connect(os.path.join(tmp, 't.db'))
-    c3.row_factory = sqlite3.Row
-    pv = c3.execute('SELECT progress, note FROM plan_items WHERE pipe_no=?', ('PA-1',)).fetchone()
-    c3.close()
-    check('计划侧进展备注已落库(独立连接可见)',
-          pv and pv['progress'] == '管材已到场' and pv['note'] == '等甲方确认',
-          dict(pv) if pv else None)
-    # 再追加一次：计划侧同样是续写，不是覆盖
-    todo.batch(c, can, 'progress', [{'kind': kp, 'id': ip}], '已开焊')
-    check('计划侧进展续写不覆盖',
-          db1('SELECT progress FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '管材已到场；已开焊')
+    r6 = todo.batch(c, can, 'progress', [{'kind': kp, 'id': ip}], '不该生效')
+    r6b = todo.batch(c, can, 'note', [{'kind': kp, 'id': ip}], '不该生效')
+    check('计划无进展/备注列时逐条报明原因',
+          r6['ok'] == 0 and r6b['ok'] == 0 and '不支持' in r6['failed'][0]['error'], [r6, r6b])
+    check('计划侧未被误写', db1('SELECT supervisor FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '甲')
 
     # 7) 批量改截止日期（两侧列名不同，走同一动作）
     r7 = todo.batch(c, can, 'due', [{'kind': kk, 'id': ii}, {'kind': kp, 'id': ip}], '2027-01-15')

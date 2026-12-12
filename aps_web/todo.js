@@ -12,7 +12,8 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const ST = {items: [], counts: null, scope: 'mine', kind: '', q: '', lateOnly: false,
-              ready: false, scopeChosen: false, sel: new Set(), busy: false};
+              ready: false, scopeChosen: false, sel: new Set(), busy: false,
+              keyFields: [], rules: {cats: [], enabled: false, map: {}}};
   const KIND_NAME = {exc: '异常', plan: '计划'};
   // 动作 → 需要的权限类目（与 server/todo.py ACTION_PERM 同口径，仅用于按钮显隐）
   const NEED = {complete: {exc: 'close', plan: 'plan_edit'},
@@ -61,6 +62,8 @@
     const j = await r.json();
     ST.items = j.items || [];
     ST.counts = j.counts || {total: 0};
+    ST.keyFields = j.key_fields || [];            // 定位键：唯一键的两半，页面只读
+    ST.rules = j.rules || {cats: [], enabled: false, map: {}};  // 填写规范：级联下拉用
     ST.scope = j.scope || 'mine';
     ST.ready = true;
     // 选中的记录若已不在列表（被别人关了/被自己处理了）→ 清理，避免批量写成幽灵 id
@@ -128,31 +131,47 @@
     {k: 'seq', n: '序号', w: 46},
     {k: 'kind', n: '来源', w: 56},
     {k: 'project', n: '项目号', w: 92},
-    {k: 'pipe_no', n: '管段号', w: 120},
-    {k: 'title', n: '标题', w: 220},
-    {k: 'cat', n: '分类', w: 120},
-    {k: 'owner', n: '负责人', w: 80},
-    {k: 'due', n: '截止日期', w: 118},
-    {k: 'late', n: '逾期', w: 76},
-    {k: 'progress', n: '进展（可改）', w: 168},
-    {k: 'note', n: '备注（可改）', w: 140},
-    {k: 'ops', n: '操作', w: 118},
+    {k: 'pipe_no', n: '管段号', w: 118},
+    {k: 'title', n: '异常描述', w: 210},
+    {k: 'cat', n: '异常分类', w: 150},
+    {k: 'owner', n: '负责人', w: 78},
+    {k: 'due', n: '截止日期', w: 116},
+    {k: 'late', n: '逾期', w: 74},
+    {k: 'progress', n: '进展（仅异常）', w: 160},
+    {k: 'note', n: '备注（仅异常）', w: 130},
+    {k: 'ops', n: '操作', w: 112},
   ];
+  // 定位键：服务端下发（管段号 + 负责人），改动它等于换一条记录，所以只读
+  const isKey = f => ST.keyFields.indexOf(f) >= 0;
 
-  // 行内单元格：有权限时是真输入框；服务端未下发该列时显示「—」而不是假输入框
+  // 行内单元格：服务端给了列名 + 有编辑权限 + 非定位键 → 真输入框，否则如实只读
   function cellInput(it, field, type) {
     const col = (it.keys || {})[field];
-    if (!col) return '<span class="todo-na" title="该来源没有这一列">—</span>';
-    const need = NEED.edit[it.kind];
     const val = it[field] || '';
-    if (!perm(need)) {
+    if (!col) return '<span class="todo-na" title="该来源没有这一列">—</span>';
+    if (isKey(field)) {
+      return '<span class="todo-key" title="定位键（管段号 + 负责人）：改动等于换一条记录，' +
+        '请到明细页处理">' + esc(val || '—') + '</span>';
+    }
+    if (!perm(NEED.edit[it.kind])) {
       return val ? '<span class="todo-ro" title="无「' + (it.kind === 'exc' ? '编辑明细' : '计划编辑') +
         '」权限，只读">' + esc(val) + '</span>' : '<span class="todo-na">—</span>';
     }
     return '<input class="todo-cell" type="' + type + '" data-kind="' + esc(it.kind) +
-      '" data-id="' + esc(it.id) + '" data-field="' + esc(field) + '"' +
-      (type === 'date' ? ' value="' + esc(val) + '"' : ' value="' + esc(val) + '" placeholder="点此填写"') +
-      ' title="改完回车或点别处保存">';
+      '" data-id="' + esc(it.id) + '" data-field="' + esc(field) + '" value="' + esc(val) + '"' +
+      (type === 'date' ? '' : ' placeholder="点此填写"') + ' title="改完回车或点别处保存">';
+  }
+
+  // 异常大类 + 小类是同一个约束的两半，必须一起改：点开弹窗按规范级联选择
+  function catCell(it) {
+    if (!(it.keys || {}).cat1) return '<span class="todo-na">—</span>';
+    const txt = [it.cat1, it.cat2].filter(Boolean).join(' / ');
+    if (!perm(NEED.edit[it.kind])) {
+      return txt ? '<span class="todo-ro">' + esc(txt) + '</span>' : '<span class="todo-na">—</span>';
+    }
+    return '<button type="button" class="todo-catbtn" data-kind="' + esc(it.kind) +
+      '" data-id="' + esc(it.id) + '" title="点击选择异常大类与小类（按填写规范级联）">' +
+      (txt ? esc(txt) : '<span class="todo-na">未填</span>') + '</button>';
   }
 
   function row(it, seq) {
@@ -164,10 +183,10 @@
         (ST.sel.has(keyOf(it)) ? ' checked' : '') + '></td>' +
       '<td class="c-seq">' + seq + '</td>' +
       '<td><span class="todo-kind ' + esc(it.kind) + '">' + (KIND_NAME[it.kind] || '') + '</span></td>' +
-      '<td class="c-proj"><b>' + esc(it.project) + '</b></td>' +
-      '<td class="c-pipe">' + esc(it.pipe_no) + '</td>' +
-      '<td class="c-title" title="' + esc(it.title) + '">' + esc(it.title || '（无描述）') + '</td>' +
-      '<td class="c-cat" title="' + esc(it.cat) + '">' + esc(it.cat || '—') + '</td>' +
+      '<td class="c-proj">' + cellInput(it, 'project', 'text') + '</td>' +
+      '<td class="c-pipe">' + cellInput(it, 'pipe_no', 'text') + '</td>' +
+      '<td class="c-title">' + cellInput(it, 'title', 'text') + '</td>' +
+      '<td class="c-cat">' + catCell(it) + '</td>' +
       '<td>' + esc(it.owner || '—') + '</td>' +
       '<td>' + cellInput(it, 'due', 'date') + '</td>' +
       '<td class="c-late">' + (nd !== null ? '<span class="todo-late">逾期 ' + nd + ' 天</span>' : '<span class="todo-na">—</span>') + '</td>' +
@@ -214,6 +233,10 @@
     box.querySelectorAll('.todo-open').forEach(b => b.addEventListener('click', () => {
       openDetail(b.dataset.kind, b.dataset.pipe);
     }));
+    box.querySelectorAll('.todo-catbtn').forEach(b => b.addEventListener('click', () => {
+      const it = findItem(b.dataset.kind, Number(b.dataset.id));
+      if (it) openCatModal(it);
+    }));
     box.querySelectorAll('input.todo-cell').forEach(inp => {
       const old = inp.value;
       const restore = () => { inp.value = old; };
@@ -237,15 +260,76 @@
     });
   }
 
-  /* ---------- 行内编辑（覆盖这一格） ---------- */
+  /* ---------- 行内编辑（覆盖这些格） ---------- */
+  function findItem(kind, id) {
+    return ST.items.find(x => x.kind === kind && x.id === id) || null;
+  }
+  // 写回统一入口：异常走 /api/exc/update、计划走 /api/plan/update，
+  // 校验与填写规范由服务端单一实现裁决（前端只是把列名照抄回去）
+  async function savePatch(kind, id, patch) {
+    if (kind === 'exc') await api('exc/update', {id: id, patch: patch});
+    else await api('plan/update', {id: id, patch: patch, inline: true});
+  }
   async function saveCell(kind, id, field, value) {
-    const it = ST.items.find(x => x.kind === kind && x.id === id);
+    const it = findItem(kind, id);
     if (!it) throw new Error('记录已不存在');
     const col = (it.keys || {})[field];
     if (!col) throw new Error('该来源没有这一列');
+    if (isKey(field)) throw new Error('定位键不允许在待办页修改');
     const patch = {}; patch[col] = value;
-    if (kind === 'exc') await api('exc/update', {id: id, patch: patch});
-    else await api('plan/update', {id: id, patch: patch, inline: true});
+    await savePatch(kind, id, patch);
+  }
+
+  /* ---------- 异常分类弹窗（大类 + 小类一起改，按规范级联） ---------- */
+  function openCatModal(it) {
+    const cats = (ST.rules && ST.rules.cats) || [];
+    const map = (ST.rules && ST.rules.map) || {};
+    const on = !!(ST.rules && ST.rules.enabled);
+    const cur1 = it.cat1 || '', cur2 = it.cat2 || '';
+    // 小类控件：规范启用且已选大类 → 下拉（只列规范内的小类）；否则文本框
+    const cat2Control = (c1, cur) => {
+      const list = on && c1 ? (map[c1] || []) : null;
+      if (list) {
+        const opts = [''].concat(list.slice());
+        if (cur && opts.indexOf(cur) < 0) opts.push(cur);  // 存量不合规值先留着，保存时会被规范拦下并提示
+        return '<select id="cat2Sel">' + opts.map(o =>
+          '<option value="' + esc(o) + '"' + (o === cur ? ' selected' : '') + '>' +
+          esc(o || '（请选择小类）') + '</option>').join('') + '</select>';
+      }
+      return '<input id="cat2Sel" value="' + esc(cur) + '"' +
+        (on && !c1 ? ' disabled placeholder="先选大类"' : ' placeholder="与异常管理口径一致"') + '>';
+    };
+    $('excModalTitle').textContent = '异常分类 · ' + (it.pipe_no || '');
+    $('excModalBody').innerHTML =
+      '<label class="full">异常大类<select id="cat1Sel">' + [''].concat(cats).map(o =>
+        '<option value="' + esc(o) + '"' + (o === cur1 ? ' selected' : '') + '>' +
+        esc(o || '（无异常）') + '</option>').join('') + '</select></label>' +
+      '<label class="full">异常小类<span id="cat2Wrap">' + cat2Control(cur1, cur2) + '</span></label>' +
+      (on
+        ? '<div class="exc-form-note">小类必须属于大类，按「异常管理 → 填写设置」的规范校验；保存时服务端会再复核一次。</div>'
+        : '<div class="exc-form-note">填写规范尚未启用，小类可自由填写；保存时服务端按当前规范复核。</div>');
+    const c1 = $('cat1Sel');
+    c1.onchange = () => { $('cat2Wrap').innerHTML = cat2Control(c1.value, ''); };
+    $('excModalFoot').innerHTML = '<button class="btn" id="catCancel">取消</button>' +
+      '<button class="btn btn-primary" id="catGo">保存</button>';
+    $('catCancel').onclick = closeModal;
+    $('catGo').onclick = async () => {
+      const v1 = c1.value;
+      const el2 = $('cat2Sel');
+      const v2 = (el2 && el2.value || '').trim();
+      // 大类小类是一个整体：选了大类就必须选小类，不让人把分类改成半截
+      if (v1 && !v2) { toast('请选择异常小类（选了大类就必须选小类）', true); return; }
+      const patch = {};
+      patch[it.keys.cat1] = v1;
+      if (it.keys.cat2) patch[it.keys.cat2] = v1 ? v2 : '';  // 清空大类就一起清小类
+      closeModal();
+      try {
+        await savePatch(it.kind, it.id, patch);
+        toast('已保存异常分类');
+        await reload();
+      } catch (e) { toast('保存失败：' + e.message, true); }
+    };
+    $('excMask').classList.add('active');
   }
 
   /* ---------- 批量操作条 ---------- */
@@ -314,8 +398,8 @@
   /* ---------- 批量编辑弹窗（改期 / 追加进展 / 追加备注 / 转派） ---------- */
   const BATCH_ACTIONS = [
     {v: 'due', n: '改截止日期（覆盖）', hint: '两条来源都改：异常改「要求完成日期」，计划改「计划完成日期」', type: 'date'},
-    {v: 'progress', n: '追加进展（不动原文）', hint: '异常与计划都写各自表的「进展」；追加到末尾，多人续写不会互相覆盖', type: 'text'},
-    {v: 'note', n: '追加备注（不动原文）', hint: '异常与计划都写各自表的「备注」；追加到末尾', type: 'text'},
+    {v: 'progress', n: '追加进展（不动原文）', hint: '仅异常侧有「进展」列；追加到末尾，多人续写不会互相覆盖，计划行会如实跳过', type: 'text'},
+    {v: 'note', n: '追加备注（不动原文）', hint: '仅异常侧有「备注」列；追加到末尾，计划行会如实跳过', type: 'text'},
     {v: 'owner', n: '转派负责人', hint: '异常改「解决人」、计划改「主管」；需用户管理权限，撞唯一键会被拒', type: 'text', need: 'owner'},
   ];
   function openBatchModal() {
