@@ -14,14 +14,14 @@ from server import plan
 
 STATUS_CLOSED = '已关闭'
 
-# 公共字段 → 两条来源的真实列名。None = 该来源没有这一列（计划无进展/备注），
-# 前端按「不可编辑」渲染。行内编辑与批量写都必须按这张表取列名，前端不许自己猜。
+# 公共字段 → 两条来源的真实列名。两条来源都具备全部公共字段（计划表已补进展/备注），
+# 前端按服务端下发的列名写回，不许自己猜。None 仅作为未来某来源缺列的防御分支保留。
 FIELD_MAP = {
     'title':    {'exc': '异常描述', 'plan': '异常描述'},
     'due':      {'exc': '要求完成日期', 'plan': '计划完成日期'},
     'done':     {'exc': '实际完成日期', 'plan': '实际完成日期'},
-    'progress': {'exc': '进展', 'plan': None},
-    'note':     {'exc': '备注', 'plan': None},
+    'progress': {'exc': '进展', 'plan': '进展'},
+    'note':     {'exc': '备注', 'plan': '备注'},
     'owner':    {'exc': '解决人', 'plan': '主管'},
 }
 
@@ -29,8 +29,8 @@ FIELD_MAP = {
 ACTION_PERM = {
     'complete': {'exc': 'close', 'plan': 'plan_edit'},
     'due':      {'exc': 'edit', 'plan': 'plan_edit'},
-    'note':     {'exc': 'edit', 'plan': None},
-    'progress': {'exc': 'edit', 'plan': None},
+    'note':     {'exc': 'edit', 'plan': 'plan_edit'},
+    'progress': {'exc': 'edit', 'plan': 'plan_edit'},
     # 转派=把待办交给别人，属派活，按用户管理权限（管理员级）收口
     'owner':    {'exc': 'users', 'plan': 'users'},
 }
@@ -209,7 +209,7 @@ def batch(c, user, action, items, value, today=None):
         need = ACTION_PERM[action][kind]
         if need is None:
             failed.append({'kind': kind, 'id': rid, 'owner': own,
-                           'error': '计划明细没有「%s」列' % ('进展' if action == 'progress' else '备注')})
+                           'error': '该来源不支持「%s」' % ACTION_NAME[action]})
             continue
         if not perms.get(need):
             failed.append({'kind': kind, 'id': rid, 'owner': own,
@@ -228,15 +228,24 @@ def batch(c, user, action, items, value, today=None):
             col = FIELD_MAP[action][kind]
             if action in ('progress', 'note'):
                 # 追加而非覆盖：多人多次写进展时不能踩掉前面的话
+                tbl = 'exceptions' if kind == 'exc' else 'plan_items'
                 sel_col = 'progress' if action == 'progress' else 'note'
-                cur = c.execute('SELECT %s FROM exceptions WHERE id=?' % sel_col, (rid,)).fetchone()
+                cur = c.execute('SELECT %s FROM %s WHERE id=?' % (sel_col, tbl), (rid,)).fetchone()
                 base = norm(cur[0]) if cur else ''
-                patch = {col: (base + '；' + value).strip('；')}
-                errs = exc.validate(patch, partial=True)
-                if errs:
-                    failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
-                    continue
-                exc.update_row(c, rid, patch, me or '待办批量', 'todo-' + exc.now().replace(' ', '_'))
+                val = (base + '；' + value).strip('；')
+                if kind == 'exc':
+                    errs = exc.validate({col: val}, partial=True)
+                    if errs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
+                        continue
+                    exc.update_row(c, rid, {col: val}, me or '待办批量',
+                                   'todo-' + exc.now().replace(' ', '_'))
+                else:
+                    row, perrs, _ = plan.update_item(c, rid, {col: val}, me or '待办批量',
+                                                     allow_partial_exc=True)
+                    if perrs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(perrs)})
+                        continue
             elif action == 'due':
                 errs = exc.validate({col: value}, partial=True) if kind == 'exc' else []
                 if kind == 'exc':

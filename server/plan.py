@@ -9,14 +9,22 @@ import io, time
 from datetime import date
 from server import exc
 
-FIELDS = ['项目号', '管段号', '计划完成日期', '实际完成日期', '主管', '异常大类', '异常小类', '异常描述']
-COLS = ['project_no', 'pipe_no', 'plan_date', 'actual_date', 'supervisor', 'cat1', 'cat2', 'descr']
+FIELDS = ['项目号', '管段号', '计划完成日期', '实际完成日期', '主管',
+          '异常大类', '异常小类', '异常描述', '进展', '备注']
+# 业务列 / 系统列分开：业务列要出现在表单、导入、导出里，系统列只在库里
+BIZ = ['project_no', 'pipe_no', 'plan_date', 'actual_date', 'supervisor',
+       'cat1', 'cat2', 'descr', 'progress', 'note']
+SYS = ['exc_id', 'exc_synced_at', 'creator', 'created_at', 'updated_at']
+COLS = BIZ
 REQUIRED = ['项目号', '管段号', '计划完成日期', '主管']
 F2K = dict(zip(FIELDS, COLS))
+# 读取列清单只留一份：增列时改这里，四处查询自动跟随（原先硬编码四份，改名必踩漏）
+SEL = 'id,' + ','.join(BIZ + SYS)
 
 XLSX_WIDTHS = {
     '序号': 8, '项目号': 14, '管段号': 18, '计划完成日期': 14, '实际完成日期': 14,
     '主管': 11, '异常大类': 11, '异常小类': 14, '异常描述': 30,
+    '进展': 28, '备注': 24,
     '履约状态': 11, '偏差(天)': 10, '关联异常ID': 12,
 }
 
@@ -71,6 +79,8 @@ CREATE TABLE IF NOT EXISTS plan_items(
  cat1 TEXT DEFAULT '',
  cat2 TEXT DEFAULT '',
  descr TEXT DEFAULT '',
+ progress TEXT DEFAULT '',
+ note TEXT DEFAULT '',
  exc_id INTEGER,
  exc_synced_at TEXT DEFAULT '',
  creator TEXT DEFAULT '',
@@ -80,14 +90,23 @@ CREATE INDEX IF NOT EXISTS idx_plan_key ON plan_items(project_no, pipe_no, plan_
 CREATE INDEX IF NOT EXISTS idx_plan_uniq ON plan_items(pipe_no, supervisor);
 CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(plan_date);
 ''')
+    migrate_plan_cols(c)
     c.commit()
 
 
+def migrate_plan_cols(c):
+    """幂等补列：建库早于「进展/备注」的老库没有这两列，补上后待办工作台才能写计划侧。"""
+    have = {r[1] for r in c.execute('PRAGMA table_info(plan_items)').fetchall()}
+    added = []
+    for col in ('progress', 'note'):
+        if col not in have:
+            c.execute("ALTER TABLE plan_items ADD COLUMN %s TEXT DEFAULT ''" % col)
+            added.append(col)
+    return added
+
+
 def row_to_dict(r):
-    d = dict(zip(
-        ['id'] + COLS + ['exc_id', 'exc_synced_at', 'creator', 'created_at', 'updated_at'],
-        r,
-    ))
+    d = dict(zip(['id'] + BIZ + SYS, r))
     d['plan_status'] = derive_status(d['plan_date'], d['actual_date'])
     d['delay_days'] = calc_delay(d['plan_date'], d['actual_date'])
     return d
@@ -95,9 +114,7 @@ def row_to_dict(r):
 
 def all_rows(c, q=''):
     rs = [row_to_dict(r) for r in c.execute(
-        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
-        'exc_id,exc_synced_at,creator,created_at,updated_at '
-        'FROM plan_items ORDER BY plan_date DESC, id DESC'
+        'SELECT ' + SEL + ' FROM plan_items ORDER BY plan_date DESC, id DESC'
     ).fetchall()]
     for i, r in enumerate(rs, start=1):
         r['seq'] = i
@@ -227,18 +244,15 @@ def create_item(c, rec, who):
     adate = exc.date10(rec.get('实际完成日期')) if norm(rec.get('实际完成日期')) else ''
     ts = now()
     cur = c.execute(
-        'INSERT INTO plan_items(project_no,pipe_no,plan_date,actual_date,supervisor,'
-        'cat1,cat2,descr,exc_id,exc_synced_at,creator,created_at,updated_at) '
-        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO plan_items(' + ','.join(BIZ) + ',creator,created_at,updated_at) '
+        'VALUES(' + ','.join('?' * (len(BIZ) + 3)) + ')',
         (norm(rec.get('项目号')), norm(rec.get('管段号')), pdate, adate,
          norm(rec.get('主管')), norm(rec.get('异常大类')), norm(rec.get('异常小类')),
-         norm(rec.get('异常描述')), None, '', who, ts, ts),
+         norm(rec.get('异常描述')), norm(rec.get('进展')), norm(rec.get('备注')), who, ts, ts),
     )
     pid = cur.lastrowid
     row = row_to_dict(c.execute(
-        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
-        'exc_id,exc_synced_at,creator,created_at,updated_at FROM plan_items WHERE id=?',
-        (pid,),
+        'SELECT ' + SEL + ' FROM plan_items WHERE id=?', (pid,),
     ).fetchone())
     eid, act = sync_to_exception(c, row, who)
     row['exc_id'] = eid
@@ -247,11 +261,7 @@ def create_item(c, rec, who):
 
 
 def update_item(c, pid, patch, who, allow_partial_exc=True):
-    r = c.execute(
-        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
-        'exc_id,exc_synced_at,creator,created_at,updated_at FROM plan_items WHERE id=?',
-        (pid,),
-    ).fetchone()
+    r = c.execute('SELECT ' + SEL + ' FROM plan_items WHERE id=?', (pid,)).fetchone()
     if not r:
         return None, ['计划记录不存在'], 'none'
     base = row_to_dict(r)
@@ -268,16 +278,14 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
     pdate = exc.date10(merged['计划完成日期']) or merged['计划完成日期']
     adate = exc.date10(merged['实际完成日期']) if norm(merged['实际完成日期']) else ''
     ts = now()
-    c.execute(
-        'UPDATE plan_items SET project_no=?,pipe_no=?,plan_date=?,actual_date=?,'
-        'supervisor=?,cat1=?,cat2=?,descr=?,updated_at=? WHERE id=?',
-        (merged['项目号'], merged['管段号'], pdate, adate, merged['主管'],
-         merged['异常大类'], merged['异常小类'], merged['异常描述'], ts, pid),
-    )
+    sets = ['project_no=?', 'pipe_no=?', 'plan_date=?', 'actual_date=?', 'supervisor=?',
+            'cat1=?', 'cat2=?', 'descr=?', 'progress=?', 'note=?', 'updated_at=?']
+    c.execute('UPDATE plan_items SET ' + ','.join(sets) + ' WHERE id=?',
+              (merged['项目号'], merged['管段号'], pdate, adate, merged['主管'],
+               merged['异常大类'], merged['异常小类'], merged['异常描述'],
+               merged['进展'], merged['备注'], ts, pid))
     row = row_to_dict(c.execute(
-        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
-        'exc_id,exc_synced_at,creator,created_at,updated_at FROM plan_items WHERE id=?',
-        (pid,),
+        'SELECT ' + SEL + ' FROM plan_items WHERE id=?', (pid,),
     ).fetchone())
     eid, act = sync_to_exception(c, row, who)
     row['exc_id'] = eid
@@ -394,20 +402,25 @@ def build_export_xlsx(rows):
         exc._safe_xlsx_cell(r.get('cat1', '')),
         exc._safe_xlsx_cell(r.get('cat2', '')),
         exc._safe_xlsx_cell(r.get('descr', '')),
+        exc._safe_xlsx_cell(r.get('progress', '')),
+        exc._safe_xlsx_cell(r.get('note', '')),
         exc._safe_xlsx_cell(r.get('plan_status', '')),
         exc._safe_xlsx_cell(r.get('delay_days', '')),
         exc._safe_xlsx_cell(r.get('exc_id') or ''),
     ] for r in rows]
-    xml = exc.sheet_xml(head, vals, XLSX_WIDTHS, autofilter='A1:L%d' % (len(vals) + 1))
+    xml = exc.sheet_xml(head, vals, XLSX_WIDTHS,
+                        autofilter='A1:%s%d' % (chr(64 + len(head)), len(vals) + 1))
     return exc.make_xlsx([('计划明细', xml)])
 
 
 def build_template_xlsx(c=None):
     head = ['序号'] + FIELDS
-    # 序号(A) 项目号(B) 管段号(C) 计划完成日期(D) 实际完成日期(E) 主管(F) 异常大类(G) 异常小类(H) 异常描述(I)
-    xml = exc.sheet_xml(head, [], XLSX_WIDTHS, autofilter='A1:I1', dv_col='G', dv_items=exc.CAT1)
+    # 序号(A) 项目号(B) 管段号(C) 计划完成日期(D) 实际完成日期(E) 主管(F)
+    # 异常大类(G) 异常小类(H) 异常描述(I) 进展(J) 备注(K)
+    xml = exc.sheet_xml(head, [], XLSX_WIDTHS,
+                        autofilter='A1:%s1' % chr(64 + len(head)), dv_col='G', dv_items=exc.CAT1)
     notes = [
-        ['用法', '在「计划明细」表填数据行；表头 9 列（含序号），勿增删或改名'],
+        ['用法', '在「计划明细」表填数据行；表头 %d 列（含序号），勿增删或改名' % (len(FIELDS) + 1)],
         ['必填列', ' / '.join(REQUIRED)],
         ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
         ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],

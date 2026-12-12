@@ -170,11 +170,22 @@ def main():
           isolated and isolated['progress'] == '已催料；已到货' and isolated['note'] == '等甲方确认',
           dict(isolated) if isolated else None)
 
-    # 6) 计划没有进展/备注列：该来源明确失败，不静默跳过
+    # 6) 计划侧也有进展/备注（与异常同口径，待办页不该分来源区别对待）
     kp, ip = ids_of('PA-1')
-    r6 = todo.batch(c, can, 'progress', [{'kind': kp, 'id': ip}], '不该生效')
-    check('计划无进展列时逐条报明原因', r6['ok'] == 0 and '没有「进展」列' in r6['failed'][0]['error'], r6)
-    check('计划进展未被误写', db1('SELECT supervisor FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '甲')
+    r6 = todo.batch(c, can, 'progress', [{'kind': kp, 'id': ip}], '管材已到场')
+    r6b = todo.batch(c, can, 'note', [{'kind': kp, 'id': ip}], '等甲方确认')
+    check('计划侧批量写进展/备注成功', r6['ok'] == 1 and r6b['ok'] == 1, [r6, r6b])
+    c3 = sqlite3.connect(os.path.join(tmp, 't.db'))
+    c3.row_factory = sqlite3.Row
+    pv = c3.execute('SELECT progress, note FROM plan_items WHERE pipe_no=?', ('PA-1',)).fetchone()
+    c3.close()
+    check('计划侧进展备注已落库(独立连接可见)',
+          pv and pv['progress'] == '管材已到场' and pv['note'] == '等甲方确认',
+          dict(pv) if pv else None)
+    # 再追加一次：计划侧同样是续写，不是覆盖
+    todo.batch(c, can, 'progress', [{'kind': kp, 'id': ip}], '已开焊')
+    check('计划侧进展续写不覆盖',
+          db1('SELECT progress FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '管材已到场；已开焊')
 
     # 7) 批量改截止日期（两侧列名不同，走同一动作）
     r7 = todo.batch(c, can, 'due', [{'kind': kk, 'id': ii}, {'kind': kp, 'id': ip}], '2027-01-15')

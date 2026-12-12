@@ -1,5 +1,5 @@
 {
-  "api_version": "1.4.0",
+  "api_version": "1.4.1",
   "base": "/api",
   "note": "WorkBuddy 开启云服务后由云函数或 Node.js 服务端实现这些接口；数据库用 PostgreSQL，行级权限用 RLS 以 SQL 显式定义。",
   "auth": {
@@ -360,7 +360,7 @@
     {
       "method": "GET",
       "path": "/api/plan/meta",
-      "desc": "计划元数据：字段/必填/异常大类枚举/规范映射"
+      "desc": "计划元数据：字段/必填/异常大类枚举/规范映射（字段含进展、备注）"
     },
     {
       "method": "GET",

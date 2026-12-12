@@ -139,7 +139,7 @@
     {k: 'ops', n: '操作', w: 118},
   ];
 
-  // 行内单元格：有权限时是真输入框；计划侧没有的列显示「—」而不是假输入框
+  // 行内单元格：有权限时是真输入框；服务端未下发该列时显示「—」而不是假输入框
   function cellInput(it, field, type) {
     const col = (it.keys || {})[field];
     if (!col) return '<span class="todo-na" title="该来源没有这一列">—</span>';
@@ -314,8 +314,8 @@
   /* ---------- 批量编辑弹窗（改期 / 追加进展 / 追加备注 / 转派） ---------- */
   const BATCH_ACTIONS = [
     {v: 'due', n: '改截止日期（覆盖）', hint: '两条来源都改：异常改「要求完成日期」，计划改「计划完成日期」', type: 'date'},
-    {v: 'progress', n: '追加进展（不动原文）', hint: '只在异常侧生效；写入时追加到末尾，多人续写不会互相覆盖', type: 'text'},
-    {v: 'note', n: '追加备注（不动原文）', hint: '只在异常侧生效；追加到备注末尾', type: 'text'},
+    {v: 'progress', n: '追加进展（不动原文）', hint: '异常与计划都写各自表的「进展」；追加到末尾，多人续写不会互相覆盖', type: 'text'},
+    {v: 'note', n: '追加备注（不动原文）', hint: '异常与计划都写各自表的「备注」；追加到末尾', type: 'text'},
     {v: 'owner', n: '转派负责人', hint: '异常改「解决人」、计划改「主管」；需用户管理权限，撞唯一键会被拒', type: 'text', need: 'owner'},
   ];
   function openBatchModal() {
