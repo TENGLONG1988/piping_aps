@@ -610,18 +610,33 @@
       <div><h1>我的待办</h1></div>
       <div class="exc-who">
         <div class="todo-tools">
+          <input id="todoQ" class="todo-q" placeholder="搜索 管段号 / 标题 / 负责人" autocomplete="off">
           <select id="todoKind"><option value="">全部类型</option><option value="exc">异常</option><option value="plan">计划</option></select>
           <select id="todoScope" title="仅管理员可切换"><option value="mine">只看我的</option><option value="all">全部人</option></select>
+          <label class="todo-chk"><input type="checkbox" id="todoLateOnly">只看逾期</label>
+          <button class="btn" id="todoExport">导出</button>
           <button class="btn" id="todoRefresh">刷新</button>
         </div>
       </div>
     </header>
     <section class="view">
       <div class="panel">
-        <div class="panel-head"><h2>待处理事项</h2><span class="panel-note" id="todoNote">异常按「解决人」、计划按「主管」汇总到本人名下；非管理员只能处理自己的待办</span></div>
+        <div class="panel-head"><h2>待处理事项</h2><span class="panel-note" id="todoNote">异常按「解决人」、计划按「主管」汇总到本人名下；截止/进展/备注可直接在表格里改</span></div>
         <div class="panel-body">
           <div class="todo-sum" id="todoSum"></div>
-          <div class="todo-list" id="todoList"></div>
+          <div class="todo-batch" id="todoBatch">
+            <label class="todo-selall"><input type="checkbox" id="todoSelAll">全选</label>
+            <span class="todo-selinfo" id="todoSelInfo">未选择</span>
+            <span class="todo-bsep"></span>
+            <label class="todo-donewrap">完成日期<input type="date" id="todoDoneDate"></label>
+            <button class="btn btn-primary" id="todoBatchDone">批量完成</button>
+            <button class="btn" id="todoBatchEdit">批量编辑…</button>
+            <button class="btn" id="todoBatchClear">清空选择</button>
+            <span class="todo-batchmsg" id="todoBatchMsg"></span>
+          </div>
+          <div class="todo-gridwrap">
+            <table class="todo-grid" id="todoGrid"><tbody><tr><td class="todo-empty">加载中…</td></tr></tbody></table>
+          </div>
         </div>
       </div>
     </section>

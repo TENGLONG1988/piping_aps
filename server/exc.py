@@ -477,6 +477,38 @@ def update_row(c, rid, patch, who, batch, log=True):
     c.execute(UPD, to_row(merged, base=base) + (rid,))
     return n
 
+def close_rows(c, ids, who, done_date='', note='', remark='', owner=''):
+    """关闭一批异常，返回实际关闭条数（已有关闭日期的跳过，不覆盖历史）。
+
+    单一实现：/api/exc/close 与待办批量完成都走这里，避免两处口径漂移。
+    note 追加到「进展」、remark 追加到「备注」、owner 改「解决人」，均用分号续写。
+    不提交事务，由调用方统一 commit。
+    """
+    ids = [int(i) for i in ids]
+    if not ids:
+        return 0
+    qs = ','.join('?' * len(ids))
+    rows = c.execute('SELECT * FROM exceptions WHERE id IN (%s)' % qs, ids).fetchall()
+    done_date = norm(done_date) or now()[:10]
+    note, remark, owner = norm(note), norm(remark), norm(owner)
+    n = 0
+    rbatch = 'close-' + now().replace(' ', '_')
+    for r in rows:
+        base = row_to_dict(r)
+        if base.get('done_date'):
+            continue
+        patch = {'实际完成日期': done_date}
+        if note:
+            patch['进展'] = (norm(base.get('progress', '')) + '；' + note).strip('；')
+        if remark:
+            patch['备注'] = (norm(base.get('note', '')) + '；' + remark).strip('；')
+        if owner:
+            patch['解决人'] = owner
+        update_row(c, r[0], patch, who, rbatch)
+        n += 1
+    return n
+
+
 def revert_batch(c, batch, who):
     """按批次回退: 每条记录的每个字段回到该批次内最早的 old 值。
     回退动作本身以新批次 revert-<ts> 留痕, 可再次撤销。

@@ -757,27 +757,66 @@ table.exc-grid {
 .todo-kpi.bad{color:#F53F3F;border-color:rgba(245,63,63,.35);background:rgba(245,63,63,.06)}
 .todo-kpi.bad b{color:#F53F3F}
 .todo-kpi-note{font-size:12px;color:var(--ink-3);margin-left:auto}
-.todo-list{display:flex;flex-direction:column;gap:10px}
-.todo-card{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;
-  border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surface);
-  border-left:3px solid var(--blue)}
-.todo-card.late{border-left-color:#F53F3F;background:rgba(245,63,63,.03)}
-.todo-main{min-width:0;flex:1 1 auto}
-.todo-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.todo-kind{font-size:11px;padding:2px 8px;border-radius:999px;font-weight:600;flex-shrink:0}
+.todo-tools .todo-q{width:210px}
+.todo-chk{display:inline-flex;align-items:center;gap:5px;font-size:13px;color:var(--ink-2);cursor:pointer;white-space:nowrap}
+.todo-chk input{accent-color:var(--blue)}
+
+/* 批量操作条：常驻一行，选不选都看得见（隐藏的批量功能等于没有） */
+.todo-batch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;margin-bottom:10px;
+  border:1px solid var(--line);border-radius:9px;background:var(--bg-soft,rgba(148,163,184,.08))}
+.todo-selall{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+.todo-selall input{accent-color:var(--blue)}
+.todo-selinfo{font-size:12px;color:var(--ink-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.todo-bsep{width:1px;height:18px;background:var(--line);display:inline-block}
+.todo-donewrap{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--ink-3)}
+.todo-donewrap input[type=date]{border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:13px;
+  background:var(--surface);color:var(--ink)}
+.todo-batchmsg{font-size:12px;color:var(--ink-2);flex:1 1 200px;min-width:0}
+.todo-bmsg-detail{display:block;color:#F53F3F;margin-top:2px;line-height:1.4}
+
+/* 待办表格：紧凑行高 + 吸顶表头，横向上可滚动不挤压列宽 */
+.todo-gridwrap{overflow:auto;max-height:calc(100vh - 300px);border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.todo-grid{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px;table-layout:fixed}
+.todo-grid th{position:sticky;top:0;z-index:2;background:var(--bg-soft,rgba(148,163,184,.1));
+  font-size:12px;font-weight:600;color:var(--ink-2);text-align:left;padding:8px 8px;
+  border-bottom:1px solid var(--line);white-space:nowrap}
+.todo-grid td{padding:5px 8px;border-bottom:1px solid var(--line-soft,rgba(148,163,184,.22));
+  vertical-align:middle;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2)}
+.todo-grid tbody tr:hover td{background:rgba(37,99,235,.04)}
+.todo-grid tr.late td{background:rgba(245,63,63,.035)}
+.todo-grid tr.late:hover td{background:rgba(245,63,63,.07)}
+.todo-grid .c-sel{text-align:center}
+.todo-grid .c-sel input{accent-color:var(--blue);cursor:pointer}
+.todo-grid .c-seq{color:var(--ink-4,#94A3B8);font-variant-numeric:tabular-nums}
+.todo-grid .c-pipe{font-family:var(--font-mono,Menlo,Consolas,monospace);font-size:12px;color:var(--ink)}
+.todo-grid .c-title{color:var(--ink);font-weight:500}
+.todo-grid .c-cat{color:var(--ink-3)}
+.todo-grid .c-ops{text-align:right;white-space:nowrap}
+.todo-grid .c-ops .btn + .btn{margin-left:5px}
+.todo-late{color:#F53F3F;font-weight:600;font-variant-numeric:tabular-nums}
+.todo-na{color:var(--ink-4,#94A3B8)}
+.todo-ro{color:var(--ink-2)}
+.todo-kind{font-size:11px;padding:1px 7px;border-radius:999px;font-weight:600;display:inline-block}
 .todo-kind.exc{color:#F53F3F;background:rgba(245,63,63,.1)}
 .todo-kind.plan{color:#00A870;background:rgba(0,168,112,.1)}
-.todo-title{font-size:14px;font-weight:600;color:var(--ink);min-width:0;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
-.todo-meta{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--ink-3);margin-top:6px}
-.todo-meta span{white-space:nowrap}
-.todo-due.bad{color:#F53F3F;font-weight:600}
-.todo-sub{font-size:12px;color:var(--ink-2);margin-top:6px;line-height:1.5;
-  overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.todo-ops{display:flex;gap:8px;flex-shrink:0;align-items:center}
-.todo-empty{padding:28px 8px;text-align:center;color:var(--ink-3);font-size:13px}
-@media (max-width:700px){
-  .todo-card{flex-direction:column;gap:10px}
-  .todo-ops{width:100%;justify-content:flex-end}
-  .todo-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+/* 行内编辑：常态像正文，悬停/聚焦才显出输入框 */
+.todo-grid input.todo-cell{width:100%;font:inherit;color:inherit;background:transparent;
+  border:1px solid transparent;border-radius:5px;padding:3px 5px;box-sizing:border-box;min-width:0}
+.todo-grid input.todo-cell:hover{border-color:var(--line);background:#fff}
+.todo-grid input.todo-cell:focus{border-color:var(--blue,#2B7FFF);background:#fff;outline:none;
+  box-shadow:0 0 0 3px var(--blue-ring,rgba(43,127,255,.16))}
+.todo-grid input.todo-cell:disabled{opacity:.6}
+.todo-empty{padding:28px 8px;text-align:center;color:var(--ink-3);font-size:13px;white-space:normal}
+@media (max-width:900px){
+  .todo-tools .todo-q{width:150px}
+  .todo-gridwrap{max-height:calc(100vh - 260px)}
+}
+/* 窄屏（手机看板）：留 勾选/管段号/标题/截止/进展/操作，其余列隐藏，
+   不把 1300px 宽的表格硬塞进 375px 屏里 */
+@media (max-width:760px){
+  .todo-grid .c-seq,.todo-grid .c-proj,.todo-grid .c-cat,.todo-grid .c-note{display:none}
+  .todo-grid th:nth-child(1){width:34px} .todo-grid th:nth-child(5){width:96px}
+  .todo-grid th:nth-child(6){width:auto}
+  .todo-batch{gap:7px}
+  .todo-batchmsg{flex:1 1 100%}
 }

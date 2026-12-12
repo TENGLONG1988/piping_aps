@@ -379,6 +379,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({'ok': True,
                                            'user': {'name': user.get('name'), 'role': user.get('role')},
                                            **data})
+                if p == '/api/todo/export':
+                    # 导出与页面同一口径：直接走 todo.collect，不另写筛选
+                    scope = (q.get('scope') or [None])[0] or None
+                    kind = (q.get('kind') or [''])[0]
+                    data = todo.collect(c, user, scope)
+                    items = [i for i in data['items'] if not kind or i['kind'] == kind]
+                    return self.send_xlsx(todo.build_export_xlsx(items), '我的待办.xlsx')
                 return self.send_json({'error': '未知接口 ' + p}, 404)
             finally:
                 c.close()
@@ -457,6 +464,24 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     traceback.print_exc()
                     return self.send_json({'error': str(e)}, 500)
+                finally:
+                    c.close()
+            if u.path == '/api/todo/batch':
+                c = db()
+                try:
+                    user = self.sess_user(c)
+                    if not user:
+                        return self.send_json({'ok': False, 'error': '请先登录后处理待办'}, 401)
+                    b = self.body_json()
+                    try:
+                        r = todo.batch(c, user, b.get('action'), b.get('items') or [],
+                                       b.get('value'), today=exc.now()[:10])
+                    except ValueError as e:
+                        return self.send_json({'ok': False, 'error': str(e)}, 400)
+                    return self.send_json({'ok': True, **r})
+                except Exception as e:
+                    traceback.print_exc()
+                    return self.send_json({'ok': False, 'error': str(e)}, 500)
                 finally:
                     c.close()
             return self.api_post(u.path)
@@ -661,29 +686,11 @@ class Handler(BaseHTTPRequestHandler):
                 ids = _safe_int_ids(b.get('ids', []))
             except ValueError as e:
                 return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
-            note, solver = exc.norm(b.get('note')), exc.norm(b.get('owner'))
-            remark = exc.norm(b.get('remark'))
-            done_date = exc.norm(b.get('done_date')) or exc.now()[:10]
             deny = self.owner_guard(user, self.exc_owners(c, ids), 'exc')
             if deny:
                 return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
-            qs = ','.join('?' * len(ids))
-            rows = c.execute('SELECT * FROM exceptions WHERE id IN (%s)' % qs, ids).fetchall()
-            n = 0
-            rbatch = 'close-' + exc.now().replace(' ', '_')
-            for r in rows:
-                base = exc.row_to_dict(r)
-                if base.get('done_date'):
-                    continue
-                patch = {'实际完成日期': done_date}
-                if note:
-                    patch['进展'] = (exc.norm(base.get('progress', '')) + '；' + note).strip('；')
-                if remark:
-                    patch['备注'] = (exc.norm(base.get('note', '')) + '；' + remark).strip('；')
-                if solver:
-                    patch['解决人'] = solver
-                exc.update_row(c, r[0], patch, who, rbatch)
-                n += 1
+            n = exc.close_rows(c, ids, who, exc.norm(b.get('done_date')),
+                               note=b.get('note'), remark=b.get('remark'), owner=b.get('owner'))
             c.commit()
             return self.send_json({'ok': True, 'closed': n})
         if p == '/api/exc/delete':
@@ -775,11 +782,7 @@ class Handler(BaseHTTPRequestHandler):
             deny = self.owner_guard(user, self.plan_owners(c, ids), 'plan')
             if deny:
                 return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
-            n = 0
-            for pid in ids:
-                row, errs, _ = plan.update_item(c, pid, {'实际完成日期': adate}, who, allow_partial_exc=True)
-                if row and not errs:
-                    n += 1
+            n = plan.complete_rows(c, ids, who, adate)
             return self.send_json({'ok': True, 'completed': n, 'actual_date': adate})
         if p == '/api/plan/import':
             ok, updated, synced, fail, upd_rows = plan.bulk_insert(c, b.get('recs') or [], who)

@@ -1,5 +1,5 @@
 {
-  "api_version": "1.3.1",
+  "api_version": "1.4.0",
   "base": "/api",
   "note": "WorkBuddy 开启云服务后由云函数或 Node.js 服务端实现这些接口；数据库用 PostgreSQL，行级权限用 RLS 以 SQL 显式定义。",
   "auth": {
@@ -373,6 +373,25 @@
       "desc": "个人待办汇总：异常（解决人=我，未完成）+ 计划（主管=我，未完成），支持 scope=all（仅管理员）；未登录 401"
     },
     {
+      "method": "POST",
+      "path": "/api/todo/batch",
+      "desc": "批量处理待办：complete/due/progress/note/owner 五种动作，逐条独立裁决（权限→归属→写），返回成功计数与逐条失败原因",
+      "body": [
+        "action",
+        "items",
+        "value"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/todo/export",
+      "desc": "导出当前待办清单 xlsx（与页面同口径，支持 scope/kind 筛选）",
+      "query": [
+        "scope",
+        "kind"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/api/plan/export",
       "desc": "导出计划明细 xlsx"
@@ -494,7 +513,7 @@
     {
       "id": "todo",
       "name": "我的待办",
-      "desc": "右上角角标显示本人待办数；汇总异常与计划待办，可直接关闭异常/标记计划完成；管理员可看全部"
+      "desc": "右上角角标显示本人待办数；待办工作台为可编辑表格（截止/进展/备注行内改）+ 批量完成/批量改期/批量追加进展备注/批量转派 + 导出 xlsx；管理员可看全部"
     }
   ]
 }

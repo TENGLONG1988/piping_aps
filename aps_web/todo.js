@@ -1,13 +1,23 @@
-/* 我的待办：按登录人汇总异常（解决人=我，未完成）+ 计划（主管=我，未完成）。
-   数据口径由 server/todo.py 单一实现在服务端裁定，前端只做展示与处理动作。
-   写操作仍走 /api/exc/close、/api/plan/complete，归属校验由服务端裁决（非管理员只能处理自己的）。 */
+/* 我的待办工作台：按登录人汇总异常（解决人=我，未完成）+ 计划（主管=我，未完成）。
+   数据口径由 server/todo.py 单一实现在服务端裁定；字段映射也由服务端下发（item.keys），
+   前端只是「按服务端给的列名写回」，不自己猜哪条来源对应哪个列。
+   写操作：
+   - 行内编辑（截止/进展/备注）= 覆盖这一格，走各自模块的 update 接口；
+   - 批量动作 = /api/todo/batch 逐条独立裁决，成功计数 + 逐条失败原因；
+   - 批量「写进展/备注」是追加（多人续写不能互相覆盖），行内编辑是覆盖。
+   权限与归属一律服务端裁决，前端只按权限显隐按钮。 */
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
     c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const ST = {items: [], counts: null, scope: 'mine', kind: '', ready: false, scopeChosen: false};
+  const ST = {items: [], counts: null, scope: 'mine', kind: '', q: '', lateOnly: false,
+              ready: false, scopeChosen: false, sel: new Set(), busy: false};
   const KIND_NAME = {exc: '异常', plan: '计划'};
+  // 动作 → 需要的权限类目（与 server/todo.py ACTION_PERM 同口径，仅用于按钮显隐）
+  const NEED = {complete: {exc: 'close', plan: 'plan_edit'},
+                edit: {exc: 'edit', plan: 'plan_edit'},
+                owner: {exc: 'users', plan: 'users'}};
 
   async function api(path, body) {
     const opt = body === undefined ? {} :
@@ -27,9 +37,7 @@
     t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
     setTimeout(() => t.className = 'toast', 2600);
   }
-  function perm(k) {
-    return excApi() ? EXC.perm(k) : false;
-  }
+  function perm(k) { return excApi() ? EXC.perm(k) : false; }
   const today = () => {
     const d = new Date(), p = x => String(x).padStart(2, '0');
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
@@ -40,15 +48,8 @@
     if (isNaN(d1) || isNaN(d2)) return null;
     return Math.round((d2 - d1) / 86400000);
   }
-  function dueText(it) {
-    if (!it.due) return '无截止日期';
-    const n = dayDiff(today(), it.due);
-    if (n === null) return '截止 ' + it.due;
-    if (n < 0) return '截止 ' + it.due + '（逾期 ' + (-n) + ' 天）';
-    if (n === 0) return '今天到期';
-    if (n === 1) return '明天到期';
-    return '还剩 ' + n + ' 天';
-  }
+  const keyOf = it => it.kind + ':' + it.id;
+  const selItems = () => ST.items.filter(it => ST.sel.has(keyOf(it)));
 
   /* ---------- 数据 ---------- */
   async function fetchList() {
@@ -61,6 +62,9 @@
     ST.counts = j.counts || {total: 0};
     ST.scope = j.scope || 'mine';
     ST.ready = true;
+    // 选中的记录若已不在列表（被别人关了/被自己处理了）→ 清理，避免批量写成幽灵 id
+    const alive = new Set(ST.items.map(keyOf));
+    Array.from(ST.sel).forEach(k => { if (!alive.has(k)) ST.sel.delete(k); });
     return j;
   }
 
@@ -87,7 +91,7 @@
     render();
   }
 
-  /* ---------- 渲染 ---------- */
+  /* ---------- 汇总 ---------- */
   function renderSummary() {
     const el = $('todoSum'); if (!el) return;
     const c = ST.counts || {total: 0, exc: 0, plan: 0, overdue: 0};
@@ -98,60 +102,264 @@
       '<span class="todo-kpi' + (c.overdue ? ' bad' : '') + '">已逾期 <b>' + (c.overdue || 0) + '</b></span>' +
       '<span class="todo-kpi-note">' + (ST.scope === 'all' ? '当前显示：全部人员' : '当前显示：仅本人') + '</span>';
   }
-  function card(it) {
-    const late = it.due && it.due < today();
-    const kindBtn = it.kind === 'exc'
-      ? (perm('close') ? '关闭' : '')
-      : (perm('plan_edit') ? '完成' : '');
-    const statusCls = it.status === '已关闭' ? 'closed' : (late ? 'late' : 'wait');
-    return '<div class="todo-card' + (late ? ' late' : '') + '" data-kind="' + esc(it.kind) + '">' +
-      '<div class="todo-main">' +
-        '<div class="todo-top">' +
-          '<span class="todo-kind ' + esc(it.kind) + '">' + (KIND_NAME[it.kind] || '') + '</span>' +
-          '<span class="todo-title">' + esc(it.title || '（无描述）') + '</span>' +
-          '<span class="exc-status ' + statusCls + '">' + esc(it.status || '') + '</span>' +
-        '</div>' +
-        '<div class="todo-meta">' +
-          (it.project ? '<span>' + esc(it.project) + '</span>' : '') +
-          (it.pipe_no ? '<span>管段 ' + esc(it.pipe_no) + '</span>' : '') +
-          (it.cat ? '<span>' + esc(it.cat) + '</span>' : '') +
-          (it.owner ? '<span>负责人 ' + esc(it.owner) + '</span>' : '') +
-          '<span class="todo-due' + (late ? ' bad' : '') + '">' + esc(dueText(it)) + '</span>' +
-        '</div>' +
-        (it.progress || it.note
-          ? '<div class="todo-sub">' + esc(it.progress || '') + (it.note ? '｜' + esc(it.note) : '') + '</div>'
-          : '') +
-      '</div>' +
-      '<div class="todo-ops">' +
-        (kindBtn ? '<button class="btn btn-primary todo-done" data-id="' + esc(it.id) + '" data-kind="' +
-          esc(it.kind) + '">' + kindBtn + '</button>' : '') +
-        '<button class="btn todo-open" data-kind="' + esc(it.kind) + '" data-pipe="' +
-          esc(it.pipe_no) + '">明细</button>' +
-      '</div>' +
-    '</div>';
-  }
-  function render() {
-    const box = $('todoList'); if (!box) return;
-    const kind = ST.kind;
-    const list = ST.items.filter(it => !kind || it.kind === kind);
-    renderSummary();
-    if (!ST.ready) { box.innerHTML = '<div class="todo-empty">加载中…</div>'; return; }
-    if (!list.length) {
-      box.innerHTML = '<div class="todo-empty">' +
-        (ST.scope === 'all' ? '当前没有待办' : '你名下暂无待办（异常看解决人、计划看主管）') + '</div>';
-      return;
-    }
-    box.innerHTML = list.map(card).join('');
-    box.querySelectorAll('.todo-done').forEach(b =>
-      b.addEventListener('click', () => done(b.dataset.kind, b.dataset.id, b)));
-    box.querySelectorAll('.todo-open').forEach(b =>
-      b.addEventListener('click', () => openDetail(b.dataset.kind, b.dataset.pipe)));
+
+  /* ---------- 筛选 ---------- */
+  function visible() {
+    const q = (ST.q || '').trim().toLowerCase();
+    return ST.items.filter(it => {
+      if (ST.kind && it.kind !== ST.kind) return false;
+      if (ST.lateOnly && !(it.due && it.due < today())) return false;
+      if (!q) return true;
+      return [it.pipe_no, it.title, it.owner, it.project, it.cat]
+        .some(v => String(v || '').toLowerCase().indexOf(q) >= 0);
+    });
   }
 
-  /* ---------- 处理动作 ---------- */
+  /* ---------- 表格 ---------- */
+  const COLS = [
+    {k: '_sel', n: '', w: 34},
+    {k: 'seq', n: '序号', w: 46},
+    {k: 'kind', n: '来源', w: 56},
+    {k: 'project', n: '项目号', w: 92},
+    {k: 'pipe_no', n: '管段号', w: 120},
+    {k: 'title', n: '标题', w: 220},
+    {k: 'cat', n: '分类', w: 120},
+    {k: 'owner', n: '负责人', w: 80},
+    {k: 'due', n: '截止日期', w: 118},
+    {k: 'late', n: '逾期', w: 76},
+    {k: 'progress', n: '进展（可改）', w: 168},
+    {k: 'note', n: '备注（可改）', w: 140},
+    {k: 'ops', n: '操作', w: 118},
+  ];
+
+  // 行内单元格：有权限时是真输入框；计划侧没有的列显示「—」而不是假输入框
+  function cellInput(it, field, type) {
+    const col = (it.keys || {})[field];
+    if (!col) return '<span class="todo-na" title="该来源没有这一列">—</span>';
+    const need = NEED.edit[it.kind];
+    const val = it[field] || '';
+    if (!perm(need)) {
+      return val ? '<span class="todo-ro" title="无「' + (it.kind === 'exc' ? '编辑明细' : '计划编辑') +
+        '」权限，只读">' + esc(val) + '</span>' : '<span class="todo-na">—</span>';
+    }
+    return '<input class="todo-cell" type="' + type + '" data-kind="' + esc(it.kind) +
+      '" data-id="' + esc(it.id) + '" data-field="' + esc(field) + '"' +
+      (type === 'date' ? ' value="' + esc(val) + '"' : ' value="' + esc(val) + '" placeholder="点此填写"') +
+      ' title="改完回车或点别处保存">';
+  }
+
+  function row(it, seq) {
+    const late = it.due && it.due < today();
+    const nd = late ? dayDiff(it.due, today()) : null;
+    const canDone = perm(NEED.complete[it.kind]);
+    return '<tr class="' + (late ? 'late' : '') + '" data-key="' + esc(keyOf(it)) + '">' +
+      '<td class="c-sel"><input type="checkbox" class="todo-cb" data-key="' + esc(keyOf(it)) + '"' +
+        (ST.sel.has(keyOf(it)) ? ' checked' : '') + '></td>' +
+      '<td class="c-seq">' + seq + '</td>' +
+      '<td><span class="todo-kind ' + esc(it.kind) + '">' + (KIND_NAME[it.kind] || '') + '</span></td>' +
+      '<td class="c-proj"><b>' + esc(it.project) + '</b></td>' +
+      '<td class="c-pipe">' + esc(it.pipe_no) + '</td>' +
+      '<td class="c-title" title="' + esc(it.title) + '">' + esc(it.title || '（无描述）') + '</td>' +
+      '<td class="c-cat" title="' + esc(it.cat) + '">' + esc(it.cat || '—') + '</td>' +
+      '<td>' + esc(it.owner || '—') + '</td>' +
+      '<td>' + cellInput(it, 'due', 'date') + '</td>' +
+      '<td class="c-late">' + (nd !== null ? '<span class="todo-late">逾期 ' + nd + ' 天</span>' : '<span class="todo-na">—</span>') + '</td>' +
+      '<td class="c-prog">' + cellInput(it, 'progress', 'text') + '</td>' +
+      '<td class="c-note">' + cellInput(it, 'note', 'text') + '</td>' +
+      '<td class="c-ops">' +
+        (canDone ? '<button class="btn btn-primary todo-done" data-kind="' + esc(it.kind) +
+          '" data-id="' + esc(it.id) + '" style="padding:2px 8px">' +
+          (it.kind === 'exc' ? '关闭' : '完成') + '</button>' : '<span class="ro-tag">只读</span>') +
+        '<button class="btn todo-open" data-kind="' + esc(it.kind) + '" data-pipe="' +
+          esc(it.pipe_no) + '" style="padding:2px 6px">明细</button>' +
+      '</td></tr>';
+  }
+
+  function render() {
+    renderSummary();
+    const box = $('todoGrid'); if (!box) return;
+    if (!ST.ready) { box.innerHTML = '<tbody><tr><td class="todo-empty">加载中…</td></tr></tbody>'; return; }
+    const list = visible();
+    if (!list.length) {
+      const why = ST.items.length ? '当前筛选条件下没有待办' :
+        (ST.scope === 'all' ? '当前没有待办' : '你名下暂无待办（异常看解决人、计划看主管）');
+      box.innerHTML = '<tbody><tr><td class="todo-empty">' + why + '</td></tr></tbody>';
+      renderBatchBar();
+      return;
+    }
+    box.innerHTML = '<thead><tr>' + COLS.map(c =>
+        '<th' + (c.w ? ' style="width:' + c.w + 'px"' : '') + '>' + c.n + '</th>').join('') +
+      '</tr></thead><tbody>' + list.map((it, i) => row(it, i + 1)).join('') + '</tbody>';
+    bindRows(box);
+    renderBatchBar();
+  }
+
+  function bindRows(box) {
+    box.querySelectorAll('.todo-cb').forEach(cb => cb.addEventListener('change', () => {
+      const k = cb.dataset.key;
+      if (cb.checked) ST.sel.add(k); else ST.sel.delete(k);
+      renderBatchBar();
+      syncSelAll();
+    }));
+    box.querySelectorAll('.todo-done').forEach(b => b.addEventListener('click', () => {
+      done(b.dataset.kind, b.dataset.id, b);
+    }));
+    box.querySelectorAll('.todo-open').forEach(b => b.addEventListener('click', () => {
+      openDetail(b.dataset.kind, b.dataset.pipe);
+    }));
+    box.querySelectorAll('input.todo-cell').forEach(inp => {
+      const old = inp.value;
+      const restore = () => { inp.value = old; };
+      inp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+        else if (e.key === 'Escape') { restore(); inp.blur(); }
+      });
+      inp.addEventListener('change', async () => {
+        const v = (inp.value || '').trim();
+        if (v === (old || '').trim()) { restore(); return; }
+        inp.disabled = true;
+        try {
+          await saveCell(inp.dataset.kind, Number(inp.dataset.id), inp.dataset.field, v);
+          toast('已保存');
+          await reload();
+        } catch (e) {
+          restore(); inp.disabled = false;
+          toast('保存失败：' + e.message, true);
+        }
+      });
+    });
+  }
+
+  /* ---------- 行内编辑（覆盖这一格） ---------- */
+  async function saveCell(kind, id, field, value) {
+    const it = ST.items.find(x => x.kind === kind && x.id === id);
+    if (!it) throw new Error('记录已不存在');
+    const col = (it.keys || {})[field];
+    if (!col) throw new Error('该来源没有这一列');
+    const patch = {}; patch[col] = value;
+    if (kind === 'exc') await api('exc/update', {id: id, patch: patch});
+    else await api('plan/update', {id: id, patch: patch, inline: true});
+  }
+
+  /* ---------- 批量操作条 ---------- */
+  function renderBatchBar() {
+    const info = $('todoSelInfo'); if (!info) return;
+    const n = ST.sel.size;
+    info.textContent = n ? ('已选 ' + n + ' 项') : '未选择（勾选左侧方框后可批量处理）';
+    const dis = n === 0 || ST.busy;
+    const canDone = perm(NEED.complete.exc) || perm(NEED.complete.plan);
+    const canEdit = perm(NEED.edit.exc) || perm(NEED.edit.plan);
+    [['todoBatchDone', canDone], ['todoBatchEdit', canEdit]].forEach(p => {
+      const b = $(p[0]); if (!b) return;
+      b.disabled = dis || !p[1];
+      b.title = !p[1] ? '无对应修改权限，请联系管理员开通' : (n === 0 ? '先勾选待办' : '');
+    });
+    const clr = $('todoBatchClear'); if (clr) clr.disabled = n === 0;
+    const dd = $('todoDoneDate'); if (dd && !dd.value) dd.value = today();
+    syncSelAll();
+  }
+  function syncSelAll() {
+    const all = $('todoSelAll'); if (!all) return;
+    const list = visible();
+    const on = list.filter(it => ST.sel.has(keyOf(it))).length;
+    all.checked = !!list.length && on === list.length;
+    all.indeterminate = on > 0 && on < list.length;
+    all.disabled = !list.length;
+  }
+
+  function reportBatch(j, label) {
+    const ok = j.ok || 0;
+    const bad = (j.failed || []).filter(f => f.id);  // id=0 是汇总性提示，单独展示
+    const notes = (j.failed || []).filter(f => !f.id);
+    let msg = label + '：成功 ' + ok + ' 条';
+    if (bad.length) msg += '，失败 ' + bad.length + ' 条';
+    const el = $('todoBatchMsg');
+    if (el) {
+      const detail = bad.slice(0, 5).map(f =>
+        (KIND_NAME[f.kind] || '') + ' #' + f.id + (f.owner ? '（' + f.owner + '）' : '') + '：' + f.error);
+      el.innerHTML = esc(msg) + (detail.length ? '<span class="todo-bmsg-detail">' +
+        detail.map(esc).join('；') + (bad.length > 5 ? '；…另 ' + (bad.length - 5) + ' 条' : '') + '</span>' : '') +
+        notes.map(f => '<span class="todo-bmsg-detail">' + esc(f.error) + '</span>').join('');
+    }
+    toast(msg, bad.length > 0);
+  }
+
+  async function runBatch(action, value, label) {
+    const items = selItems().map(it => ({kind: it.kind, id: it.id}));
+    if (!items.length) { toast('先勾选待办', true); return; }
+    ST.busy = true; renderBatchBar();
+    const btnIds = ['todoBatchDone', 'todoBatchEdit', 'todoBatchClear'];
+    btnIds.forEach(id => { const b = $(id); if (b) b.disabled = true; });
+    try {
+      const j = await api('todo/batch', {action: action, items: items, value: value});
+      reportBatch(j, label);
+      ST.sel.clear();
+      await reload();
+      refreshBadge();
+    } catch (e) {
+      toast(label + '失败：' + e.message, true);
+    } finally {
+      ST.busy = false;
+      renderBatchBar();
+    }
+  }
+
+  /* ---------- 批量编辑弹窗（改期 / 追加进展 / 追加备注 / 转派） ---------- */
+  const BATCH_ACTIONS = [
+    {v: 'due', n: '改截止日期（覆盖）', hint: '两条来源都改：异常改「要求完成日期」，计划改「计划完成日期」', type: 'date'},
+    {v: 'progress', n: '追加进展（不动原文）', hint: '只在异常侧生效；写入时追加到末尾，多人续写不会互相覆盖', type: 'text'},
+    {v: 'note', n: '追加备注（不动原文）', hint: '只在异常侧生效；追加到备注末尾', type: 'text'},
+    {v: 'owner', n: '转派负责人', hint: '异常改「解决人」、计划改「主管」；需用户管理权限，撞唯一键会被拒', type: 'text', need: 'owner'},
+  ];
+  function openBatchModal() {
+    const n = ST.sel.size;
+    if (!n) { toast('先勾选待办', true); return; }
+    const acts = BATCH_ACTIONS.filter(a => !a.need || perm(NEED[a.need].exc));
+    if (!acts.length) { toast('没有可用的批量动作权限', true); return; }
+    $('excModalTitle').textContent = '批量编辑 · 已选 ' + n + ' 项';
+    $('excModalBody').innerHTML =
+      '<div class="exc-form-note">批量「改截止日期」是覆盖；「追加进展/备注」是在原文后面续写，不覆盖已有内容。' +
+      '每条独立裁决，失败会逐条列出原因。</div>' +
+      '<label class="full">动作<select id="batchAct">' + acts.map(a =>
+        '<option value="' + a.v + '">' + esc(a.n) + '</option>').join('') + '</select></label>' +
+      '<label class="full" id="batchValWrap">内容<input id="batchVal" type="' + acts[0].type + '"' +
+        (acts[0].type === 'date' ? ' value="' + today() + '"' : ' placeholder="填要写入的内容"') + '></label>' +
+      '<div class="exc-form-note" id="batchHint">' + esc(acts[0].hint) + '</div>';
+    $('excModalFoot').innerHTML = '<button class="btn" id="batchCancel">取消</button>' +
+      '<button class="btn btn-primary" id="batchGo">执行</button>';
+    const sel = $('batchAct'), val = $('batchVal');
+    sel.onchange = () => {
+      const a = acts.find(x => x.v === sel.value) || acts[0];
+      val.type = a.type;
+      if (a.type === 'date') { if (!val.value) val.value = today(); }
+      else { val.value = ''; val.placeholder = '填要写入的内容'; }
+      $('batchHint').textContent = a.hint;
+    };
+    $('batchCancel').onclick = closeModal;
+    $('batchGo').onclick = async () => {
+      const a = acts.find(x => x.v === sel.value) || acts[0];
+      const v = (val.value || '').trim();
+      if (!v) { toast('内容不能为空', true); return; }
+      closeModal();
+      await runBatch(a.v, v, a.n.replace(/（.*?）/g, ''));
+      if (a.v === 'owner') refreshSelfName();
+    };
+    $('excMask').classList.add('active');
+    setTimeout(() => { try { val.focus(); } catch (e) {} }, 30);
+  }
+  function closeModal() {
+    if (excApi() && EXC.closeModal) return EXC.closeModal();
+    const m = $('excMask'); if (m) m.classList.remove('active');
+  }
+  function refreshSelfName() {
+    // 转派走的是改「解决人/主管」，自己名下的待办会随之变化，重载即可
+    reload();
+  }
+
+  /* ---------- 单条处理 ---------- */
   async function done(kind, id, btn) {
     const label = kind === 'exc' ? '关闭这条异常' : '把这条计划标记为完成';
-    if (!confirm('确认' + label + '？')) return;
+    if (!confirm('确认' + label + '（完成日期 ' + today() + '）？')) return;
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '处理中…';
@@ -159,8 +367,7 @@
       if (kind === 'exc') await api('exc/close', {ids: [Number(id)], done_date: today()});
       else await api('plan/complete', {ids: [Number(id)], actual_date: today()});
       toast(kind === 'exc' ? '已关闭' : '已完成');
-      await fetchList();
-      render();
+      await reload();
       refreshBadge();
       syncModules(kind);
     } catch (e) {
@@ -169,11 +376,7 @@
     }
   }
   function syncModules(kind) {
-    // 处理完把异常/计划模块里的数据也刷一遍，避免切过去还是旧数据
     try {
-      if (kind === 'exc' && excApi() && EXC.switchPage) {
-        // 明细页每次进入会重新 loadRows，无需强制刷新
-      }
       if (kind === 'plan' && planApi() && PLAN.init) PLAN.init();
     } catch (e) { /* 刷新失败不影响待办页 */ }
   }
@@ -189,7 +392,18 @@
     }
   }
 
+  /* ---------- 导出 ---------- */
+  function exportXlsx() {
+    const q = '?scope=' + encodeURIComponent(ST.scope || 'mine') + (ST.kind ? '&kind=' + ST.kind : '');
+    window.location.href = '/api/todo/export' + q;
+    toast('正在导出当前待办清单');
+  }
+
   /* ---------- 初始化 ---------- */
+  async function reload() {
+    await fetchList();
+    render();
+  }
   async function enter() {
     renderSummary();
     const sc = $('todoScope');
@@ -200,8 +414,8 @@
       if (!isAdmin) { sc.value = 'mine'; ST.scope = 'mine'; }
       else if (!ST.scopeChosen) { sc.value = 'all'; ST.scope = 'all'; } // 管理员默认全局视角
     }
-    const box = $('todoList');
-    if (box && !ST.ready) box.innerHTML = '<div class="todo-empty">加载中…</div>';
+    const box = $('todoGrid');
+    if (box && !ST.ready) box.innerHTML = '<tbody><tr><td class="todo-empty">加载中…</td></tr></tbody>';
     try {
       await fetchList();
       render();
@@ -209,7 +423,7 @@
     } catch (e) {
       ST.ready = true;
       renderSummary();
-      if (box) box.innerHTML = '<div class="todo-empty">' + esc(e.message) + '</div>';
+      if (box) box.innerHTML = '<tbody><tr><td class="todo-empty">' + esc(e.message) + '</td></tr></tbody>';
     }
   }
   function bind() {
@@ -219,10 +433,37 @@
     if (s) s.addEventListener('change', async () => {
       ST.scope = s.value === 'all' ? 'all' : 'mine';
       ST.scopeChosen = true;
+      ST.sel.clear();
       await enter();
     });
     const r = $('todoRefresh');
     if (r) r.addEventListener('click', enter);
+    const q = $('todoQ');
+    if (q) q.addEventListener('input', () => { ST.q = q.value; render(); });
+    const lo = $('todoLateOnly');
+    if (lo) lo.addEventListener('change', () => { ST.lateOnly = lo.checked; render(); });
+    const all = $('todoSelAll');
+    if (all) all.addEventListener('change', () => {
+      const list = visible();
+      if (all.checked) list.forEach(it => ST.sel.add(keyOf(it)));
+      else list.forEach(it => ST.sel.delete(keyOf(it)));
+      render();
+    });
+    const bd = $('todoBatchDone');
+    if (bd) bd.addEventListener('click', () => {
+      const dd = $('todoDoneDate');
+      const v = (dd && dd.value) || today();
+      if (!confirm('把选中的 ' + ST.sel.size + ' 项标记为完成（日期 ' + v + '）？')) return;
+      runBatch('complete', v, '批量完成');
+    });
+    const be = $('todoBatchEdit');
+    if (be) be.addEventListener('click', openBatchModal);
+    const bc = $('todoBatchClear');
+    if (bc) bc.addEventListener('click', () => { ST.sel.clear(); render(); });
+    const ex = $('todoExport');
+    if (ex) ex.addEventListener('click', exportXlsx);
+    const dd = $('todoDoneDate');
+    if (dd) dd.value = today();
   }
   window.TODO = {bind, enter, render, refreshBadge, reload: enter, isReady: () => ST.ready};
   document.addEventListener('DOMContentLoaded', bind);

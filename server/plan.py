@@ -285,6 +285,27 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
     return row, [], act
 
 
+def complete_rows(c, ids, who, actual_date=''):
+    """把一批计划标记为完工（实际完成日期），返回实际完成条数。
+
+    单一实现：/api/plan/complete 与待办批量完成共用；已完成的行不覆盖历史日期。
+    不提交事务，由调用方统一 commit。
+    """
+    ids = [int(i) for i in ids]
+    if not ids:
+        return 0
+    adate = exc.norm(actual_date) or now()[:10]
+    n = 0
+    for pid in ids:
+        r = c.execute('SELECT actual_date FROM plan_items WHERE id=?', (pid,)).fetchone()
+        if not r or exc.norm(r[0]):
+            continue
+        row, errs, _ = update_item(c, pid, {'实际完成日期': adate}, who, allow_partial_exc=True)
+        if row and not errs:
+            n += 1
+    return n
+
+
 def bulk_insert(c, recs, who):
     """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+解决人」同口径）。
     - 库中已存在同键 → 更新该行「其余列」（非空才覆盖，空单元格保留原值），不重复插入；

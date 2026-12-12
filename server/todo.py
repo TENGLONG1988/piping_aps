@@ -7,10 +7,40 @@
 - 管理员可见全部（scope='all'），用于替他人处理 / 指派；
 - 非管理员恒限定「自己的」，不接受 scope 参数绕过。
 """
+from datetime import date
+
 from server import exc
 from server import plan
 
 STATUS_CLOSED = '已关闭'
+
+# 公共字段 → 两条来源的真实列名。None = 该来源没有这一列（计划无进展/备注），
+# 前端按「不可编辑」渲染。行内编辑与批量写都必须按这张表取列名，前端不许自己猜。
+FIELD_MAP = {
+    'title':    {'exc': '异常描述', 'plan': '异常描述'},
+    'due':      {'exc': '要求完成日期', 'plan': '计划完成日期'},
+    'done':     {'exc': '实际完成日期', 'plan': '实际完成日期'},
+    'progress': {'exc': '进展', 'plan': None},
+    'note':     {'exc': '备注', 'plan': None},
+    'owner':    {'exc': '解决人', 'plan': '主管'},
+}
+
+# 批量动作 → 所需权限类目（与 auth.PERMS 同源；None=该来源不支持此动作）
+ACTION_PERM = {
+    'complete': {'exc': 'close', 'plan': 'plan_edit'},
+    'due':      {'exc': 'edit', 'plan': 'plan_edit'},
+    'note':     {'exc': 'edit', 'plan': None},
+    'progress': {'exc': 'edit', 'plan': None},
+    # 转派=把待办交给别人，属派活，按用户管理权限（管理员级）收口
+    'owner':    {'exc': 'users', 'plan': 'users'},
+}
+ACTION_NAME = {'complete': '批量完成', 'due': '批量改截止日期',
+               'note': '批量写备注', 'progress': '批量写进展', 'owner': '批量转派'}
+
+
+def keys_of(kind):
+    """该来源的公共字段 → 真实列名映射（None 表示无此列）。"""
+    return {k: v.get(kind) for k, v in FIELD_MAP.items()}
 
 
 def norm(v):
@@ -43,6 +73,7 @@ def _exc_items(c, name=None):
             'done': False,
             'progress': norm(d.get('progress')),
             'note': norm(d.get('note')),
+            'keys': keys_of('exc'),
         })
     return out
 
@@ -71,6 +102,7 @@ def _plan_items(c, name=None):
             'done': False,
             'progress': '',
             'note': '',
+            'keys': keys_of('plan'),
         })
     return out
 
@@ -107,3 +139,188 @@ def collect(c, user, scope=None, today=None):
         'overdue': sum(1 for i in items if i.get('due') and i['due'] < today),
     }
     return {'items': items, 'counts': counts, 'scope': scope, 'me': name}
+
+
+# ---------------- 批量写 ----------------
+
+def _owners(c, kind, ids):
+    """批量取归属人：异常看解决人、计划看主管。"""
+    if not ids:
+        return {}
+    qs = ','.join('?' * len(ids))
+    if kind == 'exc':
+        rows = c.execute('SELECT id, solver FROM exceptions WHERE id IN (%s)' % qs, ids).fetchall()
+        return {int(r[0]): norm(r[1]) for r in rows}
+    rows = c.execute('SELECT id, supervisor FROM plan_items WHERE id IN (%s)' % qs, ids).fetchall()
+    return {int(r[0]): norm(r[1]) for r in rows}
+
+
+def batch(c, user, action, items, value, today=None):
+    """批量处理待办，逐条独立裁决：成功计数 + 逐条失败原因，不做"一条失败全批回滚"。
+
+    三层关卡，顺序固定（先权限、再归属、最后写）：
+    1. 动作权限：按 ACTION_PERM 取类目，以 auth 下发的 perms 为唯一依据；
+    2. 归属：非管理员只能动自己的（异常看解决人、计划看主管）；
+    3. 写：复用 exc.close_rows / plan.complete_rows / update_row / update_item，
+       不另写一套校验，保证与明细页同口径。
+    返回 {'ok': n, 'failed': [{kind,id,pipe_no,owner,error}], 'action': action}。
+    """
+    action = norm(action)
+    if action not in ACTION_PERM:
+        raise ValueError('未知批量动作 ' + action)
+    value = norm(value)
+    is_admin = (user or {}).get('role') == 'admin'
+    me = norm((user or {}).get('name'))
+    perms = (user or {}).get('perms') or {}
+    today = today or exc.now()[:10]
+
+    if action in ('complete', 'due'):
+        if not exc.date10(value):
+            raise ValueError('日期不合法，请填 YYYY-MM-DD')
+        value = exc.date10(value)
+    elif not value:
+        raise ValueError(ACTION_NAME[action] + '的内容不能为空')
+
+    # 规整 + 去重（同一 id 选两次只处理一次）
+    want, seen = [], set()
+    for it in items:
+        kind, rid = norm(it.get('kind')), it.get('id')
+        if kind not in ('exc', 'plan') or isinstance(rid, bool) or not str(rid or '').isdigit():
+            continue
+        rid = int(rid)
+        if (kind, rid) in seen:
+            continue
+        seen.add((kind, rid))
+        want.append((kind, rid))
+    if not want:
+        raise ValueError('没有选中任何待办')
+
+    exc_ids = [r for k, r in want if k == 'exc']
+    plan_ids = [r for k, r in want if k == 'plan']
+    owners = {'exc': _owners(c, 'exc', exc_ids), 'plan': _owners(c, 'plan', plan_ids)}
+
+    ok, failed = 0, []
+    closed_exc, closed_plan = [], []
+    for kind, rid in want:
+        own = owners[kind].get(rid)
+        if own is None:
+            failed.append({'kind': kind, 'id': rid, 'error': '记录不存在或已被删除'})
+            continue
+        need = ACTION_PERM[action][kind]
+        if need is None:
+            failed.append({'kind': kind, 'id': rid, 'owner': own,
+                           'error': '计划明细没有「%s」列' % ('进展' if action == 'progress' else '备注')})
+            continue
+        if not perms.get(need):
+            failed.append({'kind': kind, 'id': rid, 'owner': own,
+                           'error': '无「%s」权限' % (ACTION_NAME[action])})
+            continue
+        if not is_admin and own != me:
+            failed.append({'kind': kind, 'id': rid, 'owner': own,
+                           'error': '只能处理自己的待办（%s是「%s」）'
+                                        % ('解决人' if kind == 'exc' else '主管', own or '空')})
+            continue
+        try:
+            if action == 'complete':
+                (closed_exc if kind == 'exc' else closed_plan).append(rid)
+                ok += 1
+                continue
+            col = FIELD_MAP[action][kind]
+            if action in ('progress', 'note'):
+                # 追加而非覆盖：多人多次写进展时不能踩掉前面的话
+                sel_col = 'progress' if action == 'progress' else 'note'
+                cur = c.execute('SELECT %s FROM exceptions WHERE id=?' % sel_col, (rid,)).fetchone()
+                base = norm(cur[0]) if cur else ''
+                patch = {col: (base + '；' + value).strip('；')}
+                errs = exc.validate(patch, partial=True)
+                if errs:
+                    failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
+                    continue
+                exc.update_row(c, rid, patch, me or '待办批量', 'todo-' + exc.now().replace(' ', '_'))
+            elif action == 'due':
+                errs = exc.validate({col: value}, partial=True) if kind == 'exc' else []
+                if kind == 'exc':
+                    if errs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
+                        continue
+                    exc.update_row(c, rid, {col: value}, me or '待办批量',
+                                   'todo-' + exc.now().replace(' ', '_'))
+                else:
+                    row, perrs, _ = plan.update_item(c, rid, {col: value}, me or '待办批量',
+                                                     allow_partial_exc=True)
+                    if perrs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(perrs)})
+                        continue
+            elif action == 'owner':
+                # 转派 = 改唯一键的一侧，必须查重，否则会把两条记录改成同键
+                pipe_no = norm(c.execute(
+                    'SELECT pipe_no FROM %s WHERE id=?' % ('exceptions' if kind == 'exc' else 'plan_items'),
+                    (rid,)).fetchone()[0])
+                dup = (exc.dup_key_errs(c, pipe_no, value, exclude_id=rid) if kind == 'exc'
+                       else plan.dup_key_errs(c, pipe_no, value, exclude_id=rid))
+                if dup:
+                    failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(dup)})
+                    continue
+                if kind == 'exc':
+                    exc.update_row(c, rid, {col: value}, me or '待办批量',
+                                   'todo-' + exc.now().replace(' ', '_'))
+                else:
+                    row, perrs, _ = plan.update_item(c, rid, {col: value}, me or '待办批量',
+                                                     allow_partial_exc=True)
+                    if perrs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(perrs)})
+                        continue
+            ok += 1
+        except Exception as e:  # 单条异常不拖垮整批
+            failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': str(e)})
+
+    if closed_exc:
+        n = exc.close_rows(c, closed_exc, me or '待办批量', value)
+        c.commit()
+        if n < len(closed_exc):
+            failed.append({'kind': 'exc', 'id': 0,
+                           'error': '异常侧 %d 条已有实际完成日期，未覆盖历史' % (len(closed_exc) - n)})
+        ok -= (len(closed_exc) - n)
+    if closed_plan:
+        n = plan.complete_rows(c, closed_plan, me or '待办批量', value)
+        if n < len(closed_plan):
+            failed.append({'kind': 'plan', 'id': 0,
+                           'error': '计划侧 %d 条已有实际完成日期，未覆盖历史' % (len(closed_plan) - n)})
+        ok -= (len(closed_plan) - n)
+    # 改期/进展/备注/转派走的是 update_row（不自行提交），漏了这句就是「报成功但没落库」
+    c.commit()
+    return {'ok': ok, 'failed': failed, 'action': action, 'value': value}
+
+
+# ---------------- 导出 ----------------
+
+EXPORT_HEAD = ['序号', '来源', '项目', '管段号', '标题', '分类', '负责人',
+               '提出/开始日期', '截止日期', '逾期天数', '状态', '进展', '备注', '实际完成日期']
+
+
+def build_export_xlsx(items, today=None):
+    """把待办清单导成 xlsx：只读快照，用于线下分派、汇报、贴在会上过。
+
+    列口径与页面表格一致；逾期天数为正数表示已逾期，0/空表示未逾期。
+    完成日期列导出空（待办本身即未完成），保留列位是为了线下批注后人工核对。
+    """
+    today = today or exc.now()[:10]
+    vals = []
+    for i, it in enumerate(items, start=1):
+        due = norm(it.get('due'))
+        late = ''
+        if due:
+            a, b = exc.date10(due), exc.date10(today)
+            if a and b:
+                late = max(0, (date.fromisoformat(b) - date.fromisoformat(a)).days)
+        vals.append([i, '异常' if it.get('kind') == 'exc' else '计划',
+                     norm(it.get('project')), norm(it.get('pipe_no')), norm(it.get('title')),
+                     norm(it.get('cat')), norm(it.get('owner')), norm(it.get('start')),
+                     due, late if late else '', norm(it.get('status')),
+                     norm(it.get('progress')), norm(it.get('note')), ''])
+    widths = {'序号': 6, '来源': 6, '项目': 12, '管段号': 16, '标题': 30, '分类': 18,
+              '负责人': 10, '提出/开始日期': 14, '截止日期': 12, '逾期天数': 9,
+              '状态': 10, '进展': 28, '备注': 24, '实际完成日期': 13}
+    xml = exc.sheet_xml(EXPORT_HEAD, vals, widths,
+                        autofilter='A1:%s%d' % (chr(64 + len(EXPORT_HEAD)), len(vals) + 1))
+    return exc.make_xlsx([('我的待办', xml)])

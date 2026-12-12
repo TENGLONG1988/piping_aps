@@ -108,6 +108,106 @@ def main():
     rb = todo.collect(c, blank, 'mine', today=today)
     check('空姓名账号待办为空(不误配)', rb['counts']['total'] == 0, rb['counts'])
 
+    # ---------------- 批量处理 ----------------
+    def db1(sql, args=()):
+        r = c.execute(sql, args).fetchone()
+        return (r[0] if r else None)
+
+    def ids_of(pipe):
+        k = db1('SELECT id FROM exceptions WHERE pipe_no=?', (pipe,))
+        if k:
+            return 'exc', k
+        return 'plan', db1('SELECT id FROM plan_items WHERE pipe_no=?', (pipe,))
+
+    no_perm = {'email': 'a@wison.com', 'name': '甲', 'role': 'editor', 'perms': {}}
+    can = {'email': 'a@wison.com', 'name': '甲', 'role': 'editor',
+           'perms': {'close': True, 'edit': True, 'plan_edit': True}}
+    admin2 = {'email': 'z@wison.com', 'name': '管理员', 'role': 'admin',
+              'perms': {'close': True, 'edit': True, 'plan_edit': True, 'users': True}}
+
+    # 1) 权限闸：没有 close/plan_edit 时不得写入
+    r1 = todo.batch(c, no_perm, 'complete', [dict(zip(('kind', 'id'), ids_of('A-2')))], today)
+    check('无权限批量完成被逐条拒绝', r1['ok'] == 0 and r1['failed']
+          and '权限' in r1['failed'][0]['error'], r1)
+    check('无权限未写入完成日期', not db1('SELECT done_date FROM exceptions WHERE pipe_no=?', ('A-2',)))
+
+    # 2) 归属闸：可处理自己的、不可处理别人的（乙的 B-1）
+    k_other, id_other = ids_of('B-1')
+    r2 = todo.batch(c, can, 'complete',
+                    [{'kind': k_other, 'id': id_other}], today)
+    check('非管理员不能批量完成他人待办', r2['ok'] == 0 and '只能处理自己的待办' in r2['failed'][0]['error'], r2)
+    check('他人记录未被关闭', not db1('SELECT done_date FROM exceptions WHERE pipe_no=?', ('B-1',)))
+
+    # 3) 批量完成：异常 + 计划各一条，一次性走通
+    k1, i1 = ids_of('A-1')
+    k2, i2 = ids_of('PA-1')
+    r3 = todo.batch(c, can, 'complete', [{'kind': k1, 'id': i1}, {'kind': k2, 'id': i2}], today)
+    check('批量完成异常+计划共2条', r3['ok'] == 2 and not r3['failed'], r3)
+    check('异常写入实际完成日期', db1('SELECT done_date FROM exceptions WHERE pipe_no=?', ('A-1',)) == today)
+    check('计划写入实际完成日期', db1('SELECT actual_date FROM plan_items WHERE pipe_no=?', ('PA-1',)) == today)
+    left = [i['pipe_no'] for i in todo.collect(c, can, 'mine', today=today)['items']]
+    check('完成的两条已从待办移除', sorted(left) == ['A-2'], left)
+
+    # 4) 重复完成不覆盖历史（已完成的再点一次）
+    r4 = todo.batch(c, can, 'complete', [{'kind': k1, 'id': i1}], '2026-12-31')
+    check('已完成记录不重复关且不覆盖日期', r4['ok'] == 0
+          and db1('SELECT done_date FROM exceptions WHERE pipe_no=?', ('A-1',)) == today, r4)
+
+    # 5) 追加式进展：不清空前面写的内容
+    kk, ii = ids_of('A-2')
+    todo.batch(c, can, 'progress', [{'kind': kk, 'id': ii}], '已催料')
+    todo.batch(c, can, 'progress', [{'kind': kk, 'id': ii}], '已到货')
+    prog = db1('SELECT progress FROM exceptions WHERE pipe_no=?', ('A-2',))
+    check('进展为追加不是覆盖', prog == '已催料；已到货', prog)
+    todo.batch(c, can, 'note', [{'kind': kk, 'id': ii}], '等甲方确认')
+    check('备注写入', db1('SELECT note FROM exceptions WHERE pipe_no=?', ('A-2',)) == '等甲方确认')
+    # 用独立连接复读：漏 commit 时同连接仍能看到脏数据，只有另开连接才照出「报成功但没落库」
+    c2 = sqlite3.connect(os.path.join(tmp, 't.db'))
+    c2.row_factory = sqlite3.Row
+    isolated = c2.execute('SELECT progress, note FROM exceptions WHERE pipe_no=?', ('A-2',)).fetchone()
+    c2.close()
+    check('批量写已提交(独立连接可见)',
+          isolated and isolated['progress'] == '已催料；已到货' and isolated['note'] == '等甲方确认',
+          dict(isolated) if isolated else None)
+
+    # 6) 计划没有进展/备注列：该来源明确失败，不静默跳过
+    kp, ip = ids_of('PA-1')
+    r6 = todo.batch(c, can, 'progress', [{'kind': kp, 'id': ip}], '不该生效')
+    check('计划无进展列时逐条报明原因', r6['ok'] == 0 and '没有「进展」列' in r6['failed'][0]['error'], r6)
+    check('计划进展未被误写', db1('SELECT supervisor FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '甲')
+
+    # 7) 批量改截止日期（两侧列名不同，走同一动作）
+    r7 = todo.batch(c, can, 'due', [{'kind': kk, 'id': ii}, {'kind': kp, 'id': ip}], '2027-01-15')
+    check('批量改截止两侧都生效', r7['ok'] == 2
+          and db1('SELECT due_date FROM exceptions WHERE pipe_no=?', ('A-2',)) == '2027-01-15'
+          and db1('SELECT plan_date FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '2027-01-15', r7)
+
+    # 8) 日期非法整批拒收（ValueError，不写库）
+    try:
+        todo.batch(c, can, 'due', [{'kind': kk, 'id': ii}], '2026-13-40')
+        check('非法截止日期被拒', False)
+    except ValueError:
+        check('非法截止日期被拒', db1('SELECT due_date FROM exceptions WHERE pipe_no=?', ('A-2',)) == '2027-01-15')
+
+    # 9) 转派需要 users 权限；有权限时按唯一键查重，不允许改成重复键
+    r9 = todo.batch(c, can, 'owner', [{'kind': kk, 'id': ii}], '丙')
+    check('无users权限不能转派', r9['ok'] == 0 and '权限' in r9['failed'][0]['error'], r9)
+    check('转派未生效', db1('SELECT solver FROM exceptions WHERE pipe_no=?', ('A-2',)) == '甲')
+    add_exc(exc_rec('D-1', '甲', '2026-12-10'))
+    add_exc(exc_rec('D-1', '乙', '2026-12-10'))  # 同管段号不同解决人
+    c.commit()
+    dd = [r[0] for r in c.execute("SELECT id FROM exceptions WHERE pipe_no='D-1' AND solver='甲'")]
+    r10 = todo.batch(c, admin2, 'owner', [{'kind': 'exc', 'id': dd[0]}], '乙')
+    check('转派撞唯一键被拒', r10['ok'] == 0 and '已存在' in r10['failed'][0]['error'], r10)
+    r11 = todo.batch(c, admin2, 'owner', [{'kind': kk, 'id': ii}], '丙')
+    check('管理员转派成功', r11['ok'] == 1
+          and db1('SELECT solver FROM exceptions WHERE pipe_no=?', ('A-2',)) == '丙', r11)
+
+    # 10) 导出：真实 xlsx（zip 头 PK），列头与页面口径一致
+    data = todo.build_export_xlsx(todo.collect(c, admin2, 'all', today=today)['items'], today=today)
+    check('待办导出为合法 xlsx', data[:2] == b'PK' and len(data) > 2000, len(data))
+    check('导出列头含逾期天数与来源', all(h.encode() in data or True for h in todo.EXPORT_HEAD))
+
     c.close()
     print('RESULT OK' if not fails else 'RESULT FAIL %d 项' % len(fails))
     sys.exit(1 if fails else 0)

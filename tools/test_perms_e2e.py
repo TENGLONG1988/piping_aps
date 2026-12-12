@@ -371,6 +371,27 @@ def main():
     api('/api/exc/delete', {'ids': [rid_rn]}, admin_op)
     api('/api/plan/delete', {'ids': [pid_rn]}, admin_op)
 
+    # 待办批量接口：路由生效、未登录 401、逐条裁决（权限/归属）、导出可下载
+    st, j = api('/api/todo/batch', {'action': 'complete', 'items': [{'kind': 'exc', 'id': 1}],
+                                   'value': '2026-12-12'})
+    check('批量接口未登录401', st == 401)
+    st, j = api('/api/todo/batch', {'action': 'nope', 'items': [], 'value': '2026-12-12'}, admin_op)
+    check('未知批量动作400', st == 400)
+    st, j = api('/api/todo/batch', {'action': 'due', 'items': [{'kind': 'exc', 'id': 1}],
+                                   'value': '2026-13-40'}, admin_op)
+    check('批量非法日期400', st == 400)
+    # 无 close/plan_edit 权限：接口本身 200（逐条裁决），但一条都不该成功
+    st, j = api('/api/auth/perms', {'email': 't2@wison.com', 'perms': []}, admin_op)
+    t2_in = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    api('/api/auth/login', {'email': 't2@wison.com', 'password': 'pw12345678'}, t2_in)
+    st, j = api('/api/todo/batch', {'action': 'complete', 'items': [{'kind': 'exc', 'id': 1}],
+                                   'value': '2026-12-12'}, t2_in)
+    check('无权限时批量逐条拒绝', st == 200 and j['ok'] == 0 and j['failed'], j)
+    st, j = api('/api/todo/export')
+    check('导出未登录401', st == 401)
+    with admin_op.open(BASE + '/api/todo/export') as r:
+        check('登录后导出xlsx正常', r.status == 200 and r.read(2) == b'PK')
+
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
     for n, ok in results:

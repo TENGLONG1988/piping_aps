@@ -287,6 +287,12 @@ const PLAN = (function () {
       .sort((a, b) => (a.plan_date || '').localeCompare(b.plan_date || ''));
     $('planFocusSum').textContent = focus.length ? ('共 ' + focus.length + ' 条需关注') : '全部按期受控';
     const canEdit = perm('plan_edit');
+    // 归属：非管理员只能在他人行上「看」——按钮点了也只会被服务端 403，
+    // 所以在源头就不给按钮（异常页的批量关闭口径同理，避免点了才发现不行）。
+    const mv = (typeof EXC !== 'undefined' && EXC.me && EXC.me()) || null;
+    const isAdmin = !!(mv && mv.role === 'admin');
+    const myName = ((mv && mv.name) || '').trim();
+    const mineOrAdmin = r => isAdmin || (myName && (r.supervisor || '').trim() === myName);
     $('planFocusList').innerHTML = focus.length
       ? '<div class="table-wrap"><table><thead><tr><th>项目号</th><th>管段号</th><th>计划完成日期</th><th>主管</th><th>状态</th><th>偏差</th><th>异常归因</th><th>操作</th></tr></thead><tbody>' +
         focus.slice(0, 20).map(r => '<tr>' +
@@ -297,7 +303,9 @@ const PLAN = (function () {
           '<td>' + statusTag(r.plan_status) + '</td>' +
           '<td>' + delayTag(r) + '</td>' +
           '<td>' + (r.cat1 ? esc(r.cat1 + ' / ' + r.cat2) + (r.exc_id ? ' <button class="plan-exc-link" data-jump-exc="' + esc(r.pipe_no) + '">异常 #' + r.exc_id + '</button>' : '') : '<span style="color:var(--ink-4)">未填异常</span>') + '</td>' +
-          '<td>' + (canEdit ? '<button class="btn btn-primary" style="padding:2px 8px" data-quick-done="' + r.id + '">✓ 今日完工</button>' : '<span class="ro-tag">只读</span>') + '</td>' +
+          '<td>' + (!canEdit ? '<span class="ro-tag">只读</span>'
+            : (mineOrAdmin(r) ? '<button class="btn btn-primary" style="padding:2px 8px" data-quick-done="' + r.id + '">✓ 今日完工</button>'
+              : '<span class="ro-tag" title="该计划主管是「' + esc(r.supervisor || '空') + '」，不是你；由本人处理或管理员代处理">他人待办</span>')) + '</td>' +
         '</tr>').join('') + '</tbody></table></div>'
       : '<div class="empty">当前没有逾期未完或今日到期的待处理管段</div>';
 
@@ -334,6 +342,12 @@ const PLAN = (function () {
     const el = $('planGrid'); if (!el) return;
     const rows = filteredDetail();
     const canEdit = perm('plan_edit');
+    // 完工是「处理待办」，服务端按主管归属裁决；非管理员在他人行上不给完成按钮，
+    // 否则点了才发现 403（编辑/删除是另一类权限，不受此限）
+    const mvG = (typeof EXC !== 'undefined' && EXC.me && EXC.me()) || null;
+    const isAdminG = !!(mvG && mvG.role === 'admin');
+    const myNameG = ((mvG && mvG.name) || '').trim();
+    const canCompleteRow = r => isAdminG || (myNameG && (r.supervisor || '').trim() === myNameG);
     const fltMark = k => ST.colFilter[k] && ST.colFilter[k].size
       ? ' <span class="exc-flt on">▼</span>' : ' <span class="exc-flt">▽</span>';
     const head = '<thead><tr>' + COLS.map(c =>
@@ -354,7 +368,10 @@ const PLAN = (function () {
         if (c.k === '_op') {
           if (!canEdit) return '<td class="ro"><span class="ro-tag">只读</span></td>';
           return '<td class="ro">' +
-            (!r.actual_date ? '<button class="btn btn-primary" data-act="done" style="padding:2px 7px;margin-right:4px" title="标记今日完工">完工</button>' : '') +
+            (!r.actual_date ? (canCompleteRow(r)
+              ? '<button class="btn btn-primary" data-act="done" style="padding:2px 7px;margin-right:4px" title="标记今日完工">完工</button>'
+              : '<button class="btn" disabled style="padding:2px 7px;margin-right:4px" title="该计划主管是「' +
+                esc(r.supervisor || '空') + '」，不是你；由本人处理或管理员代处理">他人待办</button>') : '') +
             '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button></td>';
         }
         if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
@@ -505,13 +522,31 @@ const PLAN = (function () {
 
   async function quickComplete(ids) {
     if (!ids.length) return;
+    // 归属：非管理员选中了他人计划时，先在本地剔除并如实告知，不让整批被服务端 403 掉
+    const mv = (typeof EXC !== 'undefined' && EXC.me && EXC.me()) || null;
+    const isAdmin = !!(mv && mv.role === 'admin');
+    const myName = ((mv && mv.name) || '').trim();
+    let skipped = 0;
+    if (!isAdmin) {
+      ids = ids.filter(id => {
+        const r = (ST.rows || []).find(x => String(x.id) === String(id));
+        const own = !!r && myName && (r.supervisor || '').trim() === myName;
+        if (!own) skipped++;
+        return own;
+      });
+      if (!ids.length) {
+        toast('选中的都不是你的待办：需主管本人处理，或由管理员代处理', true);
+        return;
+      }
+    }
     try {
       const j = await api('complete', { ids: ids, actual_date: todayStr() });
       ST.sel.clear();
       await loadRows();
       if (ST.view === 'board') renderBoard();
       else renderGrid();
-      toast('已标记 ' + j.completed + ' 条今日完工（' + j.actual_date + '）');
+      toast('已标记 ' + j.completed + ' 条今日完工（' + j.actual_date + '）' +
+        (skipped ? '，跳过 ' + skipped + ' 条他人待办' : ''));
     } catch (e) { toast('操作失败：' + e.message, true); }
   }
 
