@@ -217,6 +217,43 @@ def main():
     st, j = api(L)
     check('非法写入未污染已存布局', st == 200 and len(j['layout']['order']) == 8)
 
+    # Excel 日期序列号：46366 = 2026-12-10（1900 日期系统，基准 1899-12-30）
+    from server import exc as excmod
+    check('Excel序列号识别且范围外不误转',
+          excmod.date10('46366') == '2026-12-10'
+          and excmod.date10('46366.0') == '2026-12-10'
+          and excmod.date10('123') == ''
+          and excmod.date10('2026-12-10') == '2026-12-10')
+    c = appmod.db()
+    try:
+        rec = {'项目':'', '提出日期':'2026-12-01', '提出人':'测试', '管段号':'DATE-SERIAL-TEST',
+               '异常大类':'机械', '异常小类':'', '异常描述':'日期迁移测试', '解决人':'测试员',
+               '要求完成日期':'', '处理状态':'', '实际完成日期':'46366',
+               '解决天数':'', '进展':'', '备注':''}
+        c.execute(excmod.INS, excmod.to_row(rec))
+        c.commit()
+        rid = c.execute('SELECT id FROM exceptions WHERE pipe_no=?', ('DATE-SERIAL-TEST',)).fetchone()[0]
+        v = c.execute('SELECT done_date FROM exceptions WHERE id=?', (rid,)).fetchone()[0]
+        check('入库即转换Excel序列号', v == '2026-12-10')
+        # 模拟历史脏数据，验证迁移可用且幂等
+        c.execute('UPDATE exceptions SET done_date=? WHERE id=?', ('46366', rid))
+        c.commit()
+        n1 = excmod.migrate_serial_dates(c)
+        v2 = c.execute('SELECT done_date FROM exceptions WHERE id=?', (rid,)).fetchone()[0]
+        n2 = excmod.migrate_serial_dates(c)
+        check('存量序列号迁移且幂等', v2 == '2026-12-10' and n1 >= 1 and n2 == 0)
+        # 导入更新分支：非法日期必须被拒且不污染原值，序列号日期必须被接受
+        bad = {'管段号':'DATE-SERIAL-TEST', '解决人':'测试员', '实际完成日期':'乱写'}
+        _, upd_bad, fail_bad, _ = excmod.bulk_insert(c, [bad], '测试', upsert=True, batch='test-bad-date')
+        kept = c.execute('SELECT done_date FROM exceptions WHERE id=?', (rid,)).fetchone()[0]
+        check('导入更新拒绝非法日期且不污染', upd_bad == 0 and len(fail_bad) == 1 and kept == '2026-12-10')
+        good = {'管段号':'DATE-SERIAL-TEST', '解决人':'测试员', '实际完成日期':'46366'}
+        _, upd_ok, fail_ok, _ = excmod.bulk_insert(c, [good], '测试', upsert=True, batch='test-serial-date')
+        after = c.execute('SELECT done_date FROM exceptions WHERE id=?', (rid,)).fetchone()[0]
+        check('导入更新正确识别序列号日期', upd_ok == 1 and not fail_ok and after == '2026-12-10')
+    finally:
+        c.close()
+
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
     for n, ok in results:

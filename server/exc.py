@@ -5,7 +5,7 @@
 口径来源：APS异常看板/使用说明.md，原 server.py 实现迁移而来，不改动业务规则。
 """
 import os, io, re, json, sqlite3, threading, zipfile, time
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from xml.sax.saxutils import escape
 
 FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
@@ -35,9 +35,20 @@ def now():
 
 
 def date10(v):
-    """把多种日期写法归一为 YYYY-MM-DD。"""
+    """把多种日期写法归一为 YYYY-MM-DD，含 Excel 日期序列号。
+    Excel 用 1900 日期系统（含闰年 bug），序列号 1 = 1900-01-01，故基准 1899-12-30。
+    范围 20000-80000（约 1954-2119）避免把普通编号误当日期。"""
     s = norm(v)
     if not s:
+        return ''
+    m = re.match(r'^(\d{4,6})(?:\.0+)?$', s)
+    if m:
+        n = int(m.group(1))
+        if 20000 <= n <= 80000:
+            try:
+                return (date(1899, 12, 30) + timedelta(days=n)).isoformat()
+            except (ValueError, OverflowError):
+                return ''
         return ''
     s = s.replace('年', '-').replace('月', '-').replace('日', '').replace('/', '-').strip('-')
     m = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})$', s)
@@ -122,6 +133,29 @@ def to_row(rec, base=None):
     return tuple(out + [b.get('creator', ''), b.get('created_at', now()), now()])
 
 
+def migrate_serial_dates(c):
+    """幂等修复历史入库的 Excel 日期序列号（如 46366 → 2026-12-10）。
+    用 update_row 走正常留痕链路，可按批次回退；转换后不再是纯数字，不会重复处理。"""
+    rows = c.execute('SELECT id, raise_date, due_date, done_date FROM exceptions').fetchall()
+    batch = 'migrate-excel-date-' + now().replace(' ', '_').replace(':', '-')
+    fixed = 0
+    for r in rows:
+        patch = {}
+        for cn, col in (('提出日期', 'raise_date'), ('要求完成日期', 'due_date'), ('实际完成日期', 'done_date')):
+            old = norm(r[col])
+            if not re.match(r'^\d{4,6}(?:\.0+)?$', old):
+                continue
+            new = date10(old)
+            if new and new != old:
+                patch[cn] = new
+        if patch:
+            update_row(c, r['id'], patch, '系统迁移', batch)
+            fixed += 1
+    if fixed:
+        c.commit()
+    return fixed
+
+
 def init_exc_db(c):
     c.executescript('''
 CREATE TABLE IF NOT EXISTS exceptions(
@@ -142,6 +176,7 @@ CREATE INDEX IF NOT EXISTS idx_changes_rec ON exc_changes(rec_id);
     if 'project' not in [r[1] for r in c.execute('PRAGMA table_info(exceptions)')]:
         c.execute('ALTER TABLE exceptions ADD COLUMN project TEXT')
     c.commit()
+    migrate_serial_dates(c)  # 幂等修复历史 Excel 日期序列号，启动时自动执行
 
 
 def get_rules(c):
@@ -491,7 +526,9 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
         if rid is not None:
             # 更新分支: 定位列之外全部字段, 非空才覆盖; 大类/小类覆盖时过规范校验
             patch = {k: norm(rec.get(k)) for k in UPSERT_FIELDS if norm(rec.get(k))}
-            errs = []
+            # 与新增分支同口径：更新前校验日期，杜绝非法值绕过校验原样入库
+            errs = validate({k: v for k, v in patch.items()
+                             if k in ('提出日期', '要求完成日期', '实际完成日期')}, partial=True)
             if rule_on and ('异常大类' in patch or '异常小类' in patch):
                 base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?',
                                              (rid,)).fetchone())
