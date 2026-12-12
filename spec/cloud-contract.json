@@ -434,7 +434,7 @@
     {
       "method": "POST",
       "path": "/api/layout",
-      "desc": "保存异常概览卡片布局（仅管理员；body: layout={order:[卡片id...],sizes:{卡片id:full|half|third}}）",
+      "desc": "保存异常概览卡片布局（仅管理员；body: layout={order:[卡片id...],sizes:{卡片id:full|half|third},heights:{卡片id:short|normal|tall}}；heights 可省略，同行卡片由前端自动等高）",
       "body": [
         "layout"
       ]

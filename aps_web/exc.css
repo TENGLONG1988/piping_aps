@@ -195,6 +195,8 @@
   overflow-x: auto;
   padding: 10px 4px 6px;
 }
+/* 柱高随卡片高度弹性伸缩，JS 只算百分比；高度档切换后图形自动缩放 */
+.exc-layout-item .exc-chart { flex: 1 1 auto; min-height: 0; align-items: stretch; }
 .exc-bar-col {
   display: flex;
   flex-direction: column;
@@ -202,14 +204,25 @@
   gap: 6px;
   min-width: 50px;
   flex: 1;
+  height: 100%;
 }
-.exc-bar-col > div:first-child {
+.exc-bar-total {
+  flex: 0 0 auto;
   font-family: var(--font-mono);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.exc-trend-bars {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 2px;
+  align-items: flex-end;
+}
 .exc-bar-stack {
   width: 30px;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column-reverse;
   border-radius: 5px 5px 2px 2px;
@@ -231,6 +244,7 @@
   line-height: 1;
 }
 .exc-bar-label {
+  flex: 0 0 auto;
   font-size: 11px;
   color: var(--ink-3);
   text-align: center;
@@ -258,6 +272,7 @@
 
 /* Horizontal Distribution Charts */
 .exc-hbar-wrap { max-height: 270px; overflow-y: auto; padding-right: 4px; }
+.exc-layout-item .exc-hbar-wrap { flex: 1 1 auto; min-height: 0; max-height: none; }
 .exc-hbar-row {
   display: flex;
   align-items: center;
@@ -673,12 +688,20 @@ table.exc-grid {
   letter-spacing: 0.03em;
 }
 
-/* ---------- 概览卡片布局（管理员可拖拽排序 + 尺寸档） ---------- */
-.exc-layout{display:grid;grid-template-columns:repeat(6,1fr);gap:16px;align-items:start}
-.exc-layout-item{grid-column:span 6;min-width:0;transition:box-shadow .15s,opacity .15s}
+/* ---------- 概览卡片布局（管理员可拖拽排序 + 宽度档 + 高度档） ----------
+   同行卡片由 grid stretch 自动等高；高度档只改图表区高度，不制造参差。 */
+.exc-layout{display:grid;grid-template-columns:repeat(6,1fr);gap:16px;align-items:stretch}
+.exc-layout-item{grid-column:span 6;min-width:0;height:100%;display:flex;flex-direction:column;
+  transition:box-shadow .15s,opacity .15s}
+.exc-layout-item > .panel-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
 .exc-layout-item[data-size="full"]{grid-column:span 6}
 .exc-layout-item[data-size="half"]{grid-column:span 3}
 .exc-layout-item[data-size="third"]{grid-column:span 2}
+/* 高度档控制卡片最小高度；同行取最高档，图表区弹性填满，卡片必定齐整 */
+.exc-layout-item[data-height="short"]{--exc-card-h:250px}
+.exc-layout-item[data-height="normal"]{--exc-card-h:310px}
+.exc-layout-item[data-height="tall"]{--exc-card-h:430px}
+.exc-layout-item:not([data-exc-card="kpi"]){min-height:var(--exc-card-h,310px)}
 .exc-layout-bar{display:flex;align-items:center;gap:10px;padding:9px 14px;margin-bottom:14px;
   background:var(--blue-soft,#E8F1FF);border:1px solid var(--blue,#2B7FFF);border-radius:8px}
 .exc-layout.editing .exc-layout-item{position:relative;cursor:grab;border:1px dashed var(--blue,#2B7FFF)}
@@ -687,9 +710,9 @@ table.exc-grid {
 .exc-card-ctl{display:none;align-items:center;gap:4px;margin-left:auto;flex-shrink:0}
 .exc-layout.editing .exc-card-ctl{display:flex}
 .exc-card-handle{cursor:grab;padding:2px 6px;color:var(--blue,#2B7FFF);font-size:13px;user-select:none}
-.exc-card-size{cursor:pointer;border:1px solid var(--line,#E5E6EB);background:#fff;color:var(--ink-2,#4E5969);
+.exc-card-size,.exc-card-height{cursor:pointer;border:1px solid var(--line,#E5E6EB);background:#fff;color:var(--ink-2,#4E5969);
   border-radius:4px;font-size:11px;padding:2px 6px;line-height:1.4}
-.exc-card-size:hover{border-color:var(--blue,#2B7FFF);color:var(--blue,#2B7FFF)}
+.exc-card-size:hover,.exc-card-height:hover{border-color:var(--blue,#2B7FFF);color:var(--blue,#2B7FFF)}
 @media (max-width:900px){
   .exc-layout-item[data-size="half"],.exc-layout-item[data-size="third"]{grid-column:span 6}
 }

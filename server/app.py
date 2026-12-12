@@ -104,11 +104,14 @@ PLAN_WRITE_PERM = {
 # 概览卡片布局：允许的卡片 id 与尺寸档（安全校验白名单，防注入任意数据）
 LAYOUT_CARDS = ('kpi', 'solver', 'trend', 'front', 'todo', 'cat1', 'cat2', 'descr')
 LAYOUT_SIZES = ('full', 'half', 'third')
+LAYOUT_HEIGHTS = ('short', 'normal', 'tall')
 
 
 def norm_layout(v):
     """校验并规范化布局配置：返回规范 dict 或抛 ValueError。
-    order 必须是 LAYOUT_CARDS 的一个排列(可少于全集=隐藏卡片); sizes 值必须属于 LAYOUT_SIZES。"""
+    order 必须是 LAYOUT_CARDS 的一个排列(可少于全集=隐藏卡片);
+    sizes 值属于 LAYOUT_SIZES；heights 值属于 LAYOUT_HEIGHTS（可选，缺省 normal）。
+    同行卡片高度由前端 grid stretch 自动对齐，这里只存每卡的档位。"""
     if not isinstance(v, dict):
         raise ValueError('布局格式无效')
     order = v.get('order')
@@ -120,7 +123,14 @@ def norm_layout(v):
     for k, s in sizes.items():
         if k not in LAYOUT_CARDS or s not in LAYOUT_SIZES:
             raise ValueError('布局含未知卡片或尺寸档')
-    return {'order': order, 'sizes': {k: sizes[k] for k in sizes}}
+    heights = v.get('heights') or {}
+    if not isinstance(heights, dict):
+        raise ValueError('布局高度格式无效')
+    for k, h in heights.items():
+        if k not in LAYOUT_CARDS or h not in LAYOUT_HEIGHTS:
+            raise ValueError('布局含未知卡片或高度档')
+    return {'order': order, 'sizes': {k: sizes[k] for k in sizes},
+            'heights': {k: heights[k] for k in heights}}
 
 
 def db():

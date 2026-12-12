@@ -203,12 +203,15 @@ const EXC = (function () {
   /* ---------- 概览卡片布局（管理员拖拽排序 + 尺寸档，全站共享） ---------- */
   const LAYOUT_DEFAULT_ORDER = ['kpi','solver','trend','front','todo','cat1','cat2','descr'];
   const LAYOUT_DEFAULT_SIZES = {kpi:'full',solver:'half',trend:'half',front:'full',todo:'full',cat1:'half',cat2:'half',descr:'full'};
+  const LAYOUT_DEFAULT_HEIGHTS = {}; // 缺省即 normal，不写死每卡
   const LAYOUT_SIZE_LABEL = {full:'全宽',half:'半宽',third:'三分之一'};
+  const LAYOUT_HEIGHT_LABEL = {short:'矮',normal:'标准',tall:'高'};
+  const LAYOUT_HEIGHT_SEQ = ['short','normal','tall'];
   let layoutEditing = false;
   function layoutContainer() { return $('excLayout'); }
   function isAdmin() { return !!(ST.cloud && ST.user && ST.user.role === 'admin'); }
-  // 应用布局到 DOM：顺序与尺寸档；order 中缺失的卡片按默认顺序补在末尾
-  function applyLayoutOrder(order, sizes) {
+  // 应用布局到 DOM：顺序、宽度档、高度档；order 中缺失的卡片按默认顺序补在末尾
+  function applyLayoutOrder(order, sizes, heights) {
     const box = layoutContainer(); if (!box) return;
     const items = {};
     box.querySelectorAll('[data-exc-card]').forEach(el => items[el.dataset.excCard] = el);
@@ -219,8 +222,12 @@ const EXC = (function () {
       if (!items[k]) return;
       const sz = (sizes && sizes[k]) || LAYOUT_DEFAULT_SIZES[k];
       items[k].dataset.size = sz;
-      const btn = items[k].querySelector('.exc-card-size');
-      if (btn) btn.textContent = LAYOUT_SIZE_LABEL[sz] || '全宽';
+      const sBtn = items[k].querySelector('.exc-card-size');
+      if (sBtn) sBtn.textContent = LAYOUT_SIZE_LABEL[sz] || '全宽';
+      const ht = (heights && heights[k]) || LAYOUT_DEFAULT_HEIGHTS[k] || 'normal';
+      items[k].dataset.height = ht;
+      const hBtn = items[k].querySelector('.exc-card-height');
+      if (hBtn) hBtn.textContent = LAYOUT_HEIGHT_LABEL[ht] || '标准';
     });
   }
   async function loadLayout() {
@@ -232,7 +239,7 @@ const EXC = (function () {
     if (!ST.cloud) return;
     try {
       const r = await fetch('/api/layout'); const j = await r.json().catch(()=>({}));
-      if (j.ok && j.layout) applyLayoutOrder(j.layout.order, j.layout.sizes);
+      if (j.ok && j.layout) applyLayoutOrder(j.layout.order, j.layout.sizes, j.layout.heights);
     } catch (e) { /* 读不到布局用默认，不影响看板 */ }
   }
   // 注入每张卡片的拖拽手柄与尺寸切换按钮（只注入一次）
@@ -249,15 +256,32 @@ const EXC = (function () {
       sizeBtn.type = 'button';
       sizeBtn.textContent = LAYOUT_SIZE_LABEL[el.dataset.size] || '全宽';
       sizeBtn.title = '点击切换宽度';
-      ctl.appendChild(handle); ctl.appendChild(sizeBtn); head.appendChild(ctl);
+      ctl.appendChild(handle); ctl.appendChild(sizeBtn);
+      // KPI 卡没有图表区，高度档对它无意义，不显示高度按钮
+      let heightBtn = null;
+      if (el.dataset.excCard !== 'kpi') {
+        heightBtn = document.createElement('button'); heightBtn.className = 'exc-card-height';
+        heightBtn.type = 'button';
+        heightBtn.textContent = LAYOUT_HEIGHT_LABEL[el.dataset.height] || '标准';
+        heightBtn.title = '点击切换高度（同行取最高档，自动等高）';
+        ctl.appendChild(heightBtn);
+      }
+      head.appendChild(ctl);
       el.draggable = false;
-      // 尺寸档循环 full -> half -> third -> full
+      // 宽度档循环 full -> half -> third -> full
       sizeBtn.addEventListener('click', () => {
         if (!layoutEditing) return;
         const seq = ['full','half','third'];
         const cur = el.dataset.size || 'full';
         const next = seq[(seq.indexOf(cur) + 1) % seq.length];
         el.dataset.size = next; sizeBtn.textContent = LAYOUT_SIZE_LABEL[next];
+      });
+      // 高度档循环 矮 -> 标准 -> 高 -> 矮
+      if (heightBtn) heightBtn.addEventListener('click', () => {
+        if (!layoutEditing) return;
+        const cur = el.dataset.height || 'normal';
+        const next = LAYOUT_HEIGHT_SEQ[(LAYOUT_HEIGHT_SEQ.indexOf(cur) + 1) % LAYOUT_HEIGHT_SEQ.length];
+        el.dataset.height = next; heightBtn.textContent = LAYOUT_HEIGHT_LABEL[next];
       });
       // 仅手柄可拖，避免误触卡片内按钮/输入
       handle.addEventListener('dragstart', e => {
@@ -289,7 +313,7 @@ const EXC = (function () {
     const show = id => { const e = $(id); if (e) e.style.display = ''; };
     const hide = id => { const e = $(id); if (e) e.style.display = 'none'; };
     hide('excLayoutEdit'); show('excLayoutSave'); show('excLayoutReset'); show('excLayoutDone');
-    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '拖动 ⋮⋮ 调顺序，点「全宽/半宽」切尺寸，改完点保存布局';
+    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '拖动 ⋮⋮ 调顺序；「全宽/半宽」切宽度，「矮/标准/高」切高度（同行取最高档）；改完点保存布局';
   }
   function exitLayoutEdit() {
     layoutEditing = false;
@@ -302,9 +326,12 @@ const EXC = (function () {
   function currentLayout() {
     const box = layoutContainer();
     const order = box ? [...box.querySelectorAll('[data-exc-card]')].map(el => el.dataset.excCard) : [];
-    const sizes = {};
-    if (box) box.querySelectorAll('[data-exc-card]').forEach(el => { sizes[el.dataset.excCard] = el.dataset.size || 'full'; });
-    return {order, sizes};
+    const sizes = {}; const heights = {};
+    if (box) box.querySelectorAll('[data-exc-card]').forEach(el => {
+      sizes[el.dataset.excCard] = el.dataset.size || 'full';
+      heights[el.dataset.excCard] = el.dataset.height || 'normal';
+    });
+    return {order, sizes, heights};
   }
   async function saveLayout() {
     try {
@@ -321,7 +348,7 @@ const EXC = (function () {
     on('excLayoutDone', () => { loadLayout(); exitLayoutEdit(); });
     on('excLayoutReset', async () => {
       if (!confirm('恢复默认卡片布局？将覆盖当前全站布局。')) return;
-      applyLayoutOrder(LAYOUT_DEFAULT_ORDER, LAYOUT_DEFAULT_SIZES);
+      applyLayoutOrder(LAYOUT_DEFAULT_ORDER, LAYOUT_DEFAULT_SIZES, LAYOUT_DEFAULT_HEIGHTS);
       await saveLayout();
     });
   }
@@ -405,11 +432,11 @@ const EXC = (function () {
       $(chartId).innerHTML = names.map(n => {
         const v = by[n]; const tot = totOf(n);
         const segs = segOrder.filter(k => v[k] > 0).map(k => {
-          const h = Math.round(v[k]/max*150);
-          const num = h >= 16 ? v[k] : ''; // 段太矮放不下数字, 悬停 title 兜底
-          return '<div class="exc-bar-seg" style="height:' + h + 'px;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '">' + num + '</div>';
+          const pct = v[k]/max*100; // 只算比例，实际高度由 CSS 变量控制的容器决定
+          const num = pct >= 11 ? v[k] : ''; // 段太矮放不下数字, 悬停 title 兜底
+          return '<div class="exc-bar-seg" style="flex:0 0 ' + pct.toFixed(2) + '%;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '">' + num + '</div>';
         }).join('');
-        return '<div class="exc-bar-col" title="' + esc(n) + ' 共 ' + tot + ' 条"><div style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
+        return '<div class="exc-bar-col" title="' + esc(n) + ' 共 ' + tot + ' 条"><div class="exc-bar-total" style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
       }).join('') || '<div class="panel-note">暂无数据</div>';
       if (legendId) $(legendId).innerHTML = legendOrder.map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
       return {count: names.length, total: names.reduce((a,n) => a + totOf(n), 0)};
@@ -431,9 +458,9 @@ const EXC = (function () {
     const m = Math.max(1, ...news, ...closes);
     $('excChartTrend').innerHTML = days.map((d,i) =>
       '<div class="exc-bar-col" title="' + d + ' 提出' + news[i] + ' 关闭' + closes[i] + '">' +
-      '<div style="display:flex;gap:2px;align-items:flex-end;height:150px">' +
-      '<div style="width:12px;height:' + (news[i]/m*140) + 'px;background:#2B7FFF;border-radius:3px 3px 0 0"></div>' +
-      '<div style="width:12px;height:' + (closes[i]/m*140) + 'px;background:#00B42A;border-radius:3px 3px 0 0"></div></div>' +
+      '<div class="exc-trend-bars">' +
+      '<div style="width:12px;height:' + (news[i]/m*100).toFixed(1) + '%;background:#2B7FFF;border-radius:3px 3px 0 0"></div>' +
+      '<div style="width:12px;height:' + (closes[i]/m*100).toFixed(1) + '%;background:#00B42A;border-radius:3px 3px 0 0"></div></div>' +
       '<div class="exc-bar-label">' + d.slice(5) + '</div></div>').join('');
     $('excRange').textContent = days[0] + ' 至 ' + days[13];
     $('excChartSum').textContent = '14 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
