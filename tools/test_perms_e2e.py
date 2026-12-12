@@ -14,11 +14,11 @@ BASE = 'http://127.0.0.1:%d' % PORT
 
 def api(path, body=None, opener=None, method=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
-    hdr = {'Content-Type': 'application/json'} if data else {}
-    if headers:
-        hdr.update(headers)
+    h = dict(headers or {})
+    if data:
+        h.setdefault('Content-Type', 'application/json')
     req = urllib.request.Request(BASE + path, data=data, method=method or ('POST' if data else 'GET'),
-                                 headers=hdr)
+                                 headers=h)
     try:
         with (opener or urllib.request.build_opener()).open(req) as r:
             return r.status, json.loads(r.read().decode())
@@ -42,7 +42,7 @@ def main():
     check('管理员登录', st == 200 and j['ok'])
     st, j = api('/api/auth/me', opener=admin_op)
     perms = j['user']['perms']
-    check('管理员12类全站权限齐全', all(perms.values()) and len(perms) == 12)
+    check('管理员14类全站权限齐全', all(perms.values()) and len(perms) == 14)
 
     # 注册一个新用户(默认 pending, 无任何权限)
     u1_op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -102,7 +102,7 @@ def main():
     st, j = api('/api/auth/role', {'email': 't1@wison.com', 'role': 'editor'}, admin_op)
     st, j = api('/api/auth/me', opener=u1_op)
     p = j['user']['perms']
-    check('editor预设9项(含下料4项+异常5项)', p['cut_import'] and p['cut_run'] and p['cut_report'] and p['cut_params'] and p['add'] and p['import'] and p['edit'] and p['close'] and p['revert'] and not p['delete'] and not p['users'])
+    check('editor预设10项(含下料4+计划1+异常5)', p['cut_import'] and p['cut_run'] and p['cut_report'] and p['cut_params'] and p['plan_edit'] and not p['plan_delete'] and p['add'] and p['import'] and p['edit'] and p['close'] and p['revert'] and not p['delete'] and not p['users'])
     st, j = api('/api/reports', {'key': 'test|R01|1', '实际开始': '08:00', '实际结束': '08:15', '完工签字': '测试一'}, u1_op)
     check('editor可提交工人报工', st == 200 and j['ok'])
     st, j = api('/api/remnants', {'key': 'test|R01', '余料入库编号': 'YL-001'}, u1_op)
@@ -126,22 +126,69 @@ def main():
 
     # CSRF 校验回归（两次线上事故）：网关把 Host 改写为回环地址、且部署域名会变更，
     # 所以判定不能依赖任何固定域名。真实浏览器路径 = 前端 fetch 统一注入 X-APS-Client。
+    # 用独立账号 t2 做靶子，避免污染 t1（后续计划测试依赖 t1 的 editor 预设权限）。
+    t2_op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    api('/api/auth/register', {'email': 't2@wison.com', 'password': 'pw12345678', 'name': 'CSRF测试'}, t2_op)
     P = '/api/auth/perms'
-    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    st, j = api(P, {'email': 't2@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'https://evil.example.com'})
     check('跨站Origin被拒403', st == 403)
-    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    st, j = api(P, {'email': 't2@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'https://brand-new-domain.example', 'X-APS-Client': '1'})
     check('任意新域名+客户端头通过', st == 200 and j['ok'])
-    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    st, j = api(P, {'email': 't2@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'https://brand-new-domain.example'})
     check('未声明域名且无客户端头被拒403', st == 403)
-    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    st, j = api(P, {'email': 't2@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'http://127.0.0.1:%d' % PORT})
     check('本机Origin通过', st == 200 and j['ok'])
-    st, j = api(P, {'email': 't1@wison.com', 'perms': ['edit']}, admin_op,
+    st, j = api(P, {'email': 't2@wison.com', 'perms': ['edit']}, admin_op,
                 headers={'Origin': 'https://aps.example.net', 'X-Forwarded-Host': 'aps.example.net'})
     check('反代头Origin通过', st == 200 and j['ok'])
+
+    # 计划管理端到端与异常联动测试
+    st, j = api('/api/exc/rules', {'rules': [['料', '缺管材'], ['机', '设备故障']]}, admin_op)
+    check('设置异常填写规范', st == 200 and j['enabled'])
+    st, j = api('/api/plan/create', {'rec': {
+        '项目号': 'F502', '管段号': 'P-001', '计划完成日期': '2026-12-20', '主管': '张工'
+    }}, u1_op)
+    check('editor可新增普通日计划', st == 200 and j['ok'] and j['exc_sync'] == 'none' and not j['row']['exc_id'])
+    pid_norm = j['row']['id']
+
+    st, j = api('/api/plan/create', {'rec': {
+        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '李工',
+        '异常大类': '料', '异常小类': '未授权小类', '异常描述': '违反规范测试'
+    }}, u1_op)
+    check('计划异常小类受exc_rules规范拦截', st == 400 and '余振华' in j.get('error', ''))
+
+    st, j = api('/api/plan/create', {'rec': {
+        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '李工',
+        '异常大类': '料', '异常小类': '缺管材', '异常描述': 'DN100无缝管未到货'
+    }}, u1_op)
+    check('计划填齐异常自动转入异常明细', st == 200 and j['exc_sync'] == 'created' and bool(j['row']['exc_id']))
+    pid_exc = j['row']['id']
+    linked_eid = j['row']['exc_id']
+
+    st, j = api('/api/exc/list?q=P-002')
+    check('异常明细中可查到自动转入记录', st == 200 and len(j['rows']) == 1 and j['rows'][0]['id'] == linked_eid and j['rows'][0]['solver'] == '李工')
+
+    st, j = api('/api/plan/update', {'id': pid_exc, 'patch': {'异常描述': 'DN100无缝管延期至周三'}, 'inline': False}, u1_op)
+    check('更新计划异常幂等同步不重复建单', st == 200 and j['exc_sync'] == 'updated' and j['row']['exc_id'] == linked_eid)
+    st, j = api('/api/exc/list?q=P-002')
+    check('异常明细仅1条且描述已同步', st == 200 and len(j['rows']) == 1 and '周三' in j['rows'][0]['descr'])
+
+    st, j = api('/api/plan/complete', {'ids': [pid_norm], 'actual_date': '2026-12-18'}, u1_op)
+    check('计划批量标记完工', st == 200 and j['completed'] == 1)
+    st, j = api('/api/plan/delete', {'ids': [pid_norm]}, u1_op)
+    check('editor无plan_delete权限403', st == 403)
+    st, j = api('/api/plan/delete', {'ids': [pid_norm, pid_exc]}, admin_op)
+    check('admin可删除计划明细', st == 200 and j['deleted'] == 2)
+
+    # 校验模板与导出 xlsx 可正常下载
+    with urllib.request.urlopen(BASE + '/api/plan/template') as r:
+        check('计划模板xlsx下载正常', r.status == 200 and r.read(2) == b'PK')
+    with urllib.request.urlopen(BASE + '/api/plan/export') as r:
+        check('计划导出xlsx下载正常', r.status == 200 and r.read(2) == b'PK')
 
     srv.shutdown()
     bad = [n for n, ok in results if not ok]

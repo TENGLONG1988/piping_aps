@@ -1,0 +1,715 @@
+/* ---------- 计划管理页：2 级（计划看板 + 计划明细）----------
+   接口统一走 /api/plan/*；异常大类/小类/描述与异常管理（/api/exc/rules）同源校验，
+   三项填齐保存/导入后自动幂等转入同站「异常明细」闭环管理。 */
+const PLAN = (function () {
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const F2K = {
+    '项目号': 'project_no', '管段号': 'pipe_no', '计划完成日期': 'plan_date',
+    '实际完成日期': 'actual_date', '主管': 'supervisor',
+    '异常大类': 'cat1', '异常小类': 'cat2', '异常描述': 'descr'
+  };
+  const COLS = [
+    { k: '_sel', n: '', ro: true },
+    { k: 'seq', n: '序号', ro: true },
+    { k: 'project_no', n: '项目号' },
+    { k: 'pipe_no', n: '管段号' },
+    { k: 'plan_date', n: '计划完成日期', type: 'date' },
+    { k: 'actual_date', n: '实际完成日期', type: 'date' },
+    { k: 'supervisor', n: '主管' },
+    { k: 'cat1', n: '异常大类', type: 'cat1' },
+    { k: 'cat2', n: '异常小类', type: 'cat2' },
+    { k: 'descr', n: '异常描述' },
+    { k: 'plan_status', n: '履约状态', ro: true },
+    { k: 'delay_days', n: '偏差(天)', ro: true },
+    { k: 'exc_id', n: '异常联动', ro: true },
+    { k: '_op', n: '操作', ro: true }
+  ];
+  const REQUIRED = ['项目号', '管段号', '计划完成日期', '主管'];
+  const STATUS_LIST = ['全部', '逾期未完', '今日到期', '计划中', '按期完成', '延期完成', '已转异常'];
+
+  const ST = {
+    rows: [],
+    meta: { fields: Object.keys(F2K), required: REQUIRED, cats: [], rules_enabled: false, rules_map: {} },
+    sel: new Set(),
+    selCell: null,
+    view: 'board',
+    cloud: false,
+    statusPill: '全部',
+    boardProj: '',
+    boardSup: '',
+    colFilter: {},
+    report: null,
+    inited: false
+  };
+
+  function toast(msg, bad) {
+    if (typeof EXC !== 'undefined' && EXC.toast) EXC.toast(msg, bad);
+  }
+  function perm(k) {
+    return typeof EXC !== 'undefined' && EXC.perm && EXC.perm(k);
+  }
+  async function api(path, body) {
+    const opt = body === undefined ? {} :
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+    const r = await fetch('/api/plan/' + path, opt);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || (j.errs && j.errs.join('、')) || ('接口 ' + path + ' 返回 ' + r.status));
+    return j;
+  }
+  function todayStr() {
+    const d = new Date();
+    const p = x => String(x).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+  function statusTag(v) {
+    const map = {
+      '按期完成': 'ok', '延期完成': 'warn', '逾期未完': 'err',
+      '今日到期': 'info', '计划中': 'plan'
+    };
+    return '<span class="plan-status ' + (map[v] || 'plan') + '">' + esc(v) + '</span>';
+  }
+  function delayTag(r) {
+    const d = r.delay_days;
+    if (d === '' || d == null) return '<span style="color:var(--ink-4)">—</span>';
+    const n = Number(d);
+    if (r.plan_status === '逾期未完') return '<span class="plan-delay late">+' + n + '天</span>';
+    if (n > 0) return '<span class="plan-delay late">+' + n + '天</span>';
+    if (n < 0) return '<span class="plan-delay early">' + n + '天</span>';
+    return '<span class="plan-delay ontime">0天</span>';
+  }
+
+  function switchView(v) {
+    ST.view = v || 'board';
+    document.querySelectorAll('.tree-l2[data-owner="plan"] .nav-item').forEach(n =>
+      n.classList.toggle('active', n.dataset.planView === ST.view));
+    document.querySelectorAll('#app-plan .view').forEach(s =>
+      s.classList.toggle('active', s.id === 'plan-view-' + ST.view));
+    const titles = { board: '计划看板', detail: '计划明细' };
+    const t = $('planViewTitle');
+    if (t) t.textContent = titles[ST.view] || ST.view;
+    const bf = $('planBoardFilters');
+    if (bf) bf.style.display = ST.view === 'board' ? 'flex' : 'none';
+    if (ST.view === 'board') renderBoard();
+    if (ST.view === 'detail') renderGrid();
+  }
+
+  function applyPerm() {
+    const canEdit = perm('plan_edit');
+    const canDel = perm('plan_delete');
+    ['planBtnNew', 'planBtnUpload', 'planBtnImport', 'planBtnComplete'].forEach(id => {
+      const b = $(id);
+      if (b) b.style.display = canEdit ? '' : 'none';
+    });
+    const del = $('planBtnDel');
+    if (del) del.style.display = canDel ? '' : 'none';
+    if (ST.view === 'detail') renderGrid();
+    if (ST.view === 'board') renderBoard();
+  }
+
+  async function init() {
+    try {
+      ST.meta = await api('meta');
+      ST.cloud = true;
+      await loadRows();
+      const sy = $('planSync'); if (sy) sy.textContent = '云端共享 · 异常自动联动';
+      const fs = $('planFootStatus'); if (fs) fs.textContent = '共享库 · 异常闭环';
+    } catch (e) {
+      ST.cloud = false;
+      const sy = $('planSync'); if (sy) sy.textContent = '本地演示 · 需带后端应用';
+      const fs = $('planFootStatus'); if (fs) fs.textContent = '本地演示';
+    }
+    applyPerm();
+    if (ST.view === 'board') renderBoard();
+    else renderGrid();
+  }
+
+  async function loadRows() {
+    if (!ST.cloud) { ST.rows = []; return; }
+    const q = ($('planQ') && $('planQ').value.trim()) || '';
+    const j = await api('list?q=' + encodeURIComponent(q));
+    ST.rows = j.rows || [];
+  }
+
+  function filteredDetail() {
+    return ST.rows.filter(r => {
+      if (ST.statusPill === '已转异常') { if (!r.exc_id) return false; }
+      else if (ST.statusPill !== '全部') { if (r.plan_status !== ST.statusPill) return false; }
+      return Object.keys(ST.colFilter).every(k =>
+        !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k])));
+    });
+  }
+
+  /* ---------- 计划看板（从第一性原理设计：达成率、主管堆积、14天趋势、项目进度、异常归因、逾期焦点） ---------- */
+  function renderBoardFilters() {
+    const pSel = $('planFilterProj'), sSel = $('planFilterSup');
+    if (!pSel || !sSel) return;
+    const projs = [...new Set(ST.rows.map(r => r.project_no).filter(Boolean))].sort();
+    const sups = [...new Set(ST.rows.map(r => r.supervisor).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
+    pSel.innerHTML = '<option value="">全部项目</option>' + projs.map(p =>
+      '<option value="' + esc(p) + '"' + (p === ST.boardProj ? ' selected' : '') + '>' + esc(p) + '</option>').join('');
+    sSel.innerHTML = '<option value="">全部主管</option>' + sups.map(s =>
+      '<option value="' + esc(s) + '"' + (s === ST.boardSup ? ' selected' : '') + '>' + esc(s) + '</option>').join('');
+  }
+
+  function renderBoard() {
+    renderBoardFilters();
+    const rows = ST.rows.filter(r =>
+      (!ST.boardProj || r.project_no === ST.boardProj) &&
+      (!ST.boardSup || r.supervisor === ST.boardSup));
+    const today = todayStr();
+    const cnt = s => rows.filter(r => r.plan_status === s).length;
+    const ontime = cnt('按期完成');
+    const lateDone = cnt('延期完成');
+    const overdue = cnt('逾期未完');
+    const dueTodayRows = rows.filter(r => r.plan_date === today);
+    const dueTodayDone = dueTodayRows.filter(r => !!r.actual_date).length;
+    const evalBase = ontime + lateDone + overdue;
+    const otdPct = evalBase ? (ontime / evalBase * 100).toFixed(1) + '%' : '—';
+    const excCount = rows.filter(r => !!r.exc_id).length;
+
+    const cards = [
+      { l: '计划总管段', v: rows.length, sub: '当前筛选范围', act: '全部' },
+      { l: '按期完成率 (OTD)', v: otdPct, sub: '按期 ' + ontime + ' / 应评 ' + evalBase, accent: true, act: '按期完成' },
+      { l: '今日计划达成', v: dueTodayDone + ' / ' + dueTodayRows.length, sub: '今日 ' + today, act: '今日到期' },
+      { l: '逾期未完', v: overdue, sub: overdue ? '点击直达明细处理' : '当前无逾期', danger: overdue > 0, act: '逾期未完' },
+      { l: '延期完成', v: lateDone, sub: '晚于计划完成日', warn: lateDone > 0, act: '延期完成' },
+      { l: '已转入异常', v: excCount, sub: '自动流转至异常明细', act: '已转异常' }
+    ];
+    $('planCards').innerHTML = cards.map(c =>
+      '<div class="kpi plan-kpi-click' + (c.accent ? ' accent' : '') + (c.danger ? ' kpi-danger' : '') + (c.warn ? ' kpi-warn' : '') + '" data-jump-pill="' + esc(c.act) + '">' +
+        '<div class="kpi-label">' + esc(c.l) + '</div>' +
+        '<div class="kpi-value">' + esc(c.v) + '</div>' +
+        '<div class="kpi-sub">' + esc(c.sub) + '</div>' +
+      '</div>').join('');
+    $('planCards').querySelectorAll('[data-jump-pill]').forEach(el => el.addEventListener('click', () => {
+      ST.statusPill = el.dataset.jumpPill;
+      switchView('detail');
+    }));
+
+    // 1. 各主管履约状态堆积图
+    const bySup = {};
+    rows.forEach(r => {
+      const k = r.supervisor || '未指派';
+      bySup[k] = bySup[k] || { '按期完成': 0, '延期完成': 0, '计划中': 0, '今日到期': 0, '逾期未完': 0 };
+      bySup[k][r.plan_status] = (bySup[k][r.plan_status] || 0) + 1;
+    });
+    const totSup = n => Object.values(bySup[n]).reduce((a, b) => a + b, 0);
+    const sups = Object.keys(bySup).sort((a, b) => totSup(b) - totSup(a) || a.localeCompare(b, 'zh'));
+    const maxSup = Math.max(1, ...sups.map(totSup));
+    const supColors = { '按期完成': '#059669', '延期完成': '#D97706', '计划中': '#2563EB', '今日到期': '#0891B2', '逾期未完': '#DC2626' };
+    const segOrder = ['按期完成', '延期完成', '计划中', '今日到期', '逾期未完'];
+    $('planChartSup').innerHTML = sups.map(n => {
+      const v = bySup[n], tot = totSup(n);
+      const base = v['按期完成'] + v['延期完成'] + v['逾期未完'];
+      const rate = base ? Math.round(v['按期完成'] / base * 100) + '%' : '-';
+      const segs = segOrder.filter(k => v[k] > 0).map(k => {
+        const h = Math.max(4, Math.round(v[k] / maxSup * 150));
+        return '<div class="exc-bar-seg" style="height:' + h + 'px;background:' + supColors[k] + '" title="' + k + ' ' + v[k] + '">' + (h >= 16 ? v[k] : '') + '</div>';
+      }).join('');
+      return '<div class="exc-bar-col"><div style="font-size:11px;color:var(--ink-3)">' + tot + ' <span style="opacity:.7">(' + rate + ')</span></div>' +
+        '<div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
+    }).join('') || '<div class="panel-note">暂无计划数据，可在「计划明细」新增或导入 Excel</div>';
+    $('planLegendSup').innerHTML = ['逾期未完', '今日到期', '计划中', '延期完成', '按期完成'].map(k =>
+      '<span><i style="background:' + supColors[k] + '"></i>' + k + '</span>').join('');
+    $('planSupSum').textContent = sups.length + ' 位主管 · 括号内为按期率';
+
+    // 2. 近 14 天日计划达成趋势
+    const days = [];
+    const nowD = new Date();
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(nowD); d.setDate(d.getDate() - i);
+      const p = x => String(x).padStart(2, '0');
+      days.push(d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()));
+    }
+    const planned = days.map(d => rows.filter(r => r.plan_date === d).length);
+    const doneOnDay = days.map(d => rows.filter(r => r.plan_date === d && !!r.actual_date).length);
+    const mxD = Math.max(1, ...planned, ...doneOnDay);
+    $('planChartTrend').innerHTML = days.map((d, i) =>
+      '<div class="exc-bar-col" title="' + d + ' 计划 ' + planned[i] + ' / 已完成 ' + doneOnDay[i] + '">' +
+        '<div style="display:flex;gap:2px;align-items:flex-end;height:150px">' +
+          '<div style="width:12px;height:' + (planned[i] / mxD * 140) + 'px;background:#2563EB;border-radius:3px 3px 0 0"></div>' +
+          '<div style="width:12px;height:' + (doneOnDay[i] / mxD * 140) + 'px;background:#059669;border-radius:3px 3px 0 0"></div>' +
+        '</div>' +
+        '<div class="exc-bar-label">' + d.slice(5) + '</div>' +
+      '</div>').join('');
+    $('planRange').textContent = days[0] + ' 至 ' + days[13];
+    const sumP = planned.reduce((a, b) => a + b, 0), sumD = doneOnDay.reduce((a, b) => a + b, 0);
+    $('planTrendSum').textContent = '14 天计划 ' + sumP + ' / 已完成 ' + sumD + (sumP ? '（' + (sumD / sumP * 100).toFixed(1) + '%）' : '');
+
+    // 3. 各项目号计划达成进度
+    const byProj = {};
+    rows.forEach(r => {
+      const k = r.project_no || '未填项目';
+      byProj[k] = byProj[k] || { tot: 0, done: 0, overdue: 0, exc: 0 };
+      byProj[k].tot++;
+      if (r.actual_date) byProj[k].done++;
+      if (r.plan_status === '逾期未完') byProj[k].overdue++;
+      if (r.exc_id) byProj[k].exc++;
+    });
+    const projKeys = Object.keys(byProj).sort((a, b) => byProj[b].overdue - byProj[a].overdue || byProj[b].tot - byProj[a].tot);
+    $('planProjSum').textContent = projKeys.length + ' 个项目';
+    $('planChartProj').innerHTML = projKeys.length ? projKeys.map(k => {
+      const p = byProj[k], pct = p.tot ? (p.done / p.tot * 100) : 0;
+      return '<div class="bar-row"><div class="bar-top"><b>' + esc(k) +
+        (p.overdue ? ' <span class="plan-status err">逾期 ' + p.overdue + '</span>' : '') +
+        (p.exc ? ' <span class="plan-status warn">异常 ' + p.exc + '</span>' : '') +
+        '</b><span>' + p.done + ' / ' + p.tot + ' · ' + pct.toFixed(1) + '%</span></div>' +
+        '<div class="bar-track"><div class="bar-fill" style="width:' + pct.toFixed(1) + '%;' + (p.overdue ? 'background:var(--orange)' : 'background:var(--green)') + '"></div></div></div>';
+    }).join('') : '<div class="panel-note">暂无项目数据</div>';
+
+    // 4. 计划受阻异常归因（大类 + 小类）
+    const catMap = {}, cat2Map = {};
+    rows.filter(r => r.cat1).forEach(r => {
+      catMap[r.cat1] = (catMap[r.cat1] || 0) + 1;
+      const k2 = r.cat1 + ' · ' + (r.cat2 || '未填小类');
+      cat2Map[k2] = (cat2Map[k2] || 0) + 1;
+    });
+    const catItems = Object.keys(catMap).map(k => ({ k, v: catMap[k] })).sort((a, b) => b.v - a.v);
+    const cat2Items = Object.keys(cat2Map).map(k => ({ k, v: cat2Map[k] })).sort((a, b) => b.v - a.v).slice(0, 8);
+    const renderHbar = (items, color) => {
+      if (!items.length) return '<div class="panel-note">暂无异常归因记录</div>';
+      const mx = Math.max(1, ...items.map(i => i.v));
+      return items.map(i =>
+        '<div class="exc-hbar-row"><div class="exc-hbar-name" title="' + esc(i.k) + '">' + esc(i.k) + '</div>' +
+        '<div class="exc-hbar-track"><div class="exc-hbar-fill" style="width:' + (i.v / mx * 100) + '%;background:' + color + '"></div></div>' +
+        '<div class="exc-hbar-val">' + i.v + '</div></div>').join('');
+    };
+    $('planCatSum').textContent = '涉及异常 ' + rows.filter(r => r.cat1).length + ' 条';
+    $('planChartCat').innerHTML =
+      '<div class="plan-subhead">按异常大类</div>' + renderHbar(catItems, '#2563EB') +
+      (cat2Items.length ? '<div class="plan-subhead" style="margin-top:12px">高频异常小类 Top 8</div>' + renderHbar(cat2Items, '#D97706') : '');
+
+    // 5. 逾期未完 & 今日到期焦点清单
+    const focus = rows.filter(r => r.plan_status === '逾期未完' || r.plan_status === '今日到期')
+      .sort((a, b) => (a.plan_date || '').localeCompare(b.plan_date || ''));
+    $('planFocusSum').textContent = focus.length ? ('共 ' + focus.length + ' 条需关注') : '全部按期受控';
+    const canEdit = perm('plan_edit');
+    $('planFocusList').innerHTML = focus.length
+      ? '<div class="table-wrap"><table><thead><tr><th>项目号</th><th>管段号</th><th>计划完成日期</th><th>主管</th><th>状态</th><th>偏差</th><th>异常归因</th><th>操作</th></tr></thead><tbody>' +
+        focus.slice(0, 20).map(r => '<tr>' +
+          '<td><b>' + esc(r.project_no) + '</b></td>' +
+          '<td>' + esc(r.pipe_no) + '</td>' +
+          '<td>' + esc(r.plan_date) + '</td>' +
+          '<td>' + esc(r.supervisor) + '</td>' +
+          '<td>' + statusTag(r.plan_status) + '</td>' +
+          '<td>' + delayTag(r) + '</td>' +
+          '<td>' + (r.cat1 ? esc(r.cat1 + ' / ' + r.cat2) + (r.exc_id ? ' <button class="plan-exc-link" data-jump-exc="' + esc(r.pipe_no) + '">异常 #' + r.exc_id + '</button>' : '') : '<span style="color:var(--ink-4)">未填异常</span>') + '</td>' +
+          '<td>' + (canEdit ? '<button class="btn btn-primary" style="padding:2px 8px" data-quick-done="' + r.id + '">✓ 今日完工</button>' : '<span class="ro-tag">只读</span>') + '</td>' +
+        '</tr>').join('') + '</tbody></table></div>'
+      : '<div class="empty">当前没有逾期未完或今日到期的待处理管段</div>';
+
+    $('planFocusList').querySelectorAll('[data-quick-done]').forEach(b => b.addEventListener('click', () => quickComplete([Number(b.dataset.quickDone)])));
+    $('planFocusList').querySelectorAll('[data-jump-exc]').forEach(b => b.addEventListener('click', () => jumpToExc(b.dataset.jumpExc)));
+  }
+
+  /* ---------- 计划明细（类 Excel 高效交互 + 异常规范级联 + 自动转异常明细） ---------- */
+  function renderStatusPills() {
+    const host = $('planStatusPills'); if (!host) return;
+    const counts = { '全部': ST.rows.length, '已转异常': ST.rows.filter(r => !!r.exc_id).length };
+    ['逾期未完', '今日到期', '计划中', '按期完成', '延期完成'].forEach(s => {
+      counts[s] = ST.rows.filter(r => r.plan_status === s).length;
+    });
+    host.innerHTML = STATUS_LIST.map(s =>
+      '<button type="button" class="gantt-pill' + (ST.statusPill === s ? ' active' : '') + '" data-pill="' + esc(s) + '">' +
+      esc(s) + ' <span class="pill-cnt">' + (counts[s] || 0) + '</span></button>').join('');
+    host.querySelectorAll('[data-pill]').forEach(b => b.addEventListener('click', () => {
+      ST.statusPill = b.dataset.pill;
+      renderGrid();
+    }));
+  }
+
+  function fitGridHeight() {
+    const wrap = document.querySelector('#app-plan .exc-grid-wrap'); if (!wrap) return;
+    const r = wrap.getBoundingClientRect();
+    if (r.height === 0 && r.top === 0) return;
+    wrap.style.maxHeight = Math.max(180, window.innerHeight - r.top - 60) + 'px';
+  }
+  window.addEventListener('resize', fitGridHeight);
+
+  function renderGrid() {
+    renderStatusPills();
+    const el = $('planGrid'); if (!el) return;
+    const rows = filteredDetail();
+    const canEdit = perm('plan_edit');
+    const fltMark = k => ST.colFilter[k] && ST.colFilter[k].size
+      ? ' <span class="exc-flt on">▼</span>' : ' <span class="exc-flt">▽</span>';
+    const head = '<thead><tr>' + COLS.map(c =>
+      c.k === '_sel' ? '<th style="min-width:26px"><input type="checkbox" id="planSelAll" title="全选本页"></th>'
+        : '<th data-k="' + c.k + '" title="点击筛选">' + esc(c.n) + (c.k === 'seq' || c.k === '_op' ? '' : fltMark(c.k)) + '</th>'
+    ).join('') + '</tr></thead>';
+
+    const body = '<tbody>' + (rows.length ? rows.map(r => '<tr data-id="' + esc(r.id) + '">' +
+      COLS.map(c => {
+        if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="plan-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
+        if (c.k === 'plan_status') return '<td class="ro">' + statusTag(r.plan_status) + '</td>';
+        if (c.k === 'delay_days') return '<td class="ro">' + delayTag(r) + '</td>';
+        if (c.k === 'exc_id') {
+          if (r.exc_id) return '<td class="ro"><button class="plan-exc-link" data-jump-exc="' + esc(r.pipe_no) + '" title="点击跳转到异常明细查看">已转异常 #' + esc(r.exc_id) + '</button></td>';
+          if (r.cat1 || r.cat2 || r.descr) return '<td class="ro"><span class="plan-pending-exc" title="补齐异常大类、小类、描述后自动转入异常明细">待补齐</span></td>';
+          return '<td class="ro" style="color:var(--ink-4)">—</td>';
+        }
+        if (c.k === '_op') {
+          if (!canEdit) return '<td class="ro"><span class="ro-tag">只读</span></td>';
+          return '<td class="ro">' +
+            (!r.actual_date ? '<button class="btn btn-primary" data-act="done" style="padding:2px 7px;margin-right:4px" title="标记今日完工">完工</button>' : '') +
+            '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button></td>';
+        }
+        if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
+        const fname = Object.keys(F2K).find(x => F2K[x] === c.k) || '';
+        return '<td data-k="' + c.k + '" data-f="' + esc(fname) + '" title="' + (canEdit ? '双击编辑' : '') + '">' + esc(r[c.k]) + '</td>';
+      }).join('') + '</tr>').join('') : '<tr><td colspan="' + COLS.length + '" class="empty">暂无计划明细，点击「＋ 新增计划」或「导入 Excel」开始</td></tr>') + '</tbody>';
+
+    el.innerHTML = head + body;
+    $('planCount').textContent = '共 ' + rows.length + ' 条计划' +
+      (ST.cloud ? ' · 异常大类/小类/描述与异常管理规则一致，填齐后自动转入异常明细' : ' · 本地演示需带后端应用');
+    bindGrid();
+    fitGridHeight();
+    updateButtons();
+  }
+
+  function bindGrid() {
+    const el = $('planGrid'); if (!el) return;
+    el.querySelectorAll('tbody td[data-k]').forEach(td => {
+      td.addEventListener('click', () => {
+        el.querySelectorAll('td.sel').forEach(x => x.classList.remove('sel'));
+        td.classList.add('sel'); ST.selCell = td;
+      });
+      td.addEventListener('dblclick', () => beginEdit(td));
+    });
+    const syncSelAll = () => {
+      const box = $('planSelAll'); if (!box) return;
+      const rows = [...el.querySelectorAll('tr[data-id]')];
+      box.checked = rows.length > 0 && rows.every(r => ST.sel.has(r.dataset.id));
+      box.indeterminate = !box.checked && rows.some(r => ST.sel.has(r.dataset.id));
+    };
+    el.querySelectorAll('input.plan-pick').forEach(cb => cb.addEventListener('change', () => {
+      const tr = cb.closest('tr'), id = tr.dataset.id;
+      cb.checked ? ST.sel.add(id) : ST.sel.delete(id);
+      updateButtons(); syncSelAll();
+    }));
+    const selAll = $('planSelAll');
+    if (selAll) selAll.addEventListener('change', () => {
+      el.querySelectorAll('tr[data-id]').forEach(tr => {
+        const id = tr.dataset.id;
+        selAll.checked ? ST.sel.add(id) : ST.sel.delete(id);
+        const cb = tr.querySelector('input.plan-pick'); if (cb) cb.checked = selAll.checked;
+      });
+      updateButtons(); syncSelAll();
+    });
+    syncSelAll();
+    el.querySelectorAll('button[data-act="edit"]').forEach(b => b.addEventListener('click', () => {
+      const id = b.closest('tr').dataset.id;
+      openForm(ST.rows.find(r => String(r.id) === id), true);
+    }));
+    el.querySelectorAll('button[data-act="done"]').forEach(b => b.addEventListener('click', () => {
+      quickComplete([Number(b.closest('tr').dataset.id)]);
+    }));
+    el.querySelectorAll('[data-jump-exc]').forEach(b => b.addEventListener('click', () => jumpToExc(b.dataset.jumpExc)));
+    el.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click', e => {
+      if (e.target.closest('.exc-flt-panel')) return;
+      const k = th.dataset.k;
+      if (k === 'seq' || k === '_op') return;
+      openColFilter(th, k);
+    }));
+  }
+
+  function openColFilter(th, k) {
+    const col = COLS.find(c => c.k === k);
+    const label = col ? col.n : k;
+    let panel = $('planFltPanel');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'planFltPanel';
+      panel.className = 'exc-flt-panel';
+      document.body.appendChild(panel);
+    }
+    const vals = [...new Set(ST.rows.map(r => String(r[k] == null ? '' : r[k])))].sort();
+    const cur = ST.colFilter[k];
+    const disp = v => v === '' ? '(空白)' : v;
+    panel.innerHTML = '<div class="flt-title">筛选：' + esc(label) + '</div>' +
+      '<div class="flt-ops"><button class="btn" data-op="all">全选</button><button class="btn" data-op="none">清空</button></div>' +
+      '<div class="flt-list">' + vals.map(v =>
+        '<label><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> ' + esc(disp(v)) + '</label>').join('') + '</div>' +
+      '<div class="flt-foot"><button class="btn btn-primary" data-op="ok">确定</button><button class="btn" data-op="clear">清除筛选</button></div>';
+    const rect = th.getBoundingClientRect();
+    panel.style.display = 'block';
+    const pw = 232, ph = Math.min(panel.offsetHeight, 320);
+    panel.style.left = Math.min(rect.left, window.innerWidth - pw - 8) + 'px';
+    panel.style.top = (rect.bottom + 4 + window.scrollY <= window.innerHeight + window.scrollY - ph
+      ? rect.bottom + 4 : rect.top - ph - 4) + window.scrollY + 'px';
+    const boxes = [...panel.querySelectorAll('.flt-list input')];
+    panel.onclick = e => {
+      const op = e.target.dataset && e.target.dataset.op;
+      if (op === 'all') return boxes.forEach(b => b.checked = true);
+      if (op === 'none') return boxes.forEach(b => b.checked = false);
+      if (op === 'ok') {
+        const picked = boxes.filter(b => b.checked).map(b => b.value);
+        if (picked.length === vals.length || !picked.length) delete ST.colFilter[k];
+        else ST.colFilter[k] = new Set(picked);
+        hide(); renderGrid();
+      } else if (op === 'clear') {
+        delete ST.colFilter[k]; hide(); renderGrid();
+      }
+    };
+    setTimeout(() => document.addEventListener('click', outside), 0);
+    function outside(e) { if (!panel.contains(e.target) && !th.contains(e.target)) hide(); }
+    function hide() { panel.style.display = 'none'; document.removeEventListener('click', outside); }
+  }
+
+  function beginEdit(td) {
+    if (!perm('plan_edit')) return;
+    const f = td.dataset.f, k = td.dataset.k;
+    const id = td.closest('tr').dataset.id;
+    const row = ST.rows.find(r => String(r.id) === id);
+    const old = td.textContent;
+    if (k === 'cat1') {
+      const opts = [''].concat(ST.meta.cats || []);
+      td.innerHTML = '<select>' + opts.map(o => '<option value="' + esc(o) + '"' + (o === old ? ' selected' : '') + '>' + esc(o || '（无异常）') + '</option>').join('') + '</select>';
+    } else if (k === 'cat2' && ST.meta.rules_enabled && row && row.cat1 && (ST.meta.rules_map[row.cat1] || []).length) {
+      const opts = [''].concat(ST.meta.rules_map[row.cat1]);
+      td.innerHTML = '<select>' + opts.map(o => '<option value="' + esc(o) + '"' + (o === old ? ' selected' : '') + '>' + esc(o || '（空）') + '</option>').join('') + '</select>';
+    } else if (k === 'plan_date' || k === 'actual_date') {
+      td.innerHTML = '<input type="date" value="' + esc(old) + '">';
+    } else {
+      td.innerHTML = '<input value="' + esc(old) + '">';
+    }
+    const inp = td.firstChild; inp.focus();
+    const done = async () => {
+      const v = inp.value.trim();
+      if (v !== old) {
+        try {
+          const j = await api('update', { id: Number(id), patch: { [f]: v }, inline: true });
+          await loadRows();
+          if (j.exc_sync === 'created') toast('已保存 ' + f + '，并自动转入异常明细 #' + j.row.exc_id);
+          else if (j.exc_sync === 'updated') toast('已保存 ' + f + '，并同步更新异常明细 #' + j.row.exc_id);
+          else toast('已保存 ' + f);
+        } catch (e) { toast('保存失败：' + e.message, true); }
+      }
+      renderGrid();
+    };
+    inp.addEventListener('blur', done, { once: true });
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); inp.blur(); }
+      if (e.key === 'Escape') renderGrid();
+    });
+  }
+
+  function updateButtons() {
+    ['planBtnComplete', 'planBtnDel'].forEach(id => {
+      const b = $(id); if (b) b.disabled = ST.sel.size === 0;
+    });
+  }
+
+  async function quickComplete(ids) {
+    if (!ids.length) return;
+    try {
+      const j = await api('complete', { ids: ids, actual_date: todayStr() });
+      ST.sel.clear();
+      await loadRows();
+      if (ST.view === 'board') renderBoard();
+      else renderGrid();
+      toast('已标记 ' + j.completed + ' 条今日完工（' + j.actual_date + '）');
+    } catch (e) { toast('操作失败：' + e.message, true); }
+  }
+
+  function jumpToExc(pipeNo) {
+    if (typeof EXC !== 'undefined' && EXC.jumpToPipe) {
+      EXC.jumpToPipe(pipeNo);
+    } else if (typeof EXC !== 'undefined') {
+      EXC.switchPage('exception');
+      EXC.switchExcView('detail');
+    }
+  }
+
+  /* ---------- 弹窗：新增 / 编辑（支持异常大类→异常小类规范级联） ---------- */
+  function openForm(rec, edit) {
+    $('excModalTitle').textContent = edit ? '编辑日计划' : '新增日计划';
+    const vOf = k => rec ? (rec[F2K[k]] || '') : (k === '计划完成日期' ? todayStr() : '');
+    const cat1Opts = [''].concat(ST.meta.cats || []);
+    const buildCat2Control = (c1, curVal) => {
+      const allowed = ST.meta.rules_enabled && c1 ? (ST.meta.rules_map[c1] || []) : [];
+      if (allowed.length) {
+        const list = [''].concat(allowed);
+        if (curVal && list.indexOf(curVal) < 0) list.push(curVal);
+        return '<select data-f="异常小类" id="planFormCat2">' +
+          list.map(o => '<option value="' + esc(o) + '"' + (o === curVal ? ' selected' : '') + '>' + esc(o || '（请选择小类）') + '</option>').join('') + '</select>';
+      }
+      return '<input data-f="异常小类" id="planFormCat2" value="' + esc(curVal) + '" placeholder="与异常管理小类口径一致">';
+    };
+    const curC1 = vOf('异常大类'), curC2 = vOf('异常小类');
+    $('excModalBody').innerHTML =
+      '<label>项目号 *<input data-f="项目号" value="' + esc(vOf('项目号')) + '" placeholder="如 F502"></label>' +
+      '<label>管段号 *<input data-f="管段号" value="' + esc(vOf('管段号')) + '" placeholder="如 E201-01"></label>' +
+      '<label>计划完成日期 *<input data-f="计划完成日期" type="date" value="' + esc(vOf('计划完成日期')) + '"></label>' +
+      '<label>实际完成日期<input data-f="实际完成日期" type="date" value="' + esc(vOf('实际完成日期')) + '"></label>' +
+      '<label>主管 *<input data-f="主管" value="' + esc(vOf('主管')) + '" placeholder="责任主管姓名"></label>' +
+      '<label>异常大类<select data-f="异常大类" id="planFormCat1">' +
+        cat1Opts.map(o => '<option value="' + esc(o) + '"' + (o === curC1 ? ' selected' : '') + '>' + esc(o || '（无异常）') + '</option>').join('') +
+      '</select></label>' +
+      '<label>异常小类<span id="planFormCat2Wrap">' + buildCat2Control(curC1, curC2) + '</span></label>' +
+      '<label class="full">异常描述<textarea data-f="异常描述" placeholder="填写异常大类、小类、描述后，保存将自动转入同站「异常明细」管理">' + esc(vOf('异常描述')) + '</textarea></label>' +
+      '<div class="exc-form-note">异常大类/小类/描述遵循「异常管理 → 填写设置」的统一约束规则。三项填齐保存后，系统将自动转入（或同步更新）同站「异常明细」中闭环跟踪。</div>';
+
+    const c1El = $('planFormCat1');
+    if (c1El) c1El.addEventListener('change', () => {
+      const wrap = $('planFormCat2Wrap');
+      if (wrap) wrap.innerHTML = buildCat2Control(c1El.value, '');
+    });
+
+    $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button>' +
+      '<button class="btn btn-primary" id="planSaveBtn">' + (edit ? '保存' : '新增') + '</button>';
+    $('planSaveBtn').onclick = async () => {
+      const rec2 = {};
+      $('excModalBody').querySelectorAll('[data-f]').forEach(x => rec2[x.dataset.f] = x.value.trim());
+      const miss = REQUIRED.filter(k => !rec2[k]);
+      if (miss.length) { toast('缺少必填：' + miss.join('、'), true); return; }
+      try {
+        const j = await api(edit ? 'update' : 'create', edit ? { id: rec.id, patch: rec2, inline: false } : { rec: rec2 });
+        EXC.closeModal();
+        await loadRows();
+        renderGrid();
+        if (ST.view === 'board') renderBoard();
+        if (j.exc_sync === 'created') toast((edit ? '已保存' : '已新增') + '，并自动转入异常明细 #' + j.row.exc_id);
+        else if (j.exc_sync === 'updated') toast((edit ? '已保存' : '已新增') + '，并同步更新异常明细 #' + j.row.exc_id);
+        else toast(edit ? '已保存' : '已新增计划');
+      } catch (e) { toast('操作失败：' + e.message, true); }
+    };
+    $('excMask').classList.add('active');
+  }
+
+  /* ---------- 导入 Excel / 粘贴导入 / 报错详表 ---------- */
+  function showImportResult(j) {
+    ST.report = j.report || null;
+    const fails = j.failed || [];
+    let html = '<div>新增 <b>' + (j.added || 0) + '</b> 行；更新 <b>' + (j.updated || 0) + '</b> 行；自动转入异常 <b>' + (j.synced_exc || 0) + '</b> 条；失败 <b>' + fails.length + '</b> 行。</div>';
+    if (fails.length) {
+      html += '<div class="exc-fail-list">' + fails.map(f =>
+        '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no || '') + '：' + esc((f.errs || []).join('、')) + '</div>').join('') + '</div>';
+    }
+    if (ST.report && (ST.report.rows || []).length) {
+      html += '<div class="exc-report-bar"><button class="btn" id="planReportBtn">导出报错详表</button></div>';
+    }
+    $('excFail').innerHTML = html;
+    const btn = $('planReportBtn');
+    if (btn) btn.onclick = downloadReport;
+    toast('导入完成' + ((j.synced_exc || 0) ? ('，自动转异常 ' + j.synced_exc + ' 条') : ''));
+  }
+
+  async function downloadReport() {
+    if (!ST.report) { toast('暂无报错详表', true); return; }
+    try {
+      const r = await fetch('/api/plan/report_xlsx', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ report: ST.report })
+      });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || ('HTTP ' + r.status)); }
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = '计划导入报错详表.xlsx'; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast('已导出报错详表');
+    } catch (e) { toast('导出失败：' + e.message, true); }
+  }
+
+  function openUpload() {
+    $('excModalTitle').textContent = '导入计划 Excel';
+    $('excModalBody').innerHTML =
+      '<div class="lead" style="margin-bottom:10px">先点「下载导入模板」，按 8 列标准表头填好后上传。异常大类/小类/描述填齐的行将自动转入同站「异常明细」。</div>' +
+      '<label class="full">选择 xlsx 文件<input type="file" id="planFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planUploadGo">上传并导入</button>';
+    $('planUploadGo').onclick = async () => {
+      const f = $('planFile').files[0];
+      if (!f) { toast('请先选择 xlsx 文件', true); return; }
+      $('excFail').innerHTML = '<div>正在解析并导入…</div>';
+      const fd = new FormData(); fd.append('file', f);
+      try {
+        const r = await fetch('/api/plan/import_xlsx', { method: 'POST', body: fd });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        await loadRows(); renderGrid(); renderBoard();
+        showImportResult(j);
+      } catch (e) {
+        $('excFail').innerHTML = '<div class="exc-fail-list">导入失败：' + esc(e.message) + '</div>';
+        toast('导入失败', true);
+      }
+    };
+    $('excMask').classList.add('active');
+  }
+
+  function openImport() {
+    $('excModalTitle').textContent = '粘贴 Excel 批量导入计划';
+    $('excModalBody').innerHTML =
+      '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的区域粘贴到下方（制表符分隔）。表头支持：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述。</div>' +
+      '<label class="full">粘贴区域<textarea id="planPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planImportGo">导入</button>';
+    $('planImportGo').onclick = async () => {
+      const txt = $('planPaste').value.replace(/\r/g, '').trim();
+      if (!txt) { toast('请先粘贴数据', true); return; }
+      const lines = txt.split('\n').filter(Boolean).map(l => l.split('\t'));
+      const head = lines.shift().map(x => x.trim());
+      const rows = lines.map(l => head.map((_, i) => (l[i] || '').trim()));
+      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { if (F2K[h]) o[h] = cells[i]; }); return o; });
+      try {
+        const j = await api('import', { recs, head, rows });
+        await loadRows(); renderGrid(); renderBoard();
+        showImportResult(j);
+      } catch (e) { toast('导入失败：' + e.message, true); }
+    };
+    $('excMask').classList.add('active');
+  }
+
+  function bind() {
+    const on = (id, fn) => { const e = $(id); if (e) e.addEventListener('click', fn); };
+    document.querySelectorAll('.tree-l2[data-owner="plan"] .nav-item').forEach(a => a.addEventListener('click', () => {
+      if (typeof EXC !== 'undefined') EXC.switchPage('plan');
+      switchView(a.dataset.planView);
+    }));
+    on('planBtnNew', () => openForm(null, false));
+    on('planBtnUpload', openUpload);
+    on('planBtnImport', openImport);
+    on('planBtnComplete', () => quickComplete([...ST.sel].map(Number)));
+    on('planBtnDel', async () => {
+      if (!confirm('确认删除选中的 ' + ST.sel.size + ' 条计划记录？删除后不可恢复。')) return;
+      try {
+        await api('delete', { ids: [...ST.sel].map(Number) });
+        ST.sel.clear();
+        await loadRows(); renderGrid(); renderBoard();
+        toast('已删除');
+      } catch (e) { toast('删除失败：' + e.message, true); }
+    });
+    const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/plan/' + path; a.download = name; a.click(); };
+    on('planBtnExport', () => dl('export', '计划明细.xlsx'));
+    on('planBtnTemplate', () => dl('template', '计划明细导入模板.xlsx'));
+
+    const q = $('planQ');
+    if (q) {
+      q.addEventListener('input', () => loadRows().then(() => { renderGrid(); }));
+      q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value = ''; loadRows().then(renderGrid); } });
+    }
+    const pSel = $('planFilterProj'), sSel = $('planFilterSup');
+    if (pSel) pSel.addEventListener('change', () => { ST.boardProj = pSel.value; renderBoard(); });
+    if (sSel) sSel.addEventListener('change', () => { ST.boardSup = sSel.value; renderBoard(); });
+
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' &&
+          document.querySelector('#app-plan.active') && ST.view === 'detail' && ST.selCell && perm('plan_edit')) {
+        e.preventDefault(); openImport();
+        setTimeout(() => {
+          const t = $('planPaste');
+          if (t && navigator.clipboard && navigator.clipboard.readText) {
+            navigator.clipboard.readText().then(x => { t.value = x; }).catch(() => {});
+          }
+        }, 60);
+      }
+    });
+  }
+
+  return { bind, init, switchView, applyPerm, renderBoard, renderGrid };
+})();
+
+document.addEventListener('DOMContentLoaded', function () {
+  PLAN.bind();
+});

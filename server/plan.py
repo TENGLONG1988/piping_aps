@@ -1,0 +1,367 @@
+# -*- coding: utf-8 -*-
+"""计划管理模块：日计划看板与计划明细，并与异常管理（server/exc.py）单向自动闭环。
+
+表头 8 列：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述。
+- 异常大类 / 异常小类 / 异常描述 复用 server/exc.py 的 CAT1 枚举与 exc_rules 填写规范；
+- 计划行填齐异常三项后自动转入同站 exceptions 表（幂等：同 plan_id 或同 管段号+解决人 更新而不重复创建）。
+"""
+import io, time
+from datetime import date
+from server import exc
+
+FIELDS = ['项目号', '管段号', '计划完成日期', '实际完成日期', '主管', '异常大类', '异常小类', '异常描述']
+COLS = ['project_no', 'pipe_no', 'plan_date', 'actual_date', 'supervisor', 'cat1', 'cat2', 'descr']
+REQUIRED = ['项目号', '管段号', '计划完成日期', '主管']
+F2K = dict(zip(FIELDS, COLS))
+
+XLSX_WIDTHS = {
+    '序号': 8, '项目号': 14, '管段号': 18, '计划完成日期': 14, '实际完成日期': 14,
+    '主管': 11, '异常大类': 11, '异常小类': 14, '异常描述': 30,
+    '履约状态': 11, '偏差(天)': 10, '关联异常ID': 12,
+}
+
+
+def norm(v):
+    return exc.norm(v)
+
+
+def now():
+    return time.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def derive_status(plan_date, actual_date):
+    p = norm(plan_date)
+    a = norm(actual_date)
+    today = date.today().isoformat()
+    if a:
+        return '按期完成' if (not p or a <= p) else '延期完成'
+    if p and p < today:
+        return '逾期未完'
+    if p and p == today:
+        return '今日到期'
+    return '计划中'
+
+
+def calc_delay(plan_date, actual_date):
+    p = norm(plan_date)
+    a = norm(actual_date)
+    if not p:
+        return ''
+    try:
+        pd = date.fromisoformat(p)
+        if a:
+            return (date.fromisoformat(a) - pd).days
+        td = date.today()
+        if pd < td:
+            return (td - pd).days
+        return ''
+    except ValueError:
+        return ''
+
+
+def init_plan_db(c):
+    c.executescript('''
+CREATE TABLE IF NOT EXISTS plan_items(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_no TEXT NOT NULL,
+ pipe_no TEXT NOT NULL,
+ plan_date TEXT NOT NULL,
+ actual_date TEXT DEFAULT '',
+ supervisor TEXT NOT NULL,
+ cat1 TEXT DEFAULT '',
+ cat2 TEXT DEFAULT '',
+ descr TEXT DEFAULT '',
+ exc_id INTEGER,
+ exc_synced_at TEXT DEFAULT '',
+ creator TEXT DEFAULT '',
+ created_at TEXT,
+ updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_plan_key ON plan_items(project_no, pipe_no, plan_date);
+CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(plan_date);
+''')
+    c.commit()
+
+
+def row_to_dict(r):
+    d = dict(zip(
+        ['id'] + COLS + ['exc_id', 'exc_synced_at', 'creator', 'created_at', 'updated_at'],
+        r,
+    ))
+    d['plan_status'] = derive_status(d['plan_date'], d['actual_date'])
+    d['delay_days'] = calc_delay(d['plan_date'], d['actual_date'])
+    return d
+
+
+def all_rows(c, q=''):
+    rs = [row_to_dict(r) for r in c.execute(
+        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
+        'exc_id,exc_synced_at,creator,created_at,updated_at '
+        'FROM plan_items ORDER BY plan_date DESC, id DESC'
+    ).fetchall()]
+    for i, r in enumerate(rs, start=1):
+        r['seq'] = i
+    if q:
+        ql = q.lower()
+        rs = [r for r in rs if any(ql in norm(r.get(k)).lower()
+                                   for k in ('project_no', 'pipe_no', 'supervisor', 'cat1', 'cat2', 'descr'))]
+    return rs
+
+
+def validate(c, rec, partial=False, allow_partial_exc=False):
+    errs = []
+    req_keys = REQUIRED if not partial else [k for k in REQUIRED if k in rec]
+    for k in req_keys:
+        if not norm(rec.get(k)):
+            errs.append(k + ' 不能为空')
+    for k in ('计划完成日期', '实际完成日期'):
+        if k in rec and norm(rec.get(k)) and not exc.date10(rec[k]):
+            errs.append(k + ' 不是合法日期')
+    cat1 = norm(rec.get('异常大类'))
+    cat2 = norm(rec.get('异常小类'))
+    descr = norm(rec.get('异常描述'))
+    if cat1 and cat1 not in exc.CAT1:
+        errs.append('异常大类限：' + ' / '.join(exc.CAT1))
+    has_any_exc = bool(cat1 or cat2 or descr)
+    has_all_exc = bool(cat1 and cat2 and descr)
+    if has_any_exc and not allow_partial_exc and not has_all_exc:
+        errs.append('填写异常时，异常大类、异常小类、异常描述须同时完整')
+    rules, rule_on = exc.get_rules(c)
+    if rule_on and cat1 and cat2 and cat1 in exc.CAT1:
+        if cat2 not in rules.get(cat1, set()):
+            errs.append('异常小类「%s」不属于异常大类「%s」的填写规范，请联系%s在填写规范设置中添加'
+                        % (cat2, cat1, exc.RULE_OWNER))
+    return errs
+
+
+def sync_to_exception(c, plan_row, who):
+    """当计划行异常三项齐全且合规时，自动转入（或同步更新）同站异常明细表。
+    返回 (exc_id, action): action 为 'created' / 'updated' / 'none'。"""
+    cat1 = norm(plan_row.get('cat1'))
+    cat2 = norm(plan_row.get('cat2'))
+    descr = norm(plan_row.get('descr'))
+    if not (cat1 and cat2 and descr):
+        return plan_row.get('exc_id'), 'none'
+    if cat1 not in exc.CAT1:
+        return plan_row.get('exc_id'), 'none'
+    rules, rule_on = exc.get_rules(c)
+    if rule_on and cat2 not in rules.get(cat1, set()):
+        return plan_row.get('exc_id'), 'none'
+
+    pipe_no = norm(plan_row.get('pipe_no'))
+    solver = norm(plan_row.get('supervisor'))
+    plan_date = exc.date10(plan_row.get('plan_date')) or date.today().isoformat()
+    proj = norm(plan_row.get('project_no'))
+    note = '来源：日计划（项目 %s，计划完成 %s）' % (proj, plan_date)
+
+    # 1. 优先复用已关联的异常 ID
+    eid = plan_row.get('exc_id')
+    if eid:
+        hit = c.execute('SELECT id FROM exceptions WHERE id=?', (eid,)).fetchone()
+        if not hit:
+            eid = None
+    # 2. 否则按异常管理唯一键 (管段号, 解决人) 查重，避免重复建单
+    if not eid:
+        hit = c.execute('SELECT id FROM exceptions WHERE pipe_no=? AND solver=?',
+                        (pipe_no, solver)).fetchone()
+        if hit:
+            eid = hit[0]
+
+    ts = now()
+    if eid:
+        patch = {'异常大类': cat1, '异常小类': cat2, '异常描述': descr, '解决人': solver}
+        exc.update_row(c, eid, patch, who, 'plan-sync-' + ts.replace(' ', '_'))
+        c.execute('UPDATE plan_items SET exc_id=?, exc_synced_at=? WHERE id=?',
+                  (eid, ts, plan_row['id']))
+        return eid, 'updated'
+
+    exc_rec = {
+        '项目': plan_row.get('project_no', ''),
+        '提出日期': plan_date,
+        '提出人': who or '日计划转入',
+        '管段号': pipe_no,
+        '异常大类': cat1,
+        '异常小类': cat2,
+        '异常描述': descr,
+        '解决人': solver,
+        '要求完成日期': plan_date,
+        '实际完成日期': '',
+        '进展': '',
+        '备注': note,
+        'creator': who or '日计划转入',
+    }
+    # 单一来源: 与登记/批量导入共用 exc.INS(含项目列), 避免多处硬编码 INSERT 漏字段
+    cur = c.execute(exc.INS, exc.to_row(exc_rec))
+    eid = cur.lastrowid
+    c.execute('UPDATE plan_items SET exc_id=?, exc_synced_at=? WHERE id=?',
+              (eid, ts, plan_row['id']))
+    return eid, 'created'
+
+
+def create_item(c, rec, who):
+    errs = validate(c, rec, partial=False, allow_partial_exc=False)
+    if errs:
+        return None, errs, 'none'
+    pdate = exc.date10(rec.get('计划完成日期')) or norm(rec.get('计划完成日期'))
+    adate = exc.date10(rec.get('实际完成日期')) if norm(rec.get('实际完成日期')) else ''
+    ts = now()
+    cur = c.execute(
+        'INSERT INTO plan_items(project_no,pipe_no,plan_date,actual_date,supervisor,'
+        'cat1,cat2,descr,exc_id,exc_synced_at,creator,created_at,updated_at) '
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        (norm(rec.get('项目号')), norm(rec.get('管段号')), pdate, adate,
+         norm(rec.get('主管')), norm(rec.get('异常大类')), norm(rec.get('异常小类')),
+         norm(rec.get('异常描述')), None, '', who, ts, ts),
+    )
+    pid = cur.lastrowid
+    row = row_to_dict(c.execute(
+        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
+        'exc_id,exc_synced_at,creator,created_at,updated_at FROM plan_items WHERE id=?',
+        (pid,),
+    ).fetchone())
+    eid, act = sync_to_exception(c, row, who)
+    row['exc_id'] = eid
+    c.commit()
+    return row, [], act
+
+
+def update_item(c, pid, patch, who, allow_partial_exc=True):
+    r = c.execute(
+        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
+        'exc_id,exc_synced_at,creator,created_at,updated_at FROM plan_items WHERE id=?',
+        (pid,),
+    ).fetchone()
+    if not r:
+        return None, ['计划记录不存在'], 'none'
+    base = row_to_dict(r)
+    merged = {k: base.get(F2K[k], '') for k in FIELDS}
+    for k, v in patch.items():
+        if k in F2K:
+            merged[k] = norm(v)
+    errs = validate(c, merged, partial=False, allow_partial_exc=allow_partial_exc)
+    if errs:
+        return None, errs, 'none'
+    pdate = exc.date10(merged['计划完成日期']) or merged['计划完成日期']
+    adate = exc.date10(merged['实际完成日期']) if norm(merged['实际完成日期']) else ''
+    ts = now()
+    c.execute(
+        'UPDATE plan_items SET project_no=?,pipe_no=?,plan_date=?,actual_date=?,'
+        'supervisor=?,cat1=?,cat2=?,descr=?,updated_at=? WHERE id=?',
+        (merged['项目号'], merged['管段号'], pdate, adate, merged['主管'],
+         merged['异常大类'], merged['异常小类'], merged['异常描述'], ts, pid),
+    )
+    row = row_to_dict(c.execute(
+        'SELECT id,project_no,pipe_no,plan_date,actual_date,supervisor,cat1,cat2,descr,'
+        'exc_id,exc_synced_at,creator,created_at,updated_at FROM plan_items WHERE id=?',
+        (pid,),
+    ).fetchone())
+    eid, act = sync_to_exception(c, row, who)
+    row['exc_id'] = eid
+    c.commit()
+    return row, [], act
+
+
+def bulk_insert(c, recs, who):
+    """批量导入日计划（支持按 项目号+管段号+计划完成日期 幂等更新，含异常行自动转入异常明细）。"""
+    ok, updated, synced, fail, upd_rows = 0, 0, 0, [], []
+    for i, rec in enumerate(recs, start=1):
+        errs = validate(c, rec, partial=False, allow_partial_exc=False)
+        if errs:
+            fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')), 'errs': errs})
+            continue
+        proj = norm(rec.get('项目号'))
+        pipe_no = norm(rec.get('管段号'))
+        pdate = exc.date10(rec.get('计划完成日期')) or norm(rec.get('计划完成日期'))
+        hit = c.execute(
+            'SELECT id FROM plan_items WHERE project_no=? AND pipe_no=? AND plan_date=?',
+            (proj, pipe_no, pdate),
+        ).fetchone()
+        if hit:
+            _, uerrs, act = update_item(c, hit[0], rec, who, allow_partial_exc=False)
+            if uerrs:
+                fail.append({'row': i, 'pipe_no': pipe_no, 'errs': uerrs})
+            else:
+                updated += 1
+                upd_rows.append(i)
+                if act in ('created', 'updated'):
+                    synced += 1
+        else:
+            _, cerrs, act = create_item(c, rec, who)
+            if cerrs:
+                fail.append({'row': i, 'pipe_no': pipe_no, 'errs': cerrs})
+            else:
+                ok += 1
+                if act in ('created', 'updated'):
+                    synced += 1
+    c.commit()
+    return ok, updated, synced, fail, upd_rows
+
+
+def parse_xlsx(data, sheet_name='计划明细'):
+    import openpyxl
+    from datetime import datetime as _dt, date as _date
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+        it = ws.iter_rows(values_only=True)
+        head = [norm(x) for x in next(it, ())]
+
+        def cell(v):
+            if v is None:
+                return ''
+            if isinstance(v, _dt):
+                return v.date().isoformat()
+            if isinstance(v, _date):
+                return v.isoformat()
+            return norm(v)
+
+        rows, recs = [], []
+        for r in it:
+            cells = [cell(v) for v in r]
+            rec = {h: cells[i] for i, h in enumerate(head) if h in F2K}
+            if any(rec.values()):
+                rows.append(cells)
+                recs.append(rec)
+        return head, rows, recs
+    finally:
+        wb.close()
+
+
+def build_export_xlsx(rows):
+    head = ['序号'] + FIELDS + ['履约状态', '偏差(天)', '关联异常ID']
+    vals = [[
+        exc._safe_xlsx_cell(r.get('seq', '')),
+        exc._safe_xlsx_cell(r.get('project_no', '')),
+        exc._safe_xlsx_cell(r.get('pipe_no', '')),
+        exc._safe_xlsx_cell(r.get('plan_date', '')),
+        exc._safe_xlsx_cell(r.get('actual_date', '')),
+        exc._safe_xlsx_cell(r.get('supervisor', '')),
+        exc._safe_xlsx_cell(r.get('cat1', '')),
+        exc._safe_xlsx_cell(r.get('cat2', '')),
+        exc._safe_xlsx_cell(r.get('descr', '')),
+        exc._safe_xlsx_cell(r.get('plan_status', '')),
+        exc._safe_xlsx_cell(r.get('delay_days', '')),
+        exc._safe_xlsx_cell(r.get('exc_id') or ''),
+    ] for r in rows]
+    xml = exc.sheet_xml(head, vals, XLSX_WIDTHS, autofilter='A1:L%d' % (len(vals) + 1))
+    return exc.make_xlsx([('计划明细', xml)])
+
+
+def build_template_xlsx(c=None):
+    head = ['序号'] + FIELDS
+    # 序号(A) 项目号(B) 管段号(C) 计划完成日期(D) 实际完成日期(E) 主管(F) 异常大类(G) 异常小类(H) 异常描述(I)
+    xml = exc.sheet_xml(head, [], XLSX_WIDTHS, autofilter='A1:I1', dv_col='G', dv_items=exc.CAT1)
+    notes = [
+        ['用法', '在「计划明细」表填数据行；表头 9 列（含序号），勿增删或改名'],
+        ['必填列', ' / '.join(REQUIRED)],
+        ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
+        ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],
+        ['幂等更新', '同一「项目号 + 管段号 + 计划完成日期」重复导入时自动更新该行'],
+    ]
+    if c is not None:
+        rules, rule_on = exc.get_rules(c)
+        if rule_on:
+            for a in sorted(rules):
+                notes.append(['规范·%s' % a, '异常小类限：' + ' / '.join(sorted(rules[a]))])
+            notes.append(['规范拦截', '不在上述规范内的组合无法导入；如需新增请联系%s在「异常管理 → 填写设置」中添加' % exc.RULE_OWNER])
+    note = exc.sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 66})
+    return exc.make_xlsx([('计划明细', xml), ('填写说明', note)])

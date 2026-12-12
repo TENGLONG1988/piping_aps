@@ -48,6 +48,14 @@
         <div class="nav-group">扩展</div>
         <a class="nav-item" data-view="pipeline"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h2"/><path d="M14.5 12h2"/></svg></span><span>工序管道</span></a>
       </div>
+      <div class="tree-l1" data-page="plan">
+        <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+        <span>计划管理</span><span class="tree-caret">⌄</span>
+      </div>
+      <div class="tree-l2" data-owner="plan">
+        <a class="nav-item" data-plan-view="board"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg></span><span>计划看板</span></a>
+        <a class="nav-item" data-plan-view="detail"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></span><span>计划明细</span></a>
+      </div>
       <div class="tree-l1" data-page="exception">
         <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
         <span>异常管理</span><span class="tree-caret">⌄</span>
@@ -202,6 +210,130 @@
   </main>
 </div>
 
+<div class="app" id="app-plan">
+  <aside class="sidebar">
+    <nav class="nav side-tree" id="planNav">
+      <div class="tree-l1" data-page="cutting">
+        <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>
+        <span>下料作业</span><span class="tree-caret">⌄</span>
+      </div>
+      <div class="tree-l2" data-owner="cutting">
+        <div class="nav-group">工作台</div>
+        <a class="nav-item" data-view="dashboard"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg></span><span>看板</span></a>
+        <a class="nav-item" data-view="import"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span><span>原始表导入</span></a>
+        <a class="nav-item" data-view="output"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span><span>交付表输出</span></a>
+        <div class="nav-group">执行</div>
+        <a class="nav-item" data-view="report"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span><span>工人报工</span></a>
+        <a class="nav-item" data-view="history"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span><span>历史记录</span></a>
+        <div class="nav-group">扩展</div>
+        <a class="nav-item" data-view="pipeline"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h2"/><path d="M14.5 12h2"/></svg></span><span>工序管道</span></a>
+      </div>
+      <div class="tree-l1 active" data-page="plan">
+        <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+        <span>计划管理</span><span class="tree-caret">⌄</span>
+      </div>
+      <div class="tree-l2 active" data-owner="plan">
+        <a class="nav-item active" data-plan-view="board"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg></span><span>计划看板</span></a>
+        <a class="nav-item" data-plan-view="detail"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></span><span>计划明细</span></a>
+      </div>
+      <div class="tree-l1" data-page="exception">
+        <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
+        <span>异常管理</span><span class="tree-caret">⌄</span>
+      </div>
+      <div class="tree-l2" data-owner="exception">
+        <a class="nav-item" data-exc-view="overview"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg></span><span>异常概览</span></a>
+        <a class="nav-item" data-exc-view="detail"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></span><span>异常明细</span></a>
+        <a class="nav-item" data-exc-view="rules"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></span><span>填写设置</span></a>
+      </div>
+      <div class="tree-l1" data-page="perms">
+        <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg></span>
+        <span>权限管理</span>
+      </div>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="foot-label">数据来源</div>
+      <div class="foot-value">云端共享库</div>
+      <div class="foot-status"><i></i><span id="planFootStatus">共享库 · 异常闭环</span></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="exc-topbar">
+      <div><h1 id="planViewTitle">计划看板</h1></div>
+      <div class="exc-who">
+        <div class="plan-board-filters" id="planBoardFilters">
+          <select id="planFilterProj"><option value="">全部项目</option></select>
+          <select id="planFilterSup"><option value="">全部主管</option></select>
+        </div>
+        <span class="chip chip-blue" id="planSync">云端共享 · 异常自动联动</span>
+      </div>
+    </header>
+
+    <section class="view active" id="plan-view-board">
+      <div class="exc-cards" id="planCards"></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>各主管履约状态堆积图</h2><span class="panel-note" id="planSupSum"></span></div>
+          <div class="panel-body">
+            <div class="exc-chart" id="planChartSup"></div>
+            <div class="exc-legend" id="planLegendSup"></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>近 14 天日计划达成趋势</h2><span class="panel-note" id="planRange"></span></div>
+          <div class="panel-body">
+            <div class="exc-chart" id="planChartTrend"></div>
+            <div class="exc-legend">
+              <span><i style="background:#2563EB"></i>当日计划</span>
+              <span><i style="background:#059669"></i>已完成</span>
+              <span id="planTrendSum" style="margin-left:auto"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-head"><h2>各项目号计划达成进度</h2><span class="panel-note" id="planProjSum"></span></div>
+          <div class="panel-body" id="planChartProj"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>计划受阻异常归因分布</h2><span class="panel-note" id="planCatSum"></span></div>
+          <div class="panel-body"><div class="exc-hbar-wrap" id="planChartCat"></div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>逾期未完与今日到期焦点清单</h2><span class="panel-note" id="planFocusSum"></span></div>
+        <div class="panel-body" id="planFocusList"></div>
+      </div>
+    </section>
+
+    <section class="view" id="plan-view-detail">
+      <div class="panel">
+        <div class="panel-head" style="flex-direction:column;align-items:stretch;gap:10px">
+          <div class="plan-pills" id="planStatusPills"></div>
+          <div class="exc-toolbar">
+            <input id="planQ" placeholder="搜索项目号 / 管段号 / 主管 / 异常描述">
+            <span class="exc-sep"></span>
+            <button class="btn btn-primary" id="planBtnNew">＋ 新增计划</button>
+            <button class="btn" id="planBtnTemplate">下载导入模板</button>
+            <button class="btn btn-primary" id="planBtnUpload">导入 Excel</button>
+            <button class="btn" id="planBtnImport">粘贴导入</button>
+            <span class="exc-sep"></span>
+            <button class="btn btn-primary" id="planBtnComplete" disabled>批量完工</button>
+            <button class="btn btn-danger" id="planBtnDel" disabled>删除</button>
+            <span class="exc-sep"></span>
+            <button class="btn" id="planBtnExport">导出计划明细</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="exc-grid-wrap"><table class="exc-grid" id="planGrid"></table></div>
+          <div class="exc-foot" id="planCount"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
 <div class="app" id="app-exception">
   <aside class="sidebar">
     <nav class="nav side-tree" id="excNav">
@@ -219,6 +351,14 @@
         <a class="nav-item" data-view="history"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg></span><span>历史记录</span></a>
         <div class="nav-group">扩展</div>
         <a class="nav-item" data-view="pipeline"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h2"/><path d="M14.5 12h2"/></svg></span><span>工序管道</span></a>
+      </div>
+      <div class="tree-l1" data-page="plan">
+        <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+        <span>计划管理</span><span class="tree-caret">⌄</span>
+      </div>
+      <div class="tree-l2" data-owner="plan">
+        <a class="nav-item" data-plan-view="board"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg></span><span>计划看板</span></a>
+        <a class="nav-item" data-plan-view="detail"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></span><span>计划明细</span></a>
       </div>
       <div class="tree-l1 active" data-page="exception">
         <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
@@ -342,6 +482,14 @@
         <div class="nav-group">扩展</div>
         <a class="nav-item" data-view="pipeline"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/><path d="M7.5 12h2"/><path d="M14.5 12h2"/></svg></span><span>工序管道</span></a>
       </div>
+      <div class="tree-l1" data-page="plan">
+        <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg></span>
+        <span>计划管理</span><span class="tree-caret">⌄</span>
+      </div>
+      <div class="tree-l2" data-owner="plan">
+        <a class="nav-item" data-plan-view="board"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg></span><span>计划看板</span></a>
+        <a class="nav-item" data-plan-view="detail"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></span><span>计划明细</span></a>
+      </div>
       <div class="tree-l1" data-page="exception">
         <span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
         <span>异常管理</span><span class="tree-caret">⌄</span>
@@ -369,7 +517,7 @@
     </header>
     <section class="view active">
       <div class="panel">
-        <div class="panel-head"><h2>用户与权限</h2><span class="panel-note">全站统一权限（下料作业 + 异常管理 + 系统管理）：改角色=套用预设，点「权限」按 12 类逐项授权</span></div>
+        <div class="panel-head"><h2>用户与权限</h2><span class="panel-note">全站统一权限（下料作业 + 计划管理 + 异常管理 + 系统管理）：改角色=套用预设，点「权限」按 14 类逐项授权</span></div>
         <div class="panel-body" id="authAdmin"></div>
       </div>
     </section>
@@ -404,6 +552,7 @@
 <script src="cloud.js"></script>
 <script src="app.js"></script>
 <script src="exc.js"></script>
+<script src="plan.js"></script>
 <script src="ui_pro.js"></script>
 </body>
 </html>

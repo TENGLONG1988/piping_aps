@@ -57,17 +57,20 @@ const EXC = (function () {
   }
   const PERM_LIST = [
     'cut_import','cut_run','cut_report','cut_params',
+    'plan_edit','plan_delete',
     'add','import','edit','close','delete','revert','rules',
     'users'
   ];
   const PERM_NAMES = {
     cut_import:'导入原始表',cut_run:'执行排程',cut_report:'工人报工',cut_params:'排程参数',
+    plan_edit:'计划编辑',plan_delete:'计划删除',
     add:'登记异常',import:'导入Excel',edit:'编辑明细',close:'关闭异常',
     delete:'删除异常',revert:'改动回退',rules:'修改规范',
     users:'用户管理'
   };
   const PERM_GROUPS = [
     {title:'下料作业', keys:['cut_import','cut_run','cut_report','cut_params']},
+    {title:'计划管理', keys:['plan_edit','plan_delete']},
     {title:'异常管理', keys:['add','import','edit','close','delete','revert','rules']},
     {title:'系统管理', keys:['users']}
   ];
@@ -91,11 +94,12 @@ const EXC = (function () {
     // 一级节点高亮，只展开当前网页的二级条目
     document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === page));
     document.querySelectorAll('.tree-l2').forEach(g => g.classList.toggle('active', g.dataset.owner === page));
-    ['cutting','exception','perms'].forEach(k => {
+    ['cutting','plan','exception','perms'].forEach(k => {
       const el = $('app-' + k); if (el) el.classList.toggle('active', k === page);
     });
     if (page === 'exception') { init(); startTimer(); }
     else stopTimer();
+    if (page === 'plan' && typeof PLAN !== 'undefined' && PLAN.init) PLAN.init();
     if (page === 'perms') renderAdminPanel();
   }
   function switchExcView(v) {
@@ -206,6 +210,7 @@ const EXC = (function () {
     if (ST.view === 'detail') renderGrid();
     if (ST.view === 'rules') renderRules();
     if (typeof window.applyCuttingPerm === 'function') window.applyCuttingPerm();
+    if (typeof PLAN !== 'undefined' && PLAN.applyPerm) PLAN.applyPerm();
   }
 
   /* ---------- 数据 ---------- */
@@ -374,6 +379,8 @@ const EXC = (function () {
       cut_run:'交付表输出「执行本阶段」（列准备/DIN/APS/派工单）',
       cut_report:'工人报工提交与余料入库编号登记',
       cut_params:'排程参数编辑/恢复默认、新增车间/设备',
+      plan_edit:'新增/编辑/导入计划明细、标记完工及触发异常联动',
+      plan_delete:'删除计划明细记录',
       add:'异常登记表单', import:'导入Excel/粘贴导入', edit:'明细表编辑与单条修改',
       close:'批量/单条关闭', delete:'删除明细', revert:'改动记录回退', rules:'填写规范设置',
       users:'用户与权限面板、审批注册'
@@ -812,7 +819,17 @@ const EXC = (function () {
   function startTimer() { if (!ST.timer) ST.timer = setInterval(() => { if (ST.cloud && ST.view !== 'detail') loadRows().then(renderOverview); }, 8000); }
   function stopTimer() { if (ST.timer) { clearInterval(ST.timer); ST.timer = null; } }
 
-  return {bind, switchPage, switchExcView, closeModal, init, bootAuth, toast, api, perm, isCloud: () => ST.cloud};
+  async function jumpToPipe(pipeNo) {
+    switchPage('exception');
+    switchExcView('detail');
+    const q = $('excQ');
+    if (q) q.value = pipeNo || '';
+    await init();
+    await loadRows();
+    renderGrid();
+    toast('已定位异常明细：' + (pipeNo || ''));
+  }
+  return {bind, switchPage, switchExcView, jumpToPipe, closeModal, init, bootAuth, toast, api, perm, isCloud: () => ST.cloud};
 })();
 
 document.addEventListener('DOMContentLoaded', function () {

@@ -208,13 +208,15 @@ window.UI_PRO = (function () {
       { group: '页面导航 · 下料作业', title: '工人报工与余料入库登记', sub: 'cutting / report', run: () => { EXC.switchPage('cutting'); switchView('report'); } },
       { group: '页面导航 · 下料作业', title: '历史记录与运行流水', sub: 'cutting / history', run: () => { EXC.switchPage('cutting'); switchView('history'); } },
       { group: '页面导航 · 下料作业', title: '工序管道与扩展约定', sub: 'cutting / pipeline', run: () => { EXC.switchPage('cutting'); switchView('pipeline'); } },
+      { group: '页面导航 · 计划管理', title: '计划看板（OTD达成率 / 主管堆积 / 14天趋势 / 项目进度）', sub: 'plan / board', run: () => { EXC.switchPage('plan'); if (window.PLAN) PLAN.switchView('board'); } },
+      { group: '页面导航 · 计划管理', title: '计划明细（日计划填报与异常自动流转）', sub: 'plan / detail', run: () => { EXC.switchPage('plan'); if (window.PLAN) PLAN.switchView('detail'); } },
       { group: '页面导航 · 异常管理', title: '异常概览（堆积图 / 14天趋势 / 分布）', sub: 'exception / overview', run: () => { EXC.switchPage('exception'); EXC.switchExcView('overview'); } },
       { group: '页面导航 · 异常管理', title: '异常明细（类 Excel 编辑与批量导入）', sub: 'exception / detail', run: () => { EXC.switchPage('exception'); EXC.switchExcView('detail'); } },
       { group: '页面导航 · 异常管理', title: '填写设置与校验规范', sub: 'exception / rules', run: () => { EXC.switchPage('exception'); EXC.switchExcView('rules'); } }
     ];
     const permNode = document.querySelector('.tree-l1[data-page="perms"]');
     if (permNode && permNode.style.display !== 'none') {
-      navs.push({ group: '页面导航 · 权限管理', title: '权限管理（审批与 8 类细粒度授权）', sub: 'perms / admin', run: () => EXC.switchPage('perms') });
+      navs.push({ group: '页面导航 · 权限管理', title: '权限管理（审批与 14 类全站细粒度授权）', sub: 'perms / admin', run: () => EXC.switchPage('perms') });
     }
 
     const actions = [

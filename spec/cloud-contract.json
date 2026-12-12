@@ -1,5 +1,5 @@
 {
-  "api_version": "1.1.0",
+  "api_version": "1.2.0",
   "base": "/api",
   "note": "WorkBuddy 开启云服务后由云函数或 Node.js 服务端实现这些接口；数据库用 PostgreSQL，行级权限用 RLS 以 SQL 显式定义。",
   "auth": {
@@ -90,6 +90,10 @@
     {
       "name": "exceptions",
       "desc": "异常登记：项目、提出日期、提出人、管段号、异常大类小类、描述、解决人、要求完成日期、处理状态、实际完成日期、解决天数、进展、备注、登记人、登记时间、更新时间"
+    },
+    {
+      "name": "plan_items",
+      "desc": "计划管理：项目号、管段号、计划/实际完成日期、主管、异常大类小类描述、关联异常ID；填齐异常三项自动幂等转入 exceptions"
     }
   ],
   "endpoints": [
@@ -334,10 +338,88 @@
     {
       "method": "POST",
       "path": "/api/auth/perms",
-      "desc": "按类目逐项设置用户修改权限 add/import/edit/close/delete/revert/rules/users（需 users 权限）",
+      "desc": "按类目逐项设置用户修改权限（共14类：下料4+计划2+异常7+系统1；需 users 权限）",
       "body": [
         "email",
         "perms"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/plan/meta",
+      "desc": "计划元数据：字段/必填/异常大类枚举/规范映射"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plan/list",
+      "desc": "计划明细列表（支持 q 搜索）"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plan/export",
+      "desc": "导出计划明细 xlsx"
+    },
+    {
+      "method": "GET",
+      "path": "/api/plan/template",
+      "desc": "下载计划导入模板 xlsx"
+    },
+    {
+      "method": "POST",
+      "path": "/api/plan/create",
+      "desc": "新增日计划（填齐异常三项自动转入异常明细；需 plan_edit 权限）",
+      "body": [
+        "rec"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/plan/update",
+      "desc": "编辑日计划（幂等同步关联异常；需 plan_edit 权限）",
+      "body": [
+        "id",
+        "patch",
+        "inline"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/plan/complete",
+      "desc": "批量标记完工（需 plan_edit 权限）",
+      "body": [
+        "ids",
+        "actual_date"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/plan/import",
+      "desc": "粘贴/bulk 导入计划（需 plan_edit 权限）",
+      "body": [
+        "recs",
+        "head",
+        "rows"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/plan/import_xlsx",
+      "desc": "上传 xlsx 导入计划（multipart，需 plan_edit 权限）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/plan/report_xlsx",
+      "desc": "下载计划导入报错详表 xlsx（需 plan_edit 权限）",
+      "body": [
+        "report"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/plan/delete",
+      "desc": "删除计划明细（需 plan_delete 权限）",
+      "body": [
+        "ids"
       ]
     }
   ],
@@ -361,12 +443,17 @@
       "状态"
     ]
   },
-  "rls_note": "行级权限用 RLS 以 SQL 显式定义；按车间与角色过滤 batches / detail_rows / reports / remnants / params / events / stage_runs。",
+  "rls_note": "行级权限用 RLS 以 SQL 显式定义；按车间与角色过滤 batches / detail_rows / reports / remnants / params / events / stage_runs。 计划管理 plan_items 同样按车间与角色过滤。",
   "pages": [
     {
       "id": "cutting",
       "name": "下料作业",
       "desc": "看板、原始表导入、交付表输出、工人报工、历史记录、工序管道"
+    },
+    {
+      "id": "plan",
+      "name": "计划管理",
+      "desc": "计划看板（履约堆积图/达成趋势/项目进度/受阻归因/焦点清单）、计划明细 Excel 式编辑，异常自动闭环"
     },
     {
       "id": "exception",
