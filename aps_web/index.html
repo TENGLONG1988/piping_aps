@@ -393,39 +393,53 @@
     </header>
 
     <section class="view active" id="exc-view-overview">
-      <div class="exc-cards" id="excCards"></div>
-      <div class="grid-2">
-        <div class="panel">
+      <div class="exc-layout-bar" id="excLayoutBar" style="display:none">
+        <span class="panel-note" id="excLayoutMsg">布局全站共享，仅管理员可调整</span>
+        <span style="margin-left:auto;display:flex;gap:8px">
+          <button class="btn" id="excLayoutEdit">调整布局</button>
+          <button class="btn btn-primary" id="excLayoutSave" style="display:none">保存布局</button>
+          <button class="btn" id="excLayoutReset" style="display:none">恢复默认</button>
+          <button class="btn" id="excLayoutDone" style="display:none">完成</button>
+        </span>
+      </div>
+      <div class="exc-layout" id="excLayout">
+        <div class="exc-layout-item panel" data-exc-card="kpi" data-size="full">
+          <div class="exc-cards" id="excCards"></div>
+        </div>
+        <div class="exc-layout-item panel" data-exc-card="solver" data-size="half">
           <div class="panel-head"><h2>各解决人处理状态堆积图</h2><span class="panel-note" id="excSolverSum"></span></div>
           <div class="panel-body"><div class="exc-chart" id="excChartSolver"></div>
             <div class="exc-legend" id="excLegendSolver"></div></div>
         </div>
-        <div class="panel">
+        <div class="exc-layout-item panel" data-exc-card="trend" data-size="half">
           <div class="panel-head"><h2>近 14 天异常趋势</h2><span class="panel-note" id="excRange"></span></div>
           <div class="panel-body"><div class="exc-chart" id="excChartTrend"></div>
             <div class="exc-legend"><span><i style="background:#2B7FFF"></i>当日提出</span>
               <span><i style="background:#00B42A"></i>当日关闭</span>
               <span id="excChartSum" style="margin-left:auto"></span></div></div>
         </div>
-      </div>
-      <div class="panel" style="grid-column:1/-1">
-        <div class="panel-head"><h2>前道工序 · 各解决人堆积图</h2><span class="panel-note" id="excFrontSum"></span></div>
-        <div class="panel-body"><div class="exc-chart" id="excChartFront"></div>
-          <div class="exc-legend" id="excLegendFront"></div></div>
-      </div>
-      <div class="grid-2">
-        <div class="panel">
+        <div class="exc-layout-item panel" data-exc-card="front" data-size="full">
+          <div class="panel-head"><h2>前道工序 · 各解决人堆积图</h2><span class="panel-note" id="excFrontSum"></span></div>
+          <div class="panel-body"><div class="exc-chart" id="excChartFront"></div>
+            <div class="exc-legend" id="excLegendFront"></div></div>
+        </div>
+        <div class="exc-layout-item panel" data-exc-card="todo" data-size="full">
+          <div class="panel-head"><h2>各解决人待办堆积图</h2><span class="panel-note" id="excTodoSum"></span></div>
+          <div class="panel-body"><div class="exc-chart" id="excChartTodo"></div>
+            <div class="exc-legend" id="excLegendTodo"></div></div>
+        </div>
+        <div class="exc-layout-item panel" data-exc-card="cat1" data-size="half">
           <div class="panel-head"><h2>异常大类分布</h2><span class="panel-note" id="excCat1Sum"></span></div>
           <div class="panel-body"><div class="exc-hbar-wrap" id="excChartCat1"></div></div>
         </div>
-        <div class="panel">
+        <div class="exc-layout-item panel" data-exc-card="cat2" data-size="half">
           <div class="panel-head"><h2>异常小类分布</h2><span class="panel-note" id="excCat2Sum"></span></div>
           <div class="panel-body"><div class="exc-hbar-wrap" id="excChartCat2"></div></div>
         </div>
-      </div>
-      <div class="panel" style="grid-column:1/-1">
-        <div class="panel-head"><h2>异常描述分布</h2><span class="panel-note">相同描述合并计数，从多到少</span></div>
-        <div class="panel-body"><div class="exc-hbar-wrap" id="excChartDescr"></div></div>
+        <div class="exc-layout-item panel" data-exc-card="descr" data-size="full">
+          <div class="panel-head"><h2>异常描述分布</h2><span class="panel-note">相同描述合并计数，从多到少</span></div>
+          <div class="panel-body"><div class="exc-hbar-wrap" id="excChartDescr"></div></div>
+        </div>
       </div>
     </section>
 

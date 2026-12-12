@@ -108,7 +108,7 @@ const EXC = (function () {
     document.querySelectorAll('#app-exception .view').forEach(s => s.classList.toggle('active', s.id === 'exc-view-' + v));
     const titles = {overview:'异常概览',detail:'异常明细',rules:'填写设置'};
     $('excViewTitle').textContent = titles[v] || v;
-    if (v === 'overview') renderOverview();
+    if (v === 'overview') { renderOverview(); loadLayout(); }
     if (v === 'detail') renderGrid();
     if (v === 'rules') renderRules();
   }
@@ -200,6 +200,131 @@ const EXC = (function () {
     };
     $('excMask').classList.add('active');
   }
+  /* ---------- 概览卡片布局（管理员拖拽排序 + 尺寸档，全站共享） ---------- */
+  const LAYOUT_DEFAULT_ORDER = ['kpi','solver','trend','front','todo','cat1','cat2','descr'];
+  const LAYOUT_DEFAULT_SIZES = {kpi:'full',solver:'half',trend:'half',front:'full',todo:'full',cat1:'half',cat2:'half',descr:'full'};
+  const LAYOUT_SIZE_LABEL = {full:'全宽',half:'半宽',third:'三分之一'};
+  let layoutEditing = false;
+  function layoutContainer() { return $('excLayout'); }
+  function isAdmin() { return !!(ST.cloud && ST.user && ST.user.role === 'admin'); }
+  // 应用布局到 DOM：顺序与尺寸档；order 中缺失的卡片按默认顺序补在末尾
+  function applyLayoutOrder(order, sizes) {
+    const box = layoutContainer(); if (!box) return;
+    const items = {};
+    box.querySelectorAll('[data-exc-card]').forEach(el => items[el.dataset.excCard] = el);
+    const ids = (Array.isArray(order) ? order : []).filter(k => items[k]);
+    LAYOUT_DEFAULT_ORDER.forEach(k => { if (items[k] && ids.indexOf(k) < 0) ids.push(k); }); // 隐藏卡恢复
+    ids.forEach(k => box.appendChild(items[k])); // 按 order 重排 DOM
+    LAYOUT_DEFAULT_ORDER.forEach(k => {
+      if (!items[k]) return;
+      const sz = (sizes && sizes[k]) || LAYOUT_DEFAULT_SIZES[k];
+      items[k].dataset.size = sz;
+      const btn = items[k].querySelector('.exc-card-size');
+      if (btn) btn.textContent = LAYOUT_SIZE_LABEL[sz] || '全宽';
+    });
+  }
+  async function loadLayout() {
+    if (!isAdmin()) {
+      const bar = $('excLayoutBar'); if (bar) bar.style.display = 'none';
+    } else {
+      const bar = $('excLayoutBar'); if (bar) bar.style.display = '';
+    }
+    if (!ST.cloud) return;
+    try {
+      const r = await fetch('/api/layout'); const j = await r.json().catch(()=>({}));
+      if (j.ok && j.layout) applyLayoutOrder(j.layout.order, j.layout.sizes);
+    } catch (e) { /* 读不到布局用默认，不影响看板 */ }
+  }
+  // 注入每张卡片的拖拽手柄与尺寸切换按钮（只注入一次）
+  function ensureLayoutControls() {
+    const box = layoutContainer(); if (!box) return;
+    box.querySelectorAll('[data-exc-card]').forEach(el => {
+      if (el.querySelector('.exc-card-ctl')) return;
+      let head = el.querySelector('.panel-head');
+      if (!head) { head = document.createElement('div'); head.className = 'panel-head'; el.insertBefore(head, el.firstChild); }
+      const ctl = document.createElement('span'); ctl.className = 'exc-card-ctl';
+      const handle = document.createElement('span'); handle.className = 'exc-card-handle';
+      handle.textContent = '⋮⋮'; handle.title = '拖拽调整顺序'; handle.draggable = true;
+      const sizeBtn = document.createElement('button'); sizeBtn.className = 'exc-card-size';
+      sizeBtn.type = 'button';
+      sizeBtn.textContent = LAYOUT_SIZE_LABEL[el.dataset.size] || '全宽';
+      sizeBtn.title = '点击切换宽度';
+      ctl.appendChild(handle); ctl.appendChild(sizeBtn); head.appendChild(ctl);
+      el.draggable = false;
+      // 尺寸档循环 full -> half -> third -> full
+      sizeBtn.addEventListener('click', () => {
+        if (!layoutEditing) return;
+        const seq = ['full','half','third'];
+        const cur = el.dataset.size || 'full';
+        const next = seq[(seq.indexOf(cur) + 1) % seq.length];
+        el.dataset.size = next; sizeBtn.textContent = LAYOUT_SIZE_LABEL[next];
+      });
+      // 仅手柄可拖，避免误触卡片内按钮/输入
+      handle.addEventListener('dragstart', e => {
+        if (!layoutEditing) { e.preventDefault(); return; }
+        e.dataTransfer.setData('text/plain', el.dataset.excCard);
+        e.dataTransfer.effectAllowed = 'move';
+        el.classList.add('dragging');
+      });
+      handle.addEventListener('dragend', () => el.classList.remove('dragging'));
+      el.addEventListener('dragover', e => { if (layoutEditing) { e.preventDefault(); el.classList.add('drag-over'); } });
+      el.addEventListener('dragleave', () => el.classList.remove('drag-over'));
+      el.addEventListener('drop', e => {
+        if (!layoutEditing) return;
+        e.preventDefault(); el.classList.remove('drag-over');
+        const from = e.dataTransfer.getData('text/plain');
+        if (!from || from === el.dataset.excCard) return;
+        const box = layoutContainer();
+        const src = box.querySelector('[data-exc-card="' + from + '"]');
+        if (!src) return;
+        // 插到目标卡片之前
+        box.insertBefore(src, el);
+      });
+    });
+  }
+  function enterLayoutEdit() {
+    layoutEditing = true;
+    ensureLayoutControls();
+    const box = layoutContainer(); if (box) box.classList.add('editing');
+    const show = id => { const e = $(id); if (e) e.style.display = ''; };
+    const hide = id => { const e = $(id); if (e) e.style.display = 'none'; };
+    hide('excLayoutEdit'); show('excLayoutSave'); show('excLayoutReset'); show('excLayoutDone');
+    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '拖动 ⋮⋮ 调顺序，点「全宽/半宽」切尺寸，改完点保存布局';
+  }
+  function exitLayoutEdit() {
+    layoutEditing = false;
+    const box = layoutContainer(); if (box) box.classList.remove('editing');
+    const show = id => { const e = $(id); if (e) e.style.display = ''; };
+    const hide = id => { const e = $(id); if (e) e.style.display = 'none'; };
+    show('excLayoutEdit'); hide('excLayoutSave'); hide('excLayoutReset'); hide('excLayoutDone');
+    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '布局全站共享，仅管理员可调整';
+  }
+  function currentLayout() {
+    const box = layoutContainer();
+    const order = box ? [...box.querySelectorAll('[data-exc-card]')].map(el => el.dataset.excCard) : [];
+    const sizes = {};
+    if (box) box.querySelectorAll('[data-exc-card]').forEach(el => { sizes[el.dataset.excCard] = el.dataset.size || 'full'; });
+    return {order, sizes};
+  }
+  async function saveLayout() {
+    try {
+      const r = await fetch('/api/layout', {method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({layout: currentLayout()})});
+      const j = await r.json().catch(()=>({}));
+      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      toast('布局已保存，全站生效'); exitLayoutEdit();
+    } catch (e) { toast('保存失败：' + e.message, true); }
+  }
+  function bindLayout() {
+    on('excLayoutEdit', () => { if (isAdmin()) enterLayoutEdit(); });
+    on('excLayoutSave', saveLayout);
+    on('excLayoutDone', () => { loadLayout(); exitLayoutEdit(); });
+    on('excLayoutReset', async () => {
+      if (!confirm('恢复默认卡片布局？将覆盖当前全站布局。')) return;
+      applyLayoutOrder(LAYOUT_DEFAULT_ORDER, LAYOUT_DEFAULT_SIZES);
+      await saveLayout();
+    });
+  }
   function applyPerm() {
     // 按权限类目隐藏对应入口；服务端同样有权限闸兜底
     const btnPerm = {excBtnNew:'add', excBtnImport:'import', excBtnUpload:'import',
@@ -225,7 +350,7 @@ const EXC = (function () {
       } catch (e) { ST.user = null; }
       renderAuth();
       await loadRows();
-      renderOverview(); renderRules();
+      renderOverview(); renderRules(); loadLayout();
       $('excSync').textContent = '云端共享';
       applyPerm();
     } catch (e) {
@@ -258,21 +383,25 @@ const EXC = (function () {
     $('excCards').innerHTML = cards.map(c =>
       '<div class="kpi' + (c.l === '待处理' ? ' accent' : '') + '"><div class="kpi-label">' + c.l +
       '</div><div class="kpi-value">' + c.v + '</div></div>').join('');
-    /* 解决人状态堆积图：传入数据子集 + 容器 id，全部异常与前道工序两处复用同一实现。
-       column-reverse 下 DOM 首段显示在柱底；按 已关闭->待处理->已延期 生成，
-       视觉自上而下即 已延期、待处理、已关闭。解决人按其在该图范围内的总数降序。 */
-    const stackBySolver = (src, chartId, legendId) => {
+    /* 解决人状态堆积图单一实现：src=数据子集, chartId/legendId=容器,
+       statuses=参与的状态集合(默认三态)。column-reverse 下首段显示在柱底,
+       按 segOrder 生成; 解决人按其在该图范围内的总数降序。
+       三处复用：全部异常 / 前道工序 / 待办(只含已延期+待处理)。 */
+    const stackBySolver = (src, chartId, legendId, statuses) => {
+      const sts = statuses || ['待处理','已关闭','已延期'];
+      const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
       const by = {};
       src.forEach(r => {
+        if (sts.indexOf(r.status) < 0) return; // 只统计指定状态
         const k = r.solver || '未指派';
-        by[k] = by[k] || {'待处理':0,'已关闭':0,'已延期':0};
+        by[k] = by[k] || {};
         by[k][r.status] = (by[k][r.status] || 0) + 1;
       });
-      const totOf = n => Object.values(by[n]).reduce((a,b)=>a+b,0);
+      const totOf = n => sts.reduce((a,s) => a + (by[n][s] || 0), 0);
       const names = Object.keys(by).sort((a,b) => totOf(b)-totOf(a) || a.localeCompare(b,'zh'));
       const max = Math.max(1, ...names.map(totOf));
-      const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
-      const segOrder = ['已关闭','待处理','已延期'];
+      const segOrder = ['已关闭','待处理','已延期'].filter(k => sts.indexOf(k) >= 0);
+      const legendOrder = ['已延期','待处理','已关闭'].filter(k => sts.indexOf(k) >= 0);
       $(chartId).innerHTML = names.map(n => {
         const v = by[n]; const tot = totOf(n);
         const segs = segOrder.filter(k => v[k] > 0).map(k => {
@@ -282,15 +411,18 @@ const EXC = (function () {
         }).join('');
         return '<div class="exc-bar-col" title="' + esc(n) + ' 共 ' + tot + ' 条"><div style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
       }).join('') || '<div class="panel-note">暂无数据</div>';
-      if (legendId) $(legendId).innerHTML = ['已延期','待处理','已关闭'].map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
-      return names.length;
+      if (legendId) $(legendId).innerHTML = legendOrder.map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
+      return {count: names.length, total: names.reduce((a,n) => a + totOf(n), 0)};
     };
-    const solverCount = stackBySolver(rows, 'excChartSolver', 'excLegendSolver');
-    $('excSolverSum').textContent = solverCount + ' 位解决人';
+    const solverStat = stackBySolver(rows, 'excChartSolver', 'excLegendSolver');
+    $('excSolverSum').textContent = solverStat.count + ' 位解决人';
     // 前道工序：只取小类为「前道工序」的异常，解决人同样按异常数量降序
     const front = rows.filter(r => (r.cat2 || '').trim() === '前道工序');
-    const frontCount = stackBySolver(front, 'excChartFront', 'excLegendFront');
-    $('excFrontSum').textContent = '前道工序 ' + front.length + ' 条 / ' + frontCount + ' 位解决人';
+    const frontStat = stackBySolver(front, 'excChartFront', 'excLegendFront');
+    $('excFrontSum').textContent = '前道工序 ' + front.length + ' 条 / ' + frontStat.count + ' 位解决人';
+    // 待办堆积图：只统计未关闭（已延期+待处理）的异常，解决人按待办数降序
+    const todoStat = stackBySolver(rows, 'excChartTodo', 'excLegendTodo', ['待处理','已延期']);
+    $('excTodoSum').textContent = '待办 ' + todoStat.total + ' 条 / ' + todoStat.count + ' 位解决人';
     // 近 14 天趋势
     const days = []; const today = new Date();
     for (let i = 13; i >= 0; i--) { const d = new Date(today); d.setDate(d.getDate()-i); days.push(d.toISOString().slice(0,10)); }
@@ -785,6 +917,7 @@ const EXC = (function () {
 
   /* ---------- 事件 ---------- */
   function bind() {
+    bindLayout();
     document.querySelectorAll('.tree-l1').forEach(a => a.addEventListener('click', () => switchPage(a.dataset.page)));
     // 下料作业二级条目由 app.js 绑定，异常管理二级条目在此绑定
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(a => a.addEventListener('click', () => {

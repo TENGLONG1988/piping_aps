@@ -101,6 +101,27 @@ PLAN_WRITE_PERM = {
     '/api/plan/delete': 'plan_delete',
 }
 
+# 概览卡片布局：允许的卡片 id 与尺寸档（安全校验白名单，防注入任意数据）
+LAYOUT_CARDS = ('kpi', 'solver', 'trend', 'front', 'todo', 'cat1', 'cat2', 'descr')
+LAYOUT_SIZES = ('full', 'half', 'third')
+
+
+def norm_layout(v):
+    """校验并规范化布局配置：返回规范 dict 或抛 ValueError。
+    order 必须是 LAYOUT_CARDS 的一个排列(可少于全集=隐藏卡片); sizes 值必须属于 LAYOUT_SIZES。"""
+    if not isinstance(v, dict):
+        raise ValueError('布局格式无效')
+    order = v.get('order')
+    sizes = v.get('sizes')
+    if not isinstance(order, list) or not isinstance(sizes, dict):
+        raise ValueError('布局缺少 order/sizes')
+    if any(x not in LAYOUT_CARDS for x in order) or len(set(order)) != len(order):
+        raise ValueError('布局含未知或重复卡片')
+    for k, s in sizes.items():
+        if k not in LAYOUT_CARDS or s not in LAYOUT_SIZES:
+            raise ValueError('布局含未知卡片或尺寸档')
+    return {'order': order, 'sizes': {k: sizes[k] for k in sizes}}
+
 
 def db():
     os.makedirs(STORAGE, exist_ok=True)
@@ -142,6 +163,8 @@ CREATE TABLE IF NOT EXISTS stage_runs(
  input_sha TEXT, spec_version TEXT, params_snapshot TEXT, seed TEXT,
  generations INTEGER, stop_cond TEXT, result TEXT, status TEXT,
  duration_ms INTEGER, created_at TEXT);
+CREATE TABLE IF NOT EXISTS app_layout(
+ k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at TEXT, updated_by TEXT);
 ''')
     if not c.execute('SELECT 1 FROM batches LIMIT 1').fetchone():
         c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?)',
@@ -331,6 +354,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_import()
             if u.path.startswith('/api/auth/'):
                 return self.auth_post(u.path, self.body_json())
+            if u.path == '/api/layout':
+                # 概览卡片布局写入：仅管理员（用户原话「管理员可以调整」），全站共享
+                c = db()
+                try:
+                    user = self.sess_user(c)
+                    if not user or user.get('role') != 'admin':
+                        return self.send_json({'error': '仅管理员可调整看板布局'}, 403)
+                    layout = norm_layout(self.body_json().get('layout'))
+                    c.execute('INSERT INTO app_layout(k,v,updated_at,updated_by) VALUES(?,?,?,?) '
+                              'ON CONFLICT(k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at,updated_by=excluded.updated_by',
+                              ('exc_overview', json.dumps(layout, ensure_ascii=False), now(), user.get('name') or user.get('email')))
+                    c.commit()
+                    log_event(c, '', '布局', '管理员调整异常概览卡片布局', user.get('name') or '管理员')
+                    return self.send_json({'ok': True, 'layout': layout})
+                except ValueError as e:
+                    return self.send_json({'error': str(e)}, 400)
+                finally:
+                    c.close()
             if u.path == '/api/exc/import_xlsx':
                 return self.exc_import_xlsx()
             if u.path == '/api/plan/import_xlsx':
@@ -679,6 +720,12 @@ class Handler(BaseHTTPRequestHandler):
             who = self.who()
             if p == '/api/me':
                 return self.send_json({'name': who, 'role': 'planner', 'workshop': 'ws_carbon'})
+            if p == '/api/layout':
+                # 概览卡片布局：全站共享，所有人可读；写入仅管理员（见 do_POST）
+                r = c.execute('SELECT v,updated_at,updated_by FROM app_layout WHERE k=?', ('exc_overview',)).fetchone()
+                return self.send_json({'ok': True, 'layout': json.loads(r['v']) if r else None,
+                                       'updated_at': r['updated_at'] if r else None,
+                                       'updated_by': r['updated_by'] if r else None})
             if p == '/api/batches':
                 return self.send_json(rows_of(c, 'SELECT * FROM batches ORDER BY created_at DESC'))
             if p == '/api/dashboard':

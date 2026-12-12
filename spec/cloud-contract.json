@@ -94,6 +94,10 @@
     {
       "name": "plan_items",
       "desc": "计划管理：项目号、管段号、计划/实际完成日期、主管、异常大类小类描述、关联异常ID；填齐异常三项自动幂等转入 exceptions"
+    },
+    {
+      "name": "app_layout",
+      "desc": "看板卡片布局：key、JSON 布局(order 顺序+sizes 尺寸档)、更新时间、更新人"
     }
   ],
   "endpoints": [
@@ -420,6 +424,19 @@
       "desc": "删除计划明细（需 plan_delete 权限）",
       "body": [
         "ids"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/layout",
+      "desc": "异常概览卡片布局（全站共享，所有人可读）"
+    },
+    {
+      "method": "POST",
+      "path": "/api/layout",
+      "desc": "保存异常概览卡片布局（仅管理员；body: layout={order:[卡片id...],sizes:{卡片id:full|half|third}}）",
+      "body": [
+        "layout"
       ]
     }
   ],

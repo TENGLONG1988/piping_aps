@@ -190,6 +190,28 @@ def main():
     with urllib.request.urlopen(BASE + '/api/plan/export') as r:
         check('计划导出xlsx下载正常', r.status == 200 and r.read(2) == b'PK')
 
+    # 概览卡片布局：全站共享，仅管理员可写
+    L = '/api/layout'
+    layout = {'order': ['kpi','solver','todo','trend','front','cat1','cat2','descr'],
+              'sizes': {'kpi':'full','solver':'half','todo':'full','trend':'half',
+                        'front':'full','cat1':'half','cat2':'half','descr':'full'}}
+    st, j = api(L)  # 游客可读
+    check('游客可读布局(未设置返回null)', st == 200 and j['ok'] and j['layout'] is None)
+    st, j = api(L, {'layout': layout}, u1_op)  # editor 非管理员
+    check('editor写布局403', st == 403)
+    st, j = api(L, {'layout': layout}, admin_op)
+    check('管理员写布局200', st == 200 and j['ok'] and j['layout']['order'][0] == 'kpi')
+    st, j = api(L)
+    check('布局已落库可读回', st == 200 and j['layout']['order'][2] == 'todo' and j['layout']['sizes']['solver'] == 'half')
+    st, j = api(L, {'layout': {'order': ['kpi','hack'], 'sizes': {}}}, admin_op)
+    check('未知卡片被拒400', st == 400)
+    st, j = api(L, {'layout': {'order': ['kpi','kpi'], 'sizes': {}}}, admin_op)
+    check('重复卡片被拒400', st == 400)
+    st, j = api(L, {'layout': {'order': [], 'sizes': {'kpi':'huge'}}}, admin_op)
+    check('非法尺寸档被拒400', st == 400)
+    st, j = api(L)
+    check('非法写入未污染已存布局', st == 200 and len(j['layout']['order']) == 8)
+
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
     for n, ok in results:

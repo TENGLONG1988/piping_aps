@@ -672,3 +672,24 @@ table.exc-grid {
   margin-bottom: 6px;
   letter-spacing: 0.03em;
 }
+
+/* ---------- 概览卡片布局（管理员可拖拽排序 + 尺寸档） ---------- */
+.exc-layout{display:grid;grid-template-columns:repeat(6,1fr);gap:16px;align-items:start}
+.exc-layout-item{grid-column:span 6;min-width:0;transition:box-shadow .15s,opacity .15s}
+.exc-layout-item[data-size="full"]{grid-column:span 6}
+.exc-layout-item[data-size="half"]{grid-column:span 3}
+.exc-layout-item[data-size="third"]{grid-column:span 2}
+.exc-layout-bar{display:flex;align-items:center;gap:10px;padding:9px 14px;margin-bottom:14px;
+  background:var(--blue-soft,#E8F1FF);border:1px solid var(--blue,#2B7FFF);border-radius:8px}
+.exc-layout.editing .exc-layout-item{position:relative;cursor:grab;border:1px dashed var(--blue,#2B7FFF)}
+.exc-layout.editing .exc-layout-item.dragging{opacity:.4}
+.exc-layout.editing .exc-layout-item.drag-over{box-shadow:inset 0 0 0 2px var(--blue,#2B7FFF)}
+.exc-card-ctl{display:none;align-items:center;gap:4px;margin-left:auto;flex-shrink:0}
+.exc-layout.editing .exc-card-ctl{display:flex}
+.exc-card-handle{cursor:grab;padding:2px 6px;color:var(--blue,#2B7FFF);font-size:13px;user-select:none}
+.exc-card-size{cursor:pointer;border:1px solid var(--line,#E5E6EB);background:#fff;color:var(--ink-2,#4E5969);
+  border-radius:4px;font-size:11px;padding:2px 6px;line-height:1.4}
+.exc-card-size:hover{border-color:var(--blue,#2B7FFF);color:var(--blue,#2B7FFF)}
+@media (max-width:900px){
+  .exc-layout-item[data-size="half"],.exc-layout-item[data-size="third"]{grid-column:span 6}
+}
