@@ -82,6 +82,25 @@ def main():
     rep = exc.build_report(['项目号', '管段号', '主管'], [['P9', 'A-001', '张三']], [], [1])
     check('报告标记导入更新', rep['rows'][0][-1] == '导入更新', rep['rows'])
 
+    # 7) 单条新建同样查重：同键再建必须报错，不新增行
+    before = count()
+    _, errs, act = plan.create_item(c, rec('A-001', '张三'), 'tester')
+    check('单条新建同键被拒', bool(errs) and '已存在' in ''.join(errs) and count() == before, errs)
+    # 同管段号不同主管仍可新建
+    _, errs2, _ = plan.create_item(c, rec('A-001', '新主管'), 'tester')
+    check('单条新建不同键放行', not errs2 and count() == before + 1, errs2)
+
+    # 8) 单条编辑把键改重必须被拒；改回自己同键不误报
+    pid = c.execute('SELECT id FROM plan_items WHERE pipe_no=? AND supervisor=?',
+                    ('A-002', '李四')).fetchone()[0]
+    _, errs3, _ = plan.update_item(c, pid, {'管段号': 'A-001', '主管': '张三'}, 'tester')
+    check('编辑改成他人键被拒', bool(errs3) and '已存在' in ''.join(errs3), errs3)
+    _, errs4, _ = plan.update_item(c, pid, {'管段号': 'A-002', '主管': '李四',
+                                            '项目号': 'P1'}, 'tester')
+    check('编辑保持自身键不误报', not errs4, errs4)
+    check('被拒的编辑未落库', c.execute('SELECT supervisor FROM plan_items WHERE id=?',
+                                       (pid,)).fetchone()[0] == '李四')
+
     c.close()
     print('RESULT OK' if not fails else 'RESULT FAIL %d 项' % len(fails))
     sys.exit(1 if fails else 0)

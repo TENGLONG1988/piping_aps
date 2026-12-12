@@ -198,8 +198,29 @@ def sync_to_exception(c, plan_row, who):
     return eid, 'created'
 
 
+DUP_KEY_MSG = '管段号「%s」+主管「%s」组合已存在，不能重复录入'
+
+
+def dup_key_errs(c, pipe_no, sup, exclude_id=None):
+    """单条新建/编辑的唯一键查重，口径同导入 (管段号, 主管)；
+    编辑时传 exclude_id=自身 id，避免把自己当成重复。"""
+    pipe_no, sup = norm(pipe_no), norm(sup)
+    if not (pipe_no and sup):
+        return []
+    sql = 'SELECT COUNT(*) FROM plan_items WHERE pipe_no=? AND supervisor=?'
+    args = [pipe_no, sup]
+    if exclude_id not in (None, ''):
+        sql += ' AND id<>?'
+        args.append(exclude_id)
+    if c.execute(sql, args).fetchone()[0]:
+        return [DUP_KEY_MSG % (pipe_no, sup)]
+    return []
+
+
 def create_item(c, rec, who):
     errs = validate(c, rec, partial=False, allow_partial_exc=False)
+    if not errs:
+        errs = dup_key_errs(c, rec.get('管段号'), rec.get('主管'))
     if errs:
         return None, errs, 'none'
     pdate = exc.date10(rec.get('计划完成日期')) or norm(rec.get('计划完成日期'))
@@ -239,6 +260,9 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
         if k in F2K:
             merged[k] = norm(v)
     errs = validate(c, merged, partial=False, allow_partial_exc=allow_partial_exc)
+    if not errs:
+        # 编辑改到定位列时同样查重（排除自身），否则唯一键会被改重
+        errs = dup_key_errs(c, merged['管段号'], merged['主管'], exclude_id=pid)
     if errs:
         return None, errs, 'none'
     pdate = exc.date10(merged['计划完成日期']) or merged['计划完成日期']

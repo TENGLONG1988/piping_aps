@@ -117,6 +117,25 @@ def validate(rec, require_all=False, partial=False):
     return errs
 
 
+DUP_KEY_MSG = '管段号「%s」+解决人「%s」组合已存在，不能重复录入'
+
+
+def dup_key_errs(c, pipe_no, solver, exclude_id=None):
+    """单条登记/编辑的唯一键查重，口径同批量导入 (管段号, 解决人)。
+    编辑时传 exclude_id=自身 id，避免把自己当成重复。"""
+    pipe_no, solver = norm(pipe_no), norm(solver)
+    if not (pipe_no and solver):
+        return []
+    sql = 'SELECT COUNT(*) FROM exceptions WHERE pipe_no=? AND solver=?'
+    args = [pipe_no, solver]
+    if exclude_id not in (None, ''):
+        sql += ' AND id<>?'
+        args.append(exclude_id)
+    if c.execute(sql, args).fetchone()[0]:
+        return [DUP_KEY_MSG % (pipe_no, solver)]
+    return []
+
+
 def to_row(rec, base=None):
     """字段行 → 入库参数元组。新增与更新共用；统一返回 tuple，
     调用方需要拼接 WHERE id 时可直接 (..., rid)。"""

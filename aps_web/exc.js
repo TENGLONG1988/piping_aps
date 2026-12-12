@@ -40,7 +40,8 @@ const EXC = (function () {
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
     const r = await fetch('/api/exc/' + path, opt);
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || ('接口 ' + path + ' 返回 ' + r.status));
+    if (!r.ok) throw new Error(j.error || (j.errs && j.errs.length && j.errs.join('、')) ||
+      ('接口 ' + path + ' 返回 ' + r.status));
     return j;
   }
   async function authApi(path, body) {
@@ -48,7 +49,8 @@ const EXC = (function () {
       {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
     const r = await fetch('/api/auth/' + path, opt);
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || ('接口 ' + path + ' 返回 ' + r.status));
+    if (!r.ok) throw new Error(j.error || (j.errs && j.errs.length && j.errs.join('、')) ||
+      ('接口 ' + path + ' 返回 ' + r.status));
     return j;
   }
   function perm(k) {

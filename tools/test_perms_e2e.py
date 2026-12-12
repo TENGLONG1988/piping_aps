@@ -254,6 +254,30 @@ def main():
     finally:
         c.close()
 
+    # 单条登记/编辑的唯一键查重（口径同导入：管段号+解决人）
+    base_rec = {'提出日期': '2026-12-01', '提出人': '查重测试', '管段号': 'DUP-01',
+                '异常大类': '人', '异常小类': '待图纸升版', '异常描述': '唯一键查重',
+                '解决人': '甲', '要求完成日期': '2026-12-20'}
+    st, j = api('/api/exc/create', {'rec': dict(base_rec)}, admin_op)
+    check('单条登记首次成功', st == 200 and j['ok'])
+    st, j = api('/api/exc/create', {'rec': dict(base_rec)}, admin_op)
+    check('单条登记同键被拒400', st == 400 and '已存在' in ''.join(j.get('errs', [])))
+    st, j = api('/api/exc/list')
+    dup_rows = [r for r in j['rows'] if r.get('pipe_no') == 'DUP-01']
+    check('同键被拒后库内仍只1条', len(dup_rows) == 1)
+    st, j = api('/api/exc/create', {'rec': dict(base_rec, 解决人='乙')}, admin_op)
+    check('同管段号不同解决人可登记', st == 200 and j['ok'])
+    st, j = api('/api/exc/list')
+    rows2 = [r for r in j['rows'] if r.get('pipe_no') == 'DUP-01']
+    id_a = [r for r in rows2 if r.get('solver') == '甲'][0]['id']
+    id_b = [r for r in rows2 if r.get('solver') == '乙'][0]['id']
+    st, j = api('/api/exc/update', {'id': id_b, 'patch': {'解决人': '甲'}}, admin_op)
+    check('编辑改成他人键被拒400', st == 400 and '已存在' in ''.join(j.get('errs', [])))
+    st, j = api('/api/exc/update', {'id': id_a, 'patch': {'解决人': '甲', '备注': '自身同键'}}, admin_op)
+    check('编辑保持自身键不误报', st == 200 and j['ok'])
+    st, j = api('/api/exc/delete', {'ids': [id_a, id_b]}, admin_op)
+    check('查重测试数据清理', st == 200 and j.get('deleted') == 2)
+
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
     for n, ok in results:

@@ -548,6 +548,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/exc/create':
             rec = b.get('rec', {})
             errs = exc.validate(rec, require_all=True)
+            if not errs:
+                # 单条登记与批量导入同口径：(管段号, 解决人) 唯一，避免手工建出重复行
+                errs = exc.dup_key_errs(c, rec.get('管段号'), rec.get('解决人'))
             if errs:
                 return self.send_json({'ok': False, 'errs': errs}, 400)
             rec = dict(rec); rec['creator'] = who
@@ -582,6 +585,11 @@ class Handler(BaseHTTPRequestHandler):
             merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
             merged.update(patch)
             merged['creator'] = base.get('creator', '')
+            if '管段号' in patch or '解决人' in patch:
+                # 编辑改到定位列时同样查重（排除自身），否则会把唯一键改重
+                errs = exc.dup_key_errs(c, merged.get('管段号'), merged.get('解决人'), exclude_id=rid)
+                if errs:
+                    return self.send_json({'ok': False, 'errs': errs}, 400)
             exc.update_row(c, rid, patch, who, 'edit-' + exc.now().replace(' ', '_'))
             c.commit()
             return self.send_json({'ok': True})
