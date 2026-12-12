@@ -29,15 +29,10 @@ from engine import column_prep, din_calc, aps_schedule, worker_sheet, load_spec
 from engine import __main__ as engine_main
 from server import exc
 from server import auth
+from server import plan
 
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
-
-# 本站公网主机名白名单（CSRF 同源校验用）：网关会把 Host 改写成回环地址，
-# 必须显式声明自己的域名；多域名/换域名时用 APS_PUBLIC_HOSTS 逗号分隔覆盖。
-PUBLIC_HOSTS = {h.strip().lower() for h in
-                (os.environ.get('APS_PUBLIC_HOSTS') or 'piping-aps-workbench.app.workbuddy.host').split(',')
-                if h.strip()}
 
 # 写接口 → 权限类目 (server/auth.py PERMS 单一来源; 未列出的写接口如 report_xlsx 不设闸)
 MAX_JSON_BYTES = 8 * 1024 * 1024
@@ -88,6 +83,16 @@ CUT_WRITE_PERM = {
     '/api/batches': 'cut_params',
 }
 
+# 计划管理写接口 → 权限类目
+PLAN_WRITE_PERM = {
+    '/api/plan/create': 'plan_edit',
+    '/api/plan/update': 'plan_edit',
+    '/api/plan/complete': 'plan_edit',
+    '/api/plan/import': 'plan_edit',
+    '/api/plan/report_xlsx': 'plan_edit',
+    '/api/plan/delete': 'plan_delete',
+}
+
 
 def db():
     os.makedirs(STORAGE, exist_ok=True)
@@ -134,6 +139,7 @@ CREATE TABLE IF NOT EXISTS stage_runs(
         c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?)',
                   ('F502-J001', 'F502 / J001', 'ws_carbon', 'active', '系统', now(), '1.0.0'))
     exc.init_exc_db(c)
+    plan.init_plan_db(c)
     auth.init_auth_db(c)
     exc.migrate_legacy(c, os.path.join(ROOT, 'APS异常看板', 'data', 'exceptions.db'))
     c.commit()
@@ -176,25 +182,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'same-origin')
 
     def _same_origin_ok(self):
-        """CSRF 同源校验：Origin 的主机名必须属于本站。
-
-        平台网关反代会把 Host 改写成回环地址（实测 127.0.0.1），
-        因此不能拿 Host 当唯一依据，否则浏览器所有 POST 都会被误判为跨站。
-        可接受的主机名 = 显式白名单(PUBLIC_HOSTS) ∪ Host ∪ 反代头。
-        非浏览器(无 Origin)放行；会话 Cookie 另有 HttpOnly+SameSite=Lax 兜底。
-        """
         origin = self.headers.get('Origin')
-        if not origin:
+        host = self.headers.get('Host')
+        if not origin or not host:
             return True
-        oh = (urlparse(origin).hostname or '').lower()
-        if not oh:
-            return False
-        cands = set(PUBLIC_HOSTS)
-        for h in (self.headers.get('Host'), self.headers.get('X-Forwarded-Host'),
-                  self.headers.get('X-Original-Host')):
-            if h:
-                cands.add((urlparse('//' + h).hostname or '').lower())
-        return oh in cands
+        return urlparse(origin).netloc == host
 
     def send_json(self, obj, code=200, cookie=None):
         b = json.dumps(obj, ensure_ascii=False).encode('utf-8')
@@ -264,6 +256,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.exc_get(p, q, c)
             finally:
                 c.close()
+        if p.startswith('/api/plan/'):
+            c = db()
+            try:
+                return self.plan_get(p, q, c)
+            finally:
+                c.close()
         if p.startswith('/api/auth/'):
             c = db()
             try:
@@ -305,6 +303,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.auth_post(u.path, self.body_json())
             if u.path == '/api/exc/import_xlsx':
                 return self.exc_import_xlsx()
+            if u.path == '/api/plan/import_xlsx':
+                return self.plan_import_xlsx()
+            if u.path.startswith('/api/plan/'):
+                c = db()
+                try:
+                    user = self.sess_user(c)
+                    need = PLAN_WRITE_PERM.get(u.path)
+                    if need and not self.user_can(user, need):
+                        return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES[need]}, 403)
+                    return self.plan_post(u.path, self.body_json(), c,
+                                          user['name'] if user else self.who())
+                except Exception as e:
+                    traceback.print_exc()
+                    return self.send_json({'error': str(e)}, 500)
+                finally:
+                    c.close()
             if u.path.startswith('/api/exc/'):
                 c = db()
                 try:
@@ -522,6 +536,107 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
             c.execute('DELETE FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
+            c.commit()
+            return self.send_json({'ok': True, 'deleted': len(ids)})
+        return self.send_json({'error': '未知接口 ' + p}, 404)
+
+
+    def plan_import_xlsx(self):
+        c0 = db()
+        try:
+            user = self.sess_user(c0)
+        finally:
+            c0.close()
+        if not self.user_can(user, 'plan_edit'):
+            return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES['plan_edit']}, 403)
+        parsed = self.parse_multipart()
+        if parsed is None:
+            return self.send_json({'error': '需要 multipart/form-data'}, 400)
+        fields, files = parsed
+        if 'file' not in files:
+            return self.send_json({'error': '缺少 file 字段'}, 400)
+        fn, data = files['file']
+        try:
+            head, rows, recs = plan.parse_xlsx(data)
+        except Exception as e:
+            traceback.print_exc()
+            return self.send_json({'ok': False, 'error': 'xlsx 解析失败：' + str(e)}, 400)
+        c = db()
+        try:
+            ok, updated, synced, fail, upd_rows = plan.bulk_insert(c, recs, user['name'])
+            log_event(c, '', '导入', '计划明细 xlsx：' + os.path.basename(fn) +
+                      '（新增 %d / 更新 %d / 转异常 %d / 失败 %d）' % (ok, updated, synced, len(fail)), user['name'])
+            return self.send_json({
+                'ok': True, 'total': len(recs), 'added': ok, 'updated': updated,
+                'synced_exc': synced, 'failed': fail,
+                'report': exc.build_report(head, rows, fail, upd_rows),
+            })
+        finally:
+            c.close()
+
+    def plan_get(self, p, q, c):
+        if p == '/api/plan/meta':
+            rules, rule_on = exc.get_rules(c)
+            return self.send_json({
+                'fields': plan.FIELDS,
+                'required': plan.REQUIRED,
+                'cats': exc.CAT1,
+                'rules_enabled': rule_on,
+                'rules_map': {a: sorted(bs) for a, bs in rules.items()},
+            })
+        if p == '/api/plan/list':
+            return self.send_json({'ok': True, 'rows': plan.all_rows(c, (q.get('q') or [''])[0])})
+        if p == '/api/plan/export':
+            return self.send_xlsx(plan.build_export_xlsx(plan.all_rows(c)), '计划明细.xlsx')
+        if p == '/api/plan/template':
+            return self.send_xlsx(plan.build_template_xlsx(c), '计划明细导入模板.xlsx')
+        return self.send_json({'error': '未知接口 ' + p}, 404)
+
+    def plan_post(self, p, b, c, who):
+        if p == '/api/plan/create':
+            row, errs, act = plan.create_item(c, b.get('rec') or {}, who)
+            if errs:
+                return self.send_json({'ok': False, 'errs': errs, 'error': '、'.join(errs)}, 400)
+            return self.send_json({'ok': True, 'row': row, 'exc_sync': act})
+        if p == '/api/plan/update':
+            pid = b.get('id')
+            if isinstance(pid, bool) or not str(pid or '').isdigit():
+                return self.send_json({'ok': False, 'error': '计划记录 ID 无效'}, 400)
+            row, errs, act = plan.update_item(
+                c, int(pid), b.get('patch') or {}, who,
+                allow_partial_exc=bool(b.get('inline', False)),
+            )
+            if errs:
+                code = 404 if errs == ['计划记录不存在'] else 400
+                return self.send_json({'ok': False, 'errs': errs, 'error': '、'.join(errs)}, code)
+            return self.send_json({'ok': True, 'row': row, 'exc_sync': act})
+        if p == '/api/plan/complete':
+            try:
+                ids = _safe_int_ids(b.get('ids', []))
+            except ValueError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 400)
+            adate = exc.date10(b.get('actual_date')) or plan.now()[:10]
+            n = 0
+            for pid in ids:
+                row, errs, _ = plan.update_item(c, pid, {'实际完成日期': adate}, who, allow_partial_exc=True)
+                if row and not errs:
+                    n += 1
+            return self.send_json({'ok': True, 'completed': n, 'actual_date': adate})
+        if p == '/api/plan/import':
+            ok, updated, synced, fail, upd_rows = plan.bulk_insert(c, b.get('recs') or [], who)
+            return self.send_json({
+                'ok': True, 'added': ok, 'updated': updated, 'synced_exc': synced,
+                'failed': fail,
+                'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows),
+            })
+        if p == '/api/plan/report_xlsx':
+            return self.send_xlsx(exc.build_report_xlsx(b.get('report') or {}), '计划导入报错详表.xlsx')
+        if p == '/api/plan/delete':
+            try:
+                ids = _safe_int_ids(b.get('ids', []))
+            except ValueError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 400)
+            c.execute('DELETE FROM plan_items WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
             return self.send_json({'ok': True, 'deleted': len(ids)})
         return self.send_json({'error': '未知接口 ' + p}, 404)

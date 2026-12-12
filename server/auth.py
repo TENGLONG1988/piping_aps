@@ -25,14 +25,23 @@ _FAIL_MAX = 10
 _fail_lock = threading.Lock()
 _fail_log = {}
 
-# 旧版 8 类权限（用于已有数据库的平滑升级迁移）
+# 旧版权限预设集合（用于已有数据库的平滑升级迁移）
 _LEGACY_EXC_PERMS = ('add', 'import', 'edit', 'close', 'delete', 'revert', 'rules', 'users')
 _LEGACY_EDITOR_PERMS = ('add', 'import', 'edit', 'close', 'revert')
+_LEGACY_12_PERMS = (
+    'cut_import', 'cut_run', 'cut_report', 'cut_params',
+    'add', 'import', 'edit', 'close', 'delete', 'revert', 'rules', 'users',
+)
+_LEGACY_9_EDITOR_PERMS = (
+    'cut_import', 'cut_run', 'cut_report', 'cut_params',
+    'add', 'import', 'edit', 'close', 'revert',
+)
 _CUTTING_PERMS = ('cut_import', 'cut_run', 'cut_report', 'cut_params')
 
-# 全站修改权限类目（顺序即面板展示顺序：下料作业 4 项 + 异常管理 7 项 + 系统管理 1 项）
+# 全站修改权限类目（顺序即面板展示顺序：下料作业 4 项 + 计划管理 2 项 + 异常管理 7 项 + 系统管理 1 项）
 PERMS = (
     'cut_import', 'cut_run', 'cut_report', 'cut_params',
+    'plan_edit', 'plan_delete',
     'add', 'import', 'edit', 'close', 'delete', 'revert', 'rules',
     'users',
 )
@@ -41,6 +50,8 @@ PERM_NAMES = {
     'cut_run': '执行排程',
     'cut_report': '工人报工',
     'cut_params': '排程参数',
+    'plan_edit': '计划编辑',
+    'plan_delete': '计划删除',
     'add': '登记异常',
     'import': '导入Excel',
     'edit': '编辑明细',
@@ -54,6 +65,7 @@ PERM_NAMES = {
 ROLE_PERMS = {
     'admin': PERMS,
     'editor': ('cut_import', 'cut_run', 'cut_report', 'cut_params',
+               'plan_edit',
                'add', 'import', 'edit', 'close', 'revert'),
     'viewer': (),
     'pending': (),
@@ -109,10 +121,10 @@ CREATE TABLE IF NOT EXISTS auth_sessions(
         except (ValueError, TypeError):
             cur = None
         if isinstance(cur, list):
-            if role == 'admin' and set(cur) == set(_LEGACY_EXC_PERMS):
+            if role == 'admin' and set(cur) in (set(_LEGACY_EXC_PERMS), set(_LEGACY_12_PERMS)):
                 c.execute('UPDATE auth_users SET perms=? WHERE email=?',
                           (json.dumps(perms_of_role('admin')), email))
-            elif role == 'editor' and set(cur) == set(_LEGACY_EDITOR_PERMS):
+            elif role == 'editor' and set(cur) in (set(_LEGACY_EDITOR_PERMS), set(_LEGACY_9_EDITOR_PERMS)):
                 c.execute('UPDATE auth_users SET perms=? WHERE email=?',
                           (json.dumps(perms_of_role('editor')), email))
     if not c.execute('SELECT 1 FROM auth_users WHERE email=?', (ADMIN_EMAIL,)).fetchone():
