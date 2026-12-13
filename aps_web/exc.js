@@ -964,7 +964,7 @@ const EXC = (function () {
       const lines = txt.split('\n').filter(Boolean).map(l => l.split('\t'));
       const head = lines.shift().map(x=>x.trim());
       const rows = lines.map(l => head.map((_, i) => (l[i]||'').trim()));
-      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { if (F2K[h]) o[h] = cells[i]; }); return o; });
+      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { if (F2K[h] || h === '记录ID') o[h] = cells[i]; }); return o; });
       try {
         const j = await api('import', {recs: recs, head: head, rows: rows});
         await loadRows(); renderGrid(); renderOverview();

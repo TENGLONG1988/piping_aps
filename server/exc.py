@@ -379,13 +379,14 @@ def _safe_xlsx_cell(v):
 
 
 def build_export_xlsx(rows):
-    head = ['序号'] + FIELDS
-    # 值顺序必须与 FIELDS 一致：项目在序号之后、提出日期之前
+    head = ['序号'] + FIELDS + ['记录ID']
+    # 值顺序必须与 FIELDS 一致：项目在序号之后、提出日期之前；末尾附记录ID供重导精准定位
     keys = ['seq', 'project', 'raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr',
-            'solver', 'due_date', 'status', 'done_date', 'solve_days', 'progress', 'note']
+            'solver', 'due_date', 'status', 'done_date', 'solve_days', 'progress', 'note', 'id']
     vals = [[_safe_xlsx_cell(r.get(k, '')) for k in keys] for r in rows]
+    widths = dict(XLSX_WIDTHS, **{'序号': 8, '记录ID': 10})
     last_col = chr(64 + len(head))  # A=65+序号列; 列数随字段定义变化, 不写死
-    xml = sheet_xml(head, vals, XLSX_WIDTHS, autofilter='A1:%s%d' % (last_col, len(vals) + 1))
+    xml = sheet_xml(head, vals, widths, autofilter='A1:%s%d' % (last_col, len(vals) + 1))
     return make_xlsx([('异常明细', xml)])
 
 
@@ -437,8 +438,8 @@ def parse_xlsx(data, sheet_name='异常明细'):
         rows, recs = [], []
         for r in it:
             cells = [cell(v) for v in r]
-            rec = {h: cells[i] for i, h in enumerate(head) if h in F2K}
-            if any(rec.values()):
+            rec = {h: cells[i] for i, h in enumerate(head) if h in F2K or h == '记录ID'}
+            if any(rec.get(k) for k in F2K):
                 rows.append(cells)
                 recs.append(rec)
         return head, rows, recs
@@ -460,9 +461,9 @@ INS = ('INSERT INTO exceptions(project,raise_date,raiser,pipe_no,cat1,cat2,descr
 # 留痕字段 = 用户可编辑列; 处理状态/解决天数为日期推导值, 由日期变更隐含, 不单独留痕
 TRACK_FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
                 '解决人', '要求完成日期', '实际完成日期', '进展', '备注']
-# 重新导入更新时可覆盖的字段 = 除定位列(管段号+解决人)外全部可编辑列
-UPSERT_FIELDS = ['项目', '提出日期', '提出人', '异常大类', '异常小类', '异常描述',
-                 '要求完成日期', '实际完成日期', '进展', '备注']
+# 重新导入更新时可覆盖的字段 = 全部可编辑列（含管段号与解决人）
+UPSERT_FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
+                 '解决人', '要求完成日期', '实际完成日期', '进展', '备注']
 
 def log_change(c, batch, rid, field, old, new, who):
     c.execute('INSERT INTO exc_changes(batch,rec_id,field,old,new,who,created_at) '
@@ -579,31 +580,63 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
     rules, rule_on = get_rules(c)
     ok, updated, fail = 0, 0, []
     updated_rows = []  # 1-based 行号, 报告中区分「导入更新」
+    rbatch = batch or ('import-' + now().replace(' ', '_'))
     seen = {}  # (pipe_no, solver) -> 本批次内首次出现的行号
     for i, rec in enumerate(recs, start=1):
         key = (norm(rec.get('管段号')), norm(rec.get('解决人')))
         rid = None
-        if upsert and all(key):
-            hit = c.execute('SELECT id FROM exceptions WHERE pipe_no=? AND solver=?',
-                            key).fetchone()
-            rid = hit[0] if hit else None
+        if upsert:
+            # 1) 优先按导出表自带的「记录ID」精准定位（支持修改解决人、管段号等任意字段）
+            raw_id = norm(rec.get('记录ID') or rec.get('_id'))
+            if raw_id.isdigit():
+                hit = c.execute('SELECT id FROM exceptions WHERE id=?', (int(raw_id),)).fetchone()
+                if hit:
+                    rid = hit[0]
+            # 2) 无记录ID时按 (管段号, 解决人) 定位
+            if rid is None and all(key):
+                hit = c.execute('SELECT id FROM exceptions WHERE pipe_no=? AND solver=?',
+                                key).fetchone()
+                if hit:
+                    rid = hit[0]
+            # 3) 兼容旧版导出表（无记录ID列）修改解决人后重导：唯一命中 (管段号, 提出日期, 提出人, 异常描述) 时原地更新
+            if rid is None and key[0]:
+                rd, rs, ds = date10(rec.get('提出日期')), norm(rec.get('提出人')), norm(rec.get('异常描述'))
+                if rd and rs and ds:
+                    hits = c.execute(
+                        'SELECT id FROM exceptions WHERE pipe_no=? AND raise_date=? AND raiser=? AND descr=?',
+                        (key[0], rd, rs, ds)).fetchall()
+                    if len(hits) == 1:
+                        rid = hits[0][0]
         if rid is not None:
-            # 更新分支: 定位列之外全部字段, 非空才覆盖; 大类/小类覆盖时过规范校验
+            # 更新分支: 全部可编辑字段（含解决人/管段号）非空才覆盖; 过规范与唯一性校验
             patch = {k: norm(rec.get(k)) for k in UPSERT_FIELDS if norm(rec.get(k))}
+            base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone())
             # 与新增分支同口径：更新前校验日期，杜绝非法值绕过校验原样入库
             errs = validate({k: v for k, v in patch.items()
                              if k in ('提出日期', '要求完成日期', '实际完成日期')}, partial=True)
             if '异常大类' in patch or '异常小类' in patch:
-                base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?',
-                                             (rid,)).fetchone())
                 errs.extend(rule_errs(rules, rule_on,
                                       patch.get('异常大类') or base.get('cat1'),
                                       patch.get('异常小类') or base.get('cat2')))
+            # 解决人/管段号可被改写，改后组合仍须唯一
+            new_key = (patch.get('管段号') or norm(base.get('pipe_no')),
+                       patch.get('解决人') or norm(base.get('solver')))
+            if not errs and all(new_key):
+                clash = c.execute(
+                    'SELECT id FROM exceptions WHERE pipe_no=? AND solver=? AND id<>?',
+                    (new_key[0], new_key[1], rid)).fetchone()
+                if clash:
+                    errs.append('管段号「%s」+解决人「%s」组合已存在，不能重复' % new_key)
+                elif new_key in seen and seen[new_key] != i:
+                    errs.append('管段号「%s」+解决人「%s」与本次导入第 %d 行重复'
+                                % (new_key[0], new_key[1], seen[new_key]))
             if errs:
-                fail.append({'row': i, 'pipe_no': key[0],
+                fail.append({'row': i, 'pipe_no': new_key[0] or key[0],
                              'raise_date': date10(rec.get('提出日期')), 'errs': errs})
                 continue
-            n = update_row(c, rid, patch, creator, batch or ('import-' + now().replace(' ', '_')))
+            if all(new_key):
+                seen[new_key] = i
+            n = update_row(c, rid, patch, creator, rbatch)
             if n >= 0:
                 updated += 1; updated_rows.append(i)
             else:

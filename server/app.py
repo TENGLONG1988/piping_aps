@@ -649,9 +649,11 @@ class Handler(BaseHTTPRequestHandler):
             c.commit()
             return self.send_json({'ok': True})
         if p == '/api/exc/import':
-            ok, updated, fail, upd_rows = exc.bulk_insert(c, b.get('recs', []), who)
+            rbatch = 'import-' + exc.now().replace(' ', '_')
+            ok, updated, fail, upd_rows = exc.bulk_insert(c, b.get('recs', []), who, upsert=True, batch=rbatch)
             return self.send_json({'ok': True, 'added': ok, 'updated': updated, 'failed': fail,
-                                   'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows)})
+                                   'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows),
+                                   'batch': rbatch})
         if p == '/api/exc/revert':
             rbatch = exc.norm(b.get('batch'))
             if not rbatch:
