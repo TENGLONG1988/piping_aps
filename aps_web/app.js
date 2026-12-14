@@ -92,7 +92,6 @@ const PARAM_GROUPS = [
     params: [
       { key: 'shift_hours', label: '每班时长', def: 8, unit: '小时', type: 'num', min: 1, max: 24 },
       { key: 'shift_overtime', label: '可加班时长', def: 3, unit: '小时', type: 'num', min: 0, max: 12 },
-      { key: 'shift_window', label: '单台每日可用窗口', def: 660, unit: '分钟', type: 'int', min: 60, max: 1440, note: '8 小时 + 3 小时 = 660 分钟' },
       { key: 'crew_total', label: '人员总定员', def: 7, unit: '人', type: 'int', min: 1, max: 100 },
       { key: 'time_granularity', label: '时间粒度', def: 1, unit: '分钟', type: 'int', min: 1, max: 60 }
     ]
@@ -223,7 +222,10 @@ const PARAM_DEFAULTS = (() => {
 })();
 function getParams() {
   const stored = load(wsParamsKey(), {});
-  return Object.assign({}, PARAM_DEFAULTS, stored);
+  const out = {};
+  // 只保留注册表内的键：已取消的参数（如 shift_window）不被旧本地缓存带回来
+  Object.keys(PARAM_DEFAULTS).forEach(k => { out[k] = stored[k] !== undefined ? stored[k] : PARAM_DEFAULTS[k]; });
+  return out;
 }
 function paramDiff() {
   const saved = load(wsParamsKey(), {}), out = [];
@@ -349,7 +351,8 @@ function renderDashboard() {
     return;
   }
   $('#kpis').innerHTML = kpis.map(k => `<div class="kpi ${k.accent ? 'accent' : ''}${k.custom ? ' custom' : ''}"><div class="kpi-label">${esc(k.label)}</div><div class="kpi-value">${esc(k.value)}</div><div class="kpi-sub">${esc(k.sub)}</div></div>`).join('');
-  const win = num(state.params['shift_window']);
+  // 每日可用窗口由「每班时长 + 可加班时长」推导，不单列设置项
+  const win = Math.round((num(state.params['shift_hours']) + num(state.params['shift_overtime'])) * 60);
   document.querySelector('#deviceLoad').parentElement.querySelector('.panel-note').textContent = '按计划工时 / ' + fmt(win) + ' 分钟可用';
 
   $('#deviceLoad').innerHTML = (activeSeed()['设备负荷'] || []).map(d => {

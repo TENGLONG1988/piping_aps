@@ -8,7 +8,6 @@ const PARAM_GROUPS = [
     params: [
       { key: "shift_hours", label: "每班时长", def: 8, unit: "小时", type: "num", min: 1, max: 24 },
       { key: "shift_overtime", label: "可加班时长", def: 3, unit: "小时", type: "num", min: 0, max: 12 },
-      { key: "shift_window", label: "单台每日可用窗口", def: 660, unit: "分钟", type: "int", min: 60, max: 1440, note: "8 小时 + 3 小时 = 660 分钟" },
       { key: "crew_total", label: "人员总定员", def: 7, unit: "人", type: "int", min: 1, max: 100 },
       { key: "time_granularity", label: "时间粒度", def: 1, unit: "分钟", type: "int", min: 1, max: 60 }
     ]

@@ -153,7 +153,6 @@ def check(rules, ws_spec, pl_spec):
     expect = {
         'shift_hours': rules['aps']['calendar']['shift_hours'],
         'shift_overtime': rules['aps']['calendar']['overtime_hours'],
-        'shift_window': rules['aps']['calendar']['daily_window_min'],
         'crew_total': rules['aps']['crew_total'],
         'kit_window_h': 8,
         'weight_formula': rules['parse']['weight_formula'],
@@ -175,6 +174,12 @@ def check(rules, ws_spec, pl_spec):
             errs.append('参数 %s 缺失' % k)
         elif flat[k] != v:
             errs.append('参数 %s 默认值 %s 与 rules 口径 %s 不一致' % (k, flat[k], v))
+    # 每日可用窗口不再单独设参：必须由每班时长 + 可加班时长推导
+    cal = rules['aps']['calendar']
+    win = (cal['shift_hours'] + cal['overtime_hours']) * 60
+    if win != cal['daily_window_min']:
+        errs.append('每日窗口 %s 分钟与班次推导值 %s 分钟不一致'
+                    % (cal['daily_window_min'], win))
     # 设备字段模板与设备 vals 键一致
     keys = {f['key'] for f in ws_spec['device_fields']}
     for w in ws_spec['workshops']:
@@ -194,11 +199,13 @@ def check(rules, ws_spec, pl_spec):
                 errs.append('阶段 %s 引用了不存在的车间 %s' % (s['name'], wid))
     if [s['order'] for s in pl_spec['stages']] != list(range(1, len(pl_spec['stages']) + 1)):
         errs.append('工序 order 不连续')
-    # 与网页 app.js 比对关键数字
+    # 与网页 app.js 比对关键数字；窗口由班次推导，不允许重新注册为独立设置项
     a = io.open(WEB, encoding='utf-8').read()
-    for token in ["def: 660", "def: 7,", "def: 'K-r_p+1'", "def: 25,", "def: 100,", "def: '1899-12-30'", "def: 4,"]:
+    for token in ["def: 7,", "def: 'K-r_p+1'", "def: 25,", "def: 100,", "def: '1899-12-30'", "def: 4,"]:
         if token not in a:
             errs.append('网页 app.js 缺少预期默认值片段 %s' % token)
+    if "key: 'shift_window'" in a:
+        errs.append('网页 app.js 仍注册 shift_window；每日窗口须由班次与加班推导')
     return errs
 
 
