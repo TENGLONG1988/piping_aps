@@ -9,21 +9,38 @@ from datetime import datetime, date, timedelta
 from xml.sax.saxutils import escape
 
 FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
-          '解决人', '要求完成日期', '处理状态', '实际完成日期', '解决天数', '进展', '备注']
+          '主管', '要求完成日期', '处理状态', '实际完成日期', '解决天数', '进展', '备注']
 COLS = ['project', 'raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr',
         'solver', 'due_date', 'status', 'done_date', 'solve_days', 'progress', 'note']
+# 兼容历史「解决人」表头与旧接口入参：统一归一为「主管」
+FIELD_ALIASES = {'解决人': '主管'}
 STATUS = ['待处理', '已关闭', '已延期']
 CAT1 = ['人', '机', '料', '法', '环', '测', '预警']
 IMPORT_REQUIRED = ['提出日期', '提出人', '管段号', '异常大类', '异常小类',
-                   '异常描述', '解决人', '要求完成日期']
+                   '异常描述', '主管', '要求完成日期']
 RULE_OWNER = '余振华'  # 填写规范维护人：导入被规范拦截时报错提示联系人
 F2K = dict(zip(FIELDS, COLS))
 LOCK = threading.Lock()
 
 XLSX_WIDTHS = {'项目': 16, '提出日期': 13, '提出人': 11, '管段号': 16, '异常大类': 11,
-               '异常小类': 14, '异常描述': 30, '解决人': 11, '要求完成日期': 14,
+               '异常小类': 14, '异常描述': 30, '主管': 11, '要求完成日期': 14,
                '处理状态': 11, '实际完成日期': 14, '解决天数': 11,
                '进展': 30, '备注': 24}
+
+
+def canon_field(k):
+    return FIELD_ALIASES.get(k, k)
+
+
+def canon_rec(rec):
+    if not isinstance(rec, dict):
+        return {}
+    out = {}
+    for k, v in rec.items():
+        ck = canon_field(k)
+        if ck not in out or not norm(out[ck]):
+            out[ck] = v
+    return out
 
 
 def norm(v):
@@ -102,6 +119,7 @@ def row_to_dict(r):
 
 
 def validate(rec, require_all=False, partial=False):
+    rec = canon_rec(rec)
     errs = []
     keys = IMPORT_REQUIRED if require_all else (IMPORT_REQUIRED if not partial else [k for k in IMPORT_REQUIRED if k in rec])
     for k in keys:
@@ -117,7 +135,7 @@ def validate(rec, require_all=False, partial=False):
     return errs
 
 
-DUP_KEY_MSG = '管段号「%s」+解决人「%s」组合已存在，不能重复录入'
+DUP_KEY_MSG = '管段号「%s」+主管「%s」组合已存在，不能重复录入'
 
 
 def dup_key_errs(c, pipe_no, solver, exclude_id=None):
@@ -139,6 +157,7 @@ def dup_key_errs(c, pipe_no, solver, exclude_id=None):
 def to_row(rec, base=None):
     """字段行 → 入库参数元组。新增与更新共用；统一返回 tuple，
     调用方需要拼接 WHERE id 时可直接 (..., rid)。"""
+    rec = canon_rec(rec)
     b = base or {}
     d = {k: norm(rec.get(k, b.get(k, ''))) for k in FIELDS}
     d['提出日期'] = date10(d['提出日期']) or d['提出日期']
@@ -438,7 +457,7 @@ def parse_xlsx(data, sheet_name='异常明细'):
         rows, recs = [], []
         for r in it:
             cells = [cell(v) for v in r]
-            rec = {h: cells[i] for i, h in enumerate(head) if h in F2K or h == '记录ID'}
+            rec = {canon_field(h): cells[i] for i, h in enumerate(head) if canon_field(h) in F2K or h == '记录ID'}
             if any(rec.get(k) for k in F2K):
                 rows.append(cells)
                 recs.append(rec)
@@ -460,19 +479,90 @@ INS = ('INSERT INTO exceptions(project,raise_date,raiser,pipe_no,cat1,cat2,descr
 
 # 留痕字段 = 用户可编辑列; 处理状态/解决天数为日期推导值, 由日期变更隐含, 不单独留痕
 TRACK_FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
-                '解决人', '要求完成日期', '实际完成日期', '进展', '备注']
-# 重新导入更新时可覆盖的字段 = 全部可编辑列（含管段号与解决人）
+                '主管', '要求完成日期', '实际完成日期', '进展', '备注']
+# 重新导入更新时可覆盖的字段 = 全部可编辑列（含管段号与主管）
 UPSERT_FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
-                 '解决人', '要求完成日期', '实际完成日期', '进展', '备注']
+                 '主管', '要求完成日期', '实际完成日期', '进展', '备注']
 
 def log_change(c, batch, rid, field, old, new, who):
     c.execute('INSERT INTO exc_changes(batch,rec_id,field,old,new,who,created_at) '
               'VALUES(?,?,?,?,?,?,?)', (batch, rid, field, old or '', new or '', who, now()))
 
-def update_row(c, rid, patch, who, batch, log=True):
+def sync_to_plan(c, exc_row, touched=None):
+    """异常明细 → 计划明细反向同步：按定位键 (管段号, 主管) 自动同步
+    实际完成日期、异常大类、异常小类、异常描述，并补绑 exc_id。
+    仅直接写 plan_items，不回写 exceptions，避免循环触发。"""
+    if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_items'").fetchone():
+        return 0
+    pipe_no = norm(exc_row.get('pipe_no'))
+    solver = norm(exc_row.get('solver'))
+    eid = exc_row.get('id')
+    if not (pipe_no and solver):
+        return 0
+    hits = c.execute(
+        'SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items WHERE pipe_no=? AND supervisor=?',
+        (pipe_no, solver)).fetchall()
+    if not hits:
+        return 0
+    done_date = date10(exc_row.get('done_date')) if norm(exc_row.get('done_date')) else ''
+    cat1 = norm(exc_row.get('cat1'))
+    cat2 = norm(exc_row.get('cat2'))
+    descr = norm(exc_row.get('descr'))
+    rules, rule_on = get_rules(c)
+    ts = now()
+    synced = 0
+    for h in hits:
+        pid = h[0]
+        cur_adate, cur_c1, cur_c2, cur_ds, cur_eid = norm(h[1]), norm(h[2]), norm(h[3]), norm(h[4]), h[5]
+        new_adate, new_c1, new_c2, new_ds = cur_adate, cur_c1, cur_c2, cur_ds
+        if touched is None:
+            if done_date:
+                new_adate = done_date
+            if cat1 and cat1 in CAT1:
+                new_c1 = cat1
+            if cat2:
+                new_c2 = cat2
+            if descr:
+                new_ds = descr
+        else:
+            if '实际完成日期' in touched:
+                new_adate = done_date
+            if '异常大类' in touched and (not cat1 or cat1 in CAT1):
+                new_c1 = cat1
+            if '异常小类' in touched:
+                new_c2 = cat2
+            if '异常描述' in touched:
+                new_ds = descr
+        # 遵守填写规范：若分类组合不合规范则保留计划侧原分类，不把非法组合写入计划表
+        if rule_on and new_c1 and new_c2 and new_c2 not in rules.get(new_c1, set()):
+            new_c1, new_c2 = cur_c1, cur_c2
+        new_eid = cur_eid or eid
+        if (new_adate != cur_adate or new_c1 != cur_c1 or new_c2 != cur_c2
+                or new_ds != cur_ds or new_eid != cur_eid):
+            c.execute(
+                'UPDATE plan_items SET actual_date=?, cat1=?, cat2=?, descr=?, exc_id=?, exc_synced_at=?, updated_at=? WHERE id=?',
+                (new_adate, new_c1, new_c2, new_ds, new_eid, ts, ts, pid))
+            synced += 1
+    return synced
+
+
+def insert_row(c, rec, sync_plan=True):
+    """单条写入异常记录（与 bulk_insert / /api/exc/create 共用），写入后按定位键同步计划明细。"""
+    cur = c.execute(INS, to_row(rec))
+    eid = cur.lastrowid
+    if sync_plan:
+        r = c.execute('SELECT * FROM exceptions WHERE id=?', (eid,)).fetchone()
+        if r:
+            sync_to_plan(c, row_to_dict(r), touched=None)
+    return eid
+
+
+def update_row(c, rid, patch, who, batch, log=True, sync_plan=True):
     """按 id 更新一条记录(中文键 patch, 值为最终值), 字段级留痕。
     只留痕 TRACK_FIELDS 中实际发生变化的字段; 返回变更字段数, 记录不存在返回 -1。
-    log=False 用于 revert_batch(回退留痕由其自身显式写入, 避免重复)。"""
+    log=False 用于 revert_batch(回退留痕由其自身显式写入, 避免重复)。
+    sync_plan=True 时按定位键 (管段号, 主管) 自动同步计划明细的同表头列。"""
+    patch = canon_rec(patch)
     r = c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone()
     if not r:
         return -1
@@ -489,13 +579,17 @@ def update_row(c, rid, patch, who, batch, log=True):
             log_change(c, batch, rid, k, old, new, who)
             n += 1
     c.execute(UPD, to_row(merged, base=base) + (rid,))
+    if sync_plan and any(k in patch for k in ('实际完成日期', '异常大类', '异常小类', '异常描述', '管段号', '主管')):
+        r2 = c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone()
+        if r2:
+            sync_to_plan(c, row_to_dict(r2), touched=set(patch))
     return n
 
 def close_rows(c, ids, who, done_date='', note='', remark='', owner=''):
     """关闭一批异常，返回实际关闭条数（已有关闭日期的跳过，不覆盖历史）。
 
     单一实现：/api/exc/close 与待办批量完成都走这里，避免两处口径漂移。
-    note 追加到「进展」、remark 追加到「备注」、owner 改「解决人」，均用分号续写。
+    note 追加到「进展」、remark 追加到「备注」、owner 改「主管」，均用分号续写。
     不提交事务，由调用方统一 commit。
     """
     ids = [int(i) for i in ids]
@@ -517,7 +611,7 @@ def close_rows(c, ids, who, done_date='', note='', remark='', owner=''):
         if remark:
             patch['备注'] = (norm(base.get('note', '')) + '；' + remark).strip('；')
         if owner:
-            patch['解决人'] = owner
+            patch['主管'] = owner
         update_row(c, r[0], patch, who, rbatch)
         n += 1
     return n
@@ -536,8 +630,9 @@ def revert_batch(c, batch, who):
     rbatch = 'revert-' + now().replace(' ', '_')
     by_rec = {}
     for rid, field, old in rows:
-        if field in TRACK_FIELDS:
-            by_rec.setdefault(rid, {})[field] = old
+        cf = canon_field(field)
+        if cf in TRACK_FIELDS:
+            by_rec.setdefault(rid, {})[cf] = old
     n_rec = n_fld = 0
     for rid, patch in by_rec.items():
         # 回退留痕: old=当前值, new=回退目标值
@@ -556,7 +651,7 @@ def revert_batch(c, batch, who):
     return n_rec, n_fld, rbatch
 
 def list_changes(c, limit=200, rec_id=None):
-    """最近变更(新在前), 可按记录过滤。记录标识拼 管段号+解决人 便于阅读。"""
+    """最近变更(新在前), 可按记录过滤。记录标识拼 管段号+主管 便于阅读。"""
     q = ('SELECT ch.id, ch.batch, ch.rec_id, ch.field, ch.old, ch.new, ch.who, ch.created_at, '
          'e.pipe_no, e.solver FROM exc_changes ch LEFT JOIN exceptions e ON e.id=ch.rec_id ')
     args = []
@@ -572,8 +667,8 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
     """批量入库单一实现：校验、推导、写入口径与粘贴导入完全一致。
     返回 (added, updated, failed, updated_rows)。
     - 填写规范：exc_rules 非空时，(异常大类, 异常小类) 必须在规范内；
-    - 防重：(管段号, 解决人) 与库中已有记录或本批次内不允许重复；
-    - upsert=True（导出明细→批量改→重新导入场景）：(管段号, 解决人) 命中库中
+    - 防重：(管段号, 主管) 与库中已有记录或本批次内不允许重复；
+    - upsert=True（导出明细→批量改→重新导入场景）：(管段号, 主管) 命中库中
       已有记录时不报错，改为更新该记录（定位列之外全部字段，非空才覆盖），
       改动大类/小类时同样过填写规范校验，状态与解决天数按日期自动重推；
       全部字段级变更以 batch 留痕，可按批次回退。"""
@@ -583,22 +678,23 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
     rbatch = batch or ('import-' + now().replace(' ', '_'))
     seen = {}  # (pipe_no, solver) -> 本批次内首次出现的行号
     for i, rec in enumerate(recs, start=1):
-        key = (norm(rec.get('管段号')), norm(rec.get('解决人')))
+        rec = canon_rec(rec)
+        key = (norm(rec.get('管段号')), norm(rec.get('主管')))
         rid = None
         if upsert:
-            # 1) 优先按导出表自带的「记录ID」精准定位（支持修改解决人、管段号等任意字段）
+            # 1) 优先按导出表自带的「记录ID」精准定位（支持修改主管、管段号等任意字段）
             raw_id = norm(rec.get('记录ID') or rec.get('_id'))
             if raw_id.isdigit():
                 hit = c.execute('SELECT id FROM exceptions WHERE id=?', (int(raw_id),)).fetchone()
                 if hit:
                     rid = hit[0]
-            # 2) 无记录ID时按 (管段号, 解决人) 定位
+            # 2) 无记录ID时按 (管段号, 主管) 定位
             if rid is None and all(key):
                 hit = c.execute('SELECT id FROM exceptions WHERE pipe_no=? AND solver=?',
                                 key).fetchone()
                 if hit:
                     rid = hit[0]
-            # 3) 兼容旧版导出表（无记录ID列）修改解决人后重导：唯一命中 (管段号, 提出日期, 提出人, 异常描述) 时原地更新
+            # 3) 兼容旧版导出表（无记录ID列）修改主管后重导：唯一命中 (管段号, 提出日期, 提出人, 异常描述) 时原地更新
             if rid is None and key[0]:
                 rd, rs, ds = date10(rec.get('提出日期')), norm(rec.get('提出人')), norm(rec.get('异常描述'))
                 if rd and rs and ds:
@@ -608,7 +704,7 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
                     if len(hits) == 1:
                         rid = hits[0][0]
         if rid is not None:
-            # 更新分支: 全部可编辑字段（含解决人/管段号）非空才覆盖; 过规范与唯一性校验
+            # 更新分支: 全部可编辑字段（含主管/管段号）非空才覆盖; 过规范与唯一性校验
             patch = {k: norm(rec.get(k)) for k in UPSERT_FIELDS if norm(rec.get(k))}
             base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone())
             # 与新增分支同口径：更新前校验日期，杜绝非法值绕过校验原样入库
@@ -618,17 +714,17 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
                 errs.extend(rule_errs(rules, rule_on,
                                       patch.get('异常大类') or base.get('cat1'),
                                       patch.get('异常小类') or base.get('cat2')))
-            # 解决人/管段号可被改写，改后组合仍须唯一
+            # 主管/管段号可被改写，改后组合仍须唯一
             new_key = (patch.get('管段号') or norm(base.get('pipe_no')),
-                       patch.get('解决人') or norm(base.get('solver')))
+                       patch.get('主管') or norm(base.get('solver')))
             if not errs and all(new_key):
                 clash = c.execute(
                     'SELECT id FROM exceptions WHERE pipe_no=? AND solver=? AND id<>?',
                     (new_key[0], new_key[1], rid)).fetchone()
                 if clash:
-                    errs.append('管段号「%s」+解决人「%s」组合已存在，不能重复' % new_key)
+                    errs.append('管段号「%s」+主管「%s」组合已存在，不能重复' % new_key)
                 elif new_key in seen and seen[new_key] != i:
-                    errs.append('管段号「%s」+解决人「%s」与本次导入第 %d 行重复'
+                    errs.append('管段号「%s」+主管「%s」与本次导入第 %d 行重复'
                                 % (new_key[0], new_key[1], seen[new_key]))
             if errs:
                 fail.append({'row': i, 'pipe_no': new_key[0] or key[0],
@@ -648,10 +744,10 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
             dup = c.execute('SELECT COUNT(*) FROM exceptions WHERE pipe_no=? AND solver=?',
                             key).fetchone()[0]
             if dup:
-                errs.append('管段号「%s」+解决人「%s」组合已存在，不能重复导入'
+                errs.append('管段号「%s」+主管「%s」组合已存在，不能重复导入'
                             % (key[0], key[1]))
             elif key in seen:
-                errs.append('管段号「%s」+解决人「%s」与本次导入第 %d 行重复'
+                errs.append('管段号「%s」+主管「%s」与本次导入第 %d 行重复'
                             % (key[0], key[1], seen[key]))
             else:
                 seen[key] = i
@@ -661,7 +757,7 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
             continue
         rec = dict(rec); rec['creator'] = creator
         try:
-            c.execute(INS, to_row(rec)); ok += 1
+            insert_row(c, rec); ok += 1
         except Exception as e:
             fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')), 'errs': [str(e)]})
     c.commit()

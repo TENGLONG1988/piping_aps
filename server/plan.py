@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""计划管理模块：日计划看板与计划明细，并与异常管理（server/exc.py）单向自动闭环。
+"""计划管理模块：日计划看板与计划明细，并与异常管理（server/exc.py）双向自动闭环。
 
 表头 8 列：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述。
 - 异常大类 / 异常小类 / 异常描述 复用 server/exc.py 的 CAT1 枚举与 exc_rules 填写规范；
-- 计划行填齐异常三项后自动转入同站 exceptions 表（幂等：同 plan_id 或同 管段号+解决人 更新而不重复创建）。
+- 以 (管段号, 主管) 为定位键与同站 exceptions 表双向同步实际完成日期与异常分类/描述。
 """
 import io, time
 from datetime import date
@@ -138,65 +138,90 @@ def validate(c, rec, partial=False, allow_partial_exc=False, touched=None):
     return errs
 
 
-def sync_to_exception(c, plan_row, who):
-    """当计划行异常三项齐全且合规时，自动转入（或同步更新）同站异常明细表。
+def sync_to_exception(c, plan_row, who, touched=None):
+    """计划明细 → 异常明细同步（以 管段号+主管 为定位键）：
+    1. 若异常明细已有同 (管段号, 主管) 记录：自动同步实际完成日期、异常大类、异常小类、异常描述
+       （遵守既有填写规范，不写非法组合），并补绑 exc_id；
+    2. 若尚无对应异常记录：保持原规则，仅当异常三项（大类/小类/描述）填齐且合规时自动建单，
+       同时带入当前实际完成日期。
     返回 (exc_id, action): action 为 'created' / 'updated' / 'none'。"""
+    pipe_no = norm(plan_row.get('pipe_no'))
+    solver = norm(plan_row.get('supervisor'))
+    if not (pipe_no and solver):
+        return plan_row.get('exc_id'), 'none'
+
     cat1 = norm(plan_row.get('cat1'))
     cat2 = norm(plan_row.get('cat2'))
     descr = norm(plan_row.get('descr'))
+    actual_date = exc.date10(plan_row.get('actual_date')) if norm(plan_row.get('actual_date')) else ''
+    plan_date = exc.date10(plan_row.get('plan_date')) or date.today().isoformat()
+    proj = norm(plan_row.get('project_no'))
+    rules, rule_on = exc.get_rules(c)
+    ts = now()
+
+    # 按定位键 (管段号, 主管) 匹配同站异常记录
+    hit = c.execute(
+        'SELECT id, cat1, cat2, descr, done_date FROM exceptions WHERE pipe_no=? AND solver=?',
+        (pipe_no, solver)).fetchone()
+    if hit:
+        eid, cur_c1, cur_c2, cur_ds, cur_done = hit[0], norm(hit[1]), norm(hit[2]), norm(hit[3]), norm(hit[4])
+        patch = {}
+        if touched is None:
+            if actual_date and actual_date != cur_done:
+                patch['实际完成日期'] = actual_date
+            if cat1 and cat1 in exc.CAT1 and cat1 != cur_c1:
+                patch['异常大类'] = cat1
+            if cat2 and cat2 != cur_c2:
+                patch['异常小类'] = cat2
+            if descr and descr != cur_ds:
+                patch['异常描述'] = descr
+        else:
+            if '实际完成日期' in touched and actual_date != cur_done:
+                patch['实际完成日期'] = actual_date
+            if '异常大类' in touched and cat1 and cat1 in exc.CAT1 and cat1 != cur_c1:
+                patch['异常大类'] = cat1
+            if '异常小类' in touched and cat2 and cat2 != cur_c2:
+                patch['异常小类'] = cat2
+            if '异常描述' in touched and descr and descr != cur_ds:
+                patch['异常描述'] = descr
+        if '异常大类' in patch or '异常小类' in patch:
+            if exc.rule_errs(rules, rule_on,
+                             patch.get('异常大类', cur_c1),
+                             patch.get('异常小类', cur_c2)):
+                patch.pop('异常大类', None)
+                patch.pop('异常小类', None)
+        if patch:
+            exc.update_row(c, eid, patch, who, 'plan-sync-' + ts.replace(' ', '_'), sync_plan=False)
+        if plan_row.get('exc_id') != eid or patch:
+            c.execute('UPDATE plan_items SET exc_id=?, exc_synced_at=? WHERE id=?',
+                      (eid, ts, plan_row['id']))
+        return eid, ('updated' if patch else 'none')
+
+    # 无已存在同键异常：仅当异常三项齐全且合规时自动转入新建
     if not (cat1 and cat2 and descr):
         return plan_row.get('exc_id'), 'none'
     if cat1 not in exc.CAT1:
         return plan_row.get('exc_id'), 'none'
-    rules, rule_on = exc.get_rules(c)
     if rule_on and cat2 not in rules.get(cat1, set()):
         return plan_row.get('exc_id'), 'none'
 
-    pipe_no = norm(plan_row.get('pipe_no'))
-    solver = norm(plan_row.get('supervisor'))
-    plan_date = exc.date10(plan_row.get('plan_date')) or date.today().isoformat()
-    proj = norm(plan_row.get('project_no'))
     note = '来源：日计划（项目 %s，计划完成 %s）' % (proj, plan_date)
-
-    # 1. 优先复用已关联的异常 ID
-    eid = plan_row.get('exc_id')
-    if eid:
-        hit = c.execute('SELECT id FROM exceptions WHERE id=?', (eid,)).fetchone()
-        if not hit:
-            eid = None
-    # 2. 否则按异常管理唯一键 (管段号, 解决人) 查重，避免重复建单
-    if not eid:
-        hit = c.execute('SELECT id FROM exceptions WHERE pipe_no=? AND solver=?',
-                        (pipe_no, solver)).fetchone()
-        if hit:
-            eid = hit[0]
-
-    ts = now()
-    if eid:
-        patch = {'异常大类': cat1, '异常小类': cat2, '异常描述': descr, '解决人': solver}
-        exc.update_row(c, eid, patch, who, 'plan-sync-' + ts.replace(' ', '_'))
-        c.execute('UPDATE plan_items SET exc_id=?, exc_synced_at=? WHERE id=?',
-                  (eid, ts, plan_row['id']))
-        return eid, 'updated'
-
     exc_rec = {
-        '项目': plan_row.get('project_no', ''),
+        '项目': proj,
         '提出日期': plan_date,
         '提出人': who or '日计划转入',
         '管段号': pipe_no,
         '异常大类': cat1,
         '异常小类': cat2,
         '异常描述': descr,
-        '解决人': solver,
+        '主管': solver,
         '要求完成日期': plan_date,
-        '实际完成日期': '',
+        '实际完成日期': actual_date,
         '进展': '',
         '备注': note,
         'creator': who or '日计划转入',
     }
-    # 单一来源: 与登记/批量导入共用 exc.INS(含项目列), 避免多处硬编码 INSERT 漏字段
-    cur = c.execute(exc.INS, exc.to_row(exc_rec))
-    eid = cur.lastrowid
+    eid = exc.insert_row(c, exc_rec, sync_plan=False)
     c.execute('UPDATE plan_items SET exc_id=?, exc_synced_at=? WHERE id=?',
               (eid, ts, plan_row['id']))
     return eid, 'created'
@@ -241,7 +266,7 @@ def create_item(c, rec, who):
     row = row_to_dict(c.execute(
         'SELECT ' + SEL + ' FROM plan_items WHERE id=?', (pid,),
     ).fetchone())
-    eid, act = sync_to_exception(c, row, who)
+    eid, act = sync_to_exception(c, row, who, touched=None)
     row['exc_id'] = eid
     c.commit()
     return row, [], act
@@ -274,7 +299,7 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
     row = row_to_dict(c.execute(
         'SELECT ' + SEL + ' FROM plan_items WHERE id=?', (pid,),
     ).fetchone())
-    eid, act = sync_to_exception(c, row, who)
+    eid, act = sync_to_exception(c, row, who, touched=set(patch))
     row['exc_id'] = eid
     c.commit()
     return row, [], act
@@ -302,7 +327,7 @@ def complete_rows(c, ids, who, actual_date=''):
 
 
 def bulk_insert(c, recs, who):
-    """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+解决人」同口径）。
+    """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+主管」同口径）。
     - 库中已存在同键 → 更新该行「其余列」（非空才覆盖，空单元格保留原值），不重复插入；
     - 同批次内 (管段号, 主管) 重复 → 报错，不允许重复导入；
     - 异常三项齐全且合规时自动转入 / 同步同站异常明细。"""
@@ -407,7 +432,7 @@ def build_template_xlsx(c=None):
     notes = [
         ['用法', '在「计划明细」表填数据行；表头 %d 列（含序号），勿增删或改名' % (len(FIELDS) + 1)],
         ['必填列', ' / '.join(REQUIRED)],
-        ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
+        ['异常联动', '以「管段号 + 主管」为定位键与异常明细双向同步实际完成日期与异常分类/描述；三项填齐自动转入异常明细'],
         ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],
         ['唯一键', '同一「管段号 + 主管」只允许一行；重复导入时自动更新该行其他列，空单元格保留原值'],
     ]

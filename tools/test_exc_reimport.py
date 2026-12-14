@@ -38,7 +38,7 @@ xlsx = exc.build_export_xlsx([dict(exc.row_to_dict(
 head, rows, recs = exc.parse_xlsx(xlsx)
 check('导出带记录ID列且值即主键', head[-1] == '记录ID' and str(recs[0].get('记录ID')) == str(rid))
 
-moved = dict(recs[0], **{'解决人': '王五', '管段号': 'P002'})
+moved = dict(recs[0], **{'主管': '王五', '管段号': 'P002'})
 a2, u2, f2, urows = exc.bulk_insert(c, [moved], 'tester', upsert=True, batch='b1')
 row = exc.row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone())
 check('改解决人+管段号后重导：更新而非新增',
