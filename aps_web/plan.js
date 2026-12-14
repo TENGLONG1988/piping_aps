@@ -337,6 +337,100 @@ const PLAN = (function () {
       if (mSum) mSum.textContent = matrixSups.length + ' 位主管 · ' + days[0].iso + ' 至 ' + days[days.length - 1].iso;
     }
 
+    // 1b. 项目 × 主管执行情况矩阵（支持单元格/项目/主管三维下钻）
+    const projMatrixEl = $('planProjMatrix');
+    if (projMatrixEl) {
+      const pmCell = {};    // sup -> proj -> {plan, done, ontime, overdue, exc}
+      const pmSupTot = {};  // sup -> {plan, done, overdue, exc}
+      const pmProjTot = {}; // proj -> {plan, done, overdue, exc}
+      rows.forEach(r => {
+        const sup = r.supervisor || '未指派';
+        const proj = r.project_no || '未填项目';
+        pmCell[sup] = pmCell[sup] || {};
+        const c = pmCell[sup][proj] || (pmCell[sup][proj] = { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0 });
+        const st = pmSupTot[sup] || (pmSupTot[sup] = { plan: 0, done: 0, overdue: 0, exc: 0 });
+        const pt = pmProjTot[proj] || (pmProjTot[proj] = { plan: 0, done: 0, overdue: 0, exc: 0 });
+        c.plan++; st.plan++; pt.plan++;
+        if (r.actual_date) { c.done++; st.done++; pt.done++; }
+        if (r.plan_status === '按期完成') c.ontime++;
+        if (r.plan_status === '逾期未完') { c.overdue++; st.overdue++; pt.overdue++; }
+        if (r.exc_id) { c.exc++; st.exc++; pt.exc++; }
+      });
+      const pmProjs = Object.keys(pmProjTot).sort((a, b) =>
+        pmProjTot[b].overdue - pmProjTot[a].overdue || pmProjTot[b].plan - pmProjTot[a].plan || a.localeCompare(b, 'zh'));
+      const pmSups = Object.keys(pmSupTot).sort((a, b) =>
+        pmSupTot[b].overdue - pmSupTot[a].overdue || pmSupTot[b].plan - pmSupTot[a].plan || a.localeCompare(b, 'zh'));
+
+      if (!pmSups.length || !pmProjs.length) {
+        projMatrixEl.innerHTML = '<div class="empty">暂无项目维度计划数据</div>';
+      } else {
+        const thead = '<thead><tr><th class="dm-sticky-l">主管</th>' +
+          pmProjs.map(proj => {
+            const pt = pmProjTot[proj];
+            return '<th><button type="button" class="dm-proj-btn" data-pm-proj="' + esc(proj) + '" title="点击查看项目 ' + esc(proj) + ' 全部计划">' +
+              '<span class="dm-day-main">' + esc(proj) + '</span>' +
+              '<span class="dm-day-sub">' + (pt.overdue ? '<span style="color:var(--red)">逾期 ' + pt.overdue + '</span>' : (pt.plan + ' 管段')) + '</span>' +
+            '</button></th>';
+          }).join('') +
+          '<th class="dm-sticky-r">主管合计</th></tr></thead>';
+
+        const tbody = '<tbody>' + pmSups.map(sup => {
+          const st = pmSupTot[sup];
+          const sPct = st.plan ? Math.round(st.done / st.plan * 100) : null;
+          const cells = pmProjs.map(proj => {
+            const c = pmCell[sup] && pmCell[sup][proj];
+            if (!c || !c.plan) return '<td><span class="dm-empty">·</span></td>';
+            const pct = Math.round(c.done / c.plan * 100);
+            let cls = 'ok';
+            if (c.overdue > 0) {
+              cls = pct < 80 ? 'err' : 'warn';
+            } else {
+              cls = pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'future');
+            }
+            const tip = sup + ' · 项目 ' + proj + '：计划 ' + c.plan + ' / 完成 ' + c.done + '（' + pct + '%）' +
+              (c.overdue ? ' / 逾期 ' + c.overdue : '') + (c.exc ? ' / 异常 ' + c.exc : '') + ' · 点击查看明细';
+            return '<td><div class="dm-cell ' + cls + '" data-pm-sup="' + esc(sup) + '" data-pm-proj="' + esc(proj) + '" title="' + esc(tip) + '">' +
+              '<span class="dm-cell-frac">' + c.done + '/' + c.plan + '</span>' +
+              '<span class="dm-cell-pct">' + pct + '%' + (c.overdue ? ' · 逾' + c.overdue : '') + '</span>' +
+              '<span class="dm-cell-bar"><i style="width:' + pct + '%"></i></span>' +
+            '</div></td>';
+          }).join('');
+          return '<tr><td class="dm-sticky-l"><button type="button" class="dm-sup-btn" data-pm-sup="' + esc(sup) + '" title="点击查看 ' + esc(sup) + ' 全部计划">' +
+            '<span class="dm-avatar">' + esc(sup.slice(0, 1)) + '</span><span>' + esc(sup) + '</span></button></td>' +
+            cells +
+            '<td class="dm-sticky-r"><div class="dm-sum-main">' + st.done + ' / ' + st.plan +
+              (sPct != null ? ' <span style="color:' + (sPct >= 95 ? 'var(--green)' : (sPct >= 80 ? 'var(--orange)' : 'var(--red)')) + '">(' + sPct + '%)</span>' : '') +
+            '</div><div class="dm-sum-sub">' +
+              (st.overdue ? '<span style="color:var(--red)">逾期 ' + st.overdue + '</span>' : '<span>无逾期</span>') +
+              (st.exc ? '<span>· 异常 ' + st.exc + '</span>' : '') +
+            '</div></td></tr>';
+        }).join('') + '</tbody>';
+
+        let allP = 0, allD = 0, allO = 0;
+        const tfoot = '<tfoot><tr><td class="dm-sticky-l">项目合计</td>' +
+          pmProjs.map(proj => {
+            const pt = pmProjTot[proj]; allP += pt.plan; allD += pt.done; allO += pt.overdue;
+            const pct = pt.plan ? Math.round(pt.done / pt.plan * 100) : 0;
+            const col = pct >= 95 && !pt.overdue ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : (pt.overdue ? 'var(--red)' : 'var(--blue)'));
+            return '<td><div class="dm-sum-main">' + pt.done + '/' + pt.plan + '</div>' +
+              '<div class="dm-cell-pct" style="color:' + col + '">' + pct + '%' + (pt.overdue ? ' · 逾' + pt.overdue : '') + '</div></td>';
+          }).join('') +
+          '<td class="dm-sticky-r"><div class="dm-sum-main">' + allD + ' / ' + allP + '</div>' +
+          '<div class="dm-sum-sub">' + (allP ? '总达成 ' + (allD / allP * 100).toFixed(1) + '%' : '暂无计划') +
+          (allO ? ' · <span style="color:var(--red)">逾 ' + allO + '</span>' : '') + '</div></td></tr></tfoot>';
+
+        projMatrixEl.innerHTML = '<table class="dm-table">' + thead + tbody + tfoot + '</table>';
+        projMatrixEl.querySelectorAll('[data-pm-sup], [data-pm-proj]').forEach(el => el.addEventListener('click', () => {
+          const flt = {};
+          if (el.dataset.pmSup && el.dataset.pmSup !== '未指派') flt.supervisor = el.dataset.pmSup;
+          if (el.dataset.pmProj && el.dataset.pmProj !== '未填项目') flt.project_no = el.dataset.pmProj;
+          drillToDetail({ filters: flt });
+        }));
+      }
+      const pmSum = $('planProjMatrixSum');
+      if (pmSum) pmSum.textContent = pmSups.length + ' 位主管 × ' + pmProjs.length + ' 个项目';
+    }
+
     // 2. 日计划达成趋势（同步 7/14/30 天窗口）
     const planned = days.map(d => dayTot[d.iso].plan);
     const doneOnDay = days.map(d => dayTot[d.iso].done);

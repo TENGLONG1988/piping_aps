@@ -6,7 +6,7 @@ const EXC = (function () {
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const F2K = {'项目':'project','提出日期':'raise_date','提出人':'raiser','管段号':'pipe_no','异常大类':'cat1',
-    '异常小类':'cat2','异常描述':'descr','解决人':'solver','要求完成日期':'due_date',
+    '异常小类':'cat2','异常描述':'descr','主管':'solver','要求完成日期':'due_date',
     '处理状态':'status','实际完成日期':'done_date','解决天数':'solve_days','进展':'progress','备注':'note'};
   /* 列显示名用短名控制列宽(标题长度决定列宽); 编辑表单/导入匹配/导出仍用后端全名, 互不影响 */
   const COLS = [
@@ -19,7 +19,7 @@ const EXC = (function () {
     {k:'cat1',n:'大类',w:90,type:'cats'},
     {k:'cat2',n:'小类',w:110},
     {k:'descr',n:'描述',w:240},
-    {k:'solver',n:'解决人',w:100},
+    {k:'solver',n:'主管',w:100},
     {k:'due_date',n:'应完成',w:118},
     {k:'status',n:'状态',w:96,ro:true},
     {k:'done_date',n:'实完成',w:118},
@@ -29,8 +29,8 @@ const EXC = (function () {
     {k:'_op',n:'操作',w:100,ro:true}
   ];
   const EDITABLE = ['项目','提出日期','提出人','管段号','异常大类','异常小类','异常描述',
-    '解决人','要求完成日期','实际完成日期','进展','备注'];
-  const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
+    '主管','要求完成日期','实际完成日期','进展','备注'];
+  const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','主管','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
     view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{},user:null,
     boardCat1:'',boardSolver:'',boardDays:14};
@@ -268,7 +268,7 @@ const EXC = (function () {
   /* ---------- 异常看板（与计划看板统一视觉语言与交互下钻） ---------- */
   const EXC_COL_LABELS = {
     raise_date:'提出日期', raiser:'提出人', pipe_no:'管段号', cat1:'异常大类',
-    cat2:'异常小类', descr:'异常描述', solver:'解决人', due_date:'要求完成日期',
+    project:'项目', cat2:'异常小类', descr:'异常描述', solver:'主管', due_date:'要求完成日期',
     status:'处理状态', done_date:'实际完成日期'
   };
 
@@ -276,7 +276,13 @@ const EXC = (function () {
     ST.colFilter = {};
     if (filters) {
       Object.keys(filters).forEach(k => {
-        if (filters[k]) ST.colFilter[k] = new Set([String(filters[k])]);
+        const v = filters[k];
+        if (Array.isArray(v)) {
+          const vals = v.filter(Boolean).map(String);
+          if (vals.length) ST.colFilter[k] = new Set(vals);
+        } else if (v) {
+          ST.colFilter[k] = new Set([String(v)]);
+        }
       });
     }
     switchExcView('detail');
@@ -302,7 +308,7 @@ const EXC = (function () {
     const solvers = [...new Set(all.map(r => (r.solver || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
     cSel.innerHTML = '<option value="">全部大类</option>' + cats.map(c =>
       '<option value="' + esc(c) + '"' + (c === ST.boardCat1 ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
-    sSel.innerHTML = '<option value="">全部解决人</option>' + solvers.map(sv =>
+    sSel.innerHTML = '<option value="">全部主管</option>' + solvers.map(sv =>
       '<option value="' + esc(sv) + '"' + (sv === ST.boardSolver ? ' selected' : '') + '>' + esc(sv) + '</option>').join('');
   }
 
@@ -324,9 +330,11 @@ const EXC = (function () {
       .map(r => Number(r.solve_days));
     const avgDays = closedDays.length ? (closedDays.reduce((a,b) => a+b, 0) / closedDays.length).toFixed(1) + ' 天' : '—';
 
+    const openCnt = waitCnt + lateCnt;
     const cards = [
-      {l:'待处理', v:waitCnt, sub:'点击直达待处理明细', tone:' accent', flt:{status:'待处理'}},
+      {l:'剩余未闭环', v:openCnt, sub:'待处理 ' + waitCnt + ' · 已延期 ' + lateCnt, tone:lateCnt > 0 ? ' danger' : (waitCnt > 0 ? ' warn' : ' ok'), flt:{status:['待处理','已延期']}},
       {l:'已延期', v:lateCnt, sub:lateCnt ? '超时未闭环需督办' : '当前无延期', tone:lateCnt > 0 ? ' danger' : ' ok', flt:{status:'已延期'}},
+      {l:'待处理', v:waitCnt, sub:'点击直达待处理明细', tone:' accent', flt:{status:'待处理'}},
       {l:'已关闭', v:closedCnt, sub:'闭环率 ' + closePct, tone:' ok', flt:{status:'已关闭'}},
       {l:'平均解决周期', v:avgDays, sub:'基于 ' + closedDays.length + ' 条已关闭记录', tone:'', flt:{status:'已关闭'}},
       {l:'异常总数', v:rows.length, sub:'当前筛选范围', tone:'', flt:null}
@@ -341,6 +349,100 @@ const EXC = (function () {
       const c = cards[Number(el.dataset.excKpi)];
       drillToDetail(c && c.flt ? c.flt : null);
     }));
+
+    // 0. Hero: 各主管剩余任务（待处理 + 已延期）
+    const blEl = $('excBacklogMatrix');
+    if (blEl) {
+      const nowD = new Date();
+      const todayMs = Date.UTC(nowD.getFullYear(), nowD.getMonth(), nowD.getDate());
+      const bySup = {};
+      rows.forEach(r => {
+        const k = (r.solver || '').trim() || '未指派';
+        const o = bySup[k] || (bySup[k] = { wait: 0, late: 0, closed: 0, tot: 0, maxLate: 0 });
+        o.tot++;
+        if (r.status === '已关闭') o.closed++;
+        else if (r.status === '已延期') {
+          o.late++;
+          const due = (r.due_date || '').slice(0, 10);
+          const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(due);
+          if (m2) {
+            const diff = Math.floor((todayMs - Date.UTC(+m2[1], +m2[2] - 1, +m2[3])) / 86400000);
+            if (diff > o.maxLate) o.maxLate = diff;
+          }
+        } else {
+          o.wait++;
+        }
+      });
+      const openSups = Object.keys(bySup)
+        .filter(k => (bySup[k].wait + bySup[k].late) > 0)
+        .sort((a, b) => bySup[b].late - bySup[a].late
+          || (bySup[b].wait + bySup[b].late) - (bySup[a].wait + bySup[a].late)
+          || a.localeCompare(b, 'zh'));
+      const maxRem = Math.max(1, ...openSups.map(k => bySup[k].wait + bySup[k].late));
+
+      if (!openSups.length) {
+        blEl.innerHTML = '<div class="empty">当前无未闭环异常（待处理 0 · 已延期 0）</div>';
+      } else {
+        const thead = '<thead><tr>' +
+          '<th class="dm-sticky-l">主管</th>' +
+          '<th style="width:100px">剩余合计</th>' +
+          '<th style="width:92px">已延期</th>' +
+          '<th style="width:92px">待处理</th>' +
+          '<th style="min-width:190px;text-align:left;padding-left:12px">剩余构成</th>' +
+          '<th style="width:96px">最长超期</th>' +
+          '<th class="dm-sticky-r">历史闭环率</th>' +
+        '</tr></thead>';
+
+        const tbody = '<tbody>' + openSups.map(sv => {
+          const o = bySup[sv];
+          const rem = o.wait + o.late;
+          const latePct = (o.late / maxRem * 100).toFixed(1);
+          const waitPct = (o.wait / maxRem * 100).toFixed(1);
+          const closeRate = o.tot ? Math.round(o.closed / o.tot * 100) : 0;
+          const rateCol = closeRate >= 85 ? 'var(--green)' : (closeRate >= 60 ? 'var(--orange)' : 'var(--red)');
+          return '<tr>' +
+            '<td class="dm-sticky-l"><button type="button" class="dm-sup-btn" data-bl-sup="' + esc(sv) + '" data-bl-st="open" title="点击查看 ' + esc(sv) + ' 全部未闭环异常">' +
+              '<span class="dm-avatar">' + esc(sv.slice(0, 1)) + '</span><span>' + esc(sv) + '</span></button></td>' +
+            '<td><button type="button" class="bl-chip total" data-bl-sup="' + esc(sv) + '" data-bl-st="open" title="查看 ' + esc(sv) + ' 剩余 ' + rem + ' 条未闭环异常">' + rem + '</button></td>' +
+            '<td>' + (o.late
+              ? '<button type="button" class="bl-chip late" data-bl-sup="' + esc(sv) + '" data-bl-st="已延期" title="查看 ' + esc(sv) + ' 已延期 ' + o.late + ' 条">' + o.late + '</button>'
+              : '<span class="dm-empty">0</span>') + '</td>' +
+            '<td>' + (o.wait
+              ? '<button type="button" class="bl-chip wait" data-bl-sup="' + esc(sv) + '" data-bl-st="待处理" title="查看 ' + esc(sv) + ' 待处理 ' + o.wait + ' 条">' + o.wait + '</button>'
+              : '<span class="dm-empty">0</span>') + '</td>' +
+            '<td style="text-align:left;padding:8px 12px"><div class="bl-bar-track" title="已延期 ' + o.late + ' / 待处理 ' + o.wait + '">' +
+              (o.late ? '<div class="bl-bar-seg late" style="width:' + latePct + '%"></div>' : '') +
+              (o.wait ? '<div class="bl-bar-seg wait" style="width:' + waitPct + '%"></div>' : '') +
+            '</div></td>' +
+            '<td>' + (o.maxLate > 0 ? '<span class="plan-delay late">+' + o.maxLate + '天</span>' : '<span class="dm-empty">—</span>') + '</td>' +
+            '<td class="dm-sticky-r"><div class="dm-sum-main" style="color:' + rateCol + '">' + closeRate + '%</div>' +
+              '<div class="dm-sum-sub">' + o.closed + ' / ' + o.tot + '</div></td>' +
+          '</tr>';
+        }).join('') + '</tbody>';
+
+        const tfoot = '<tfoot><tr>' +
+          '<td class="dm-sticky-l">合计（' + openSups.length + ' 位主管）</td>' +
+          '<td><span class="dm-sum-main">' + openCnt + '</span></td>' +
+          '<td><span class="dm-sum-main" style="color:' + (lateCnt ? 'var(--red)' : 'var(--ink-3)') + '">' + lateCnt + '</span></td>' +
+          '<td><span class="dm-sum-main" style="color:var(--blue)">' + waitCnt + '</span></td>' +
+          '<td style="text-align:left;padding:8px 12px;color:var(--ink-3);font-weight:500">已延期占比 ' + (openCnt ? (lateCnt / openCnt * 100).toFixed(1) + '%' : '0%') + '</td>' +
+          '<td>—</td>' +
+          '<td class="dm-sticky-r"><div class="dm-sum-main">' + closePct + '</div><div class="dm-sum-sub">' + closedCnt + ' / ' + rows.length + '</div></td>' +
+        '</tr></tfoot>';
+
+        blEl.innerHTML = '<table class="dm-table">' + thead + tbody + tfoot + '</table>';
+        blEl.querySelectorAll('[data-bl-sup]').forEach(el => el.addEventListener('click', () => {
+          const sv = el.dataset.blSup;
+          const st = el.dataset.blSt;
+          const flt = {};
+          if (sv && sv !== '未指派') flt.solver = sv;
+          flt.status = st === 'open' ? ['待处理', '已延期'] : st;
+          drillToDetail(flt);
+        }));
+      }
+      const blSum = $('excBacklogSum');
+      if (blSum) blSum.textContent = openSups.length + ' 位主管有剩余 · 共 ' + openCnt + ' 条（已延期 ' + lateCnt + ' / 待处理 ' + waitCnt + '）';
+    }
 
     // 1. 近 N 天提出与关闭趋势（与计划看板同款）
     const days = [];
@@ -403,7 +505,7 @@ const EXC = (function () {
     }));
     $('excLegendSolver').innerHTML = segOrder.map(k =>
       '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
-    $('excSolverSum').textContent = names.length + ' 位解决人 · 点击行下钻明细';
+    $('excSolverSum').textContent = names.length + ' 位主管 · 点击行下钻明细';
 
     // 3. 分布图: 大类 / 小类 / 高频描述 Top 10（统一色板 + 点击下钻）
     const hbar = (el, items, color, sumEl, field, limit) => {
@@ -446,7 +548,7 @@ const EXC = (function () {
       ? '<div class="lead" style="margin-bottom:8px">' + (pend
           ? '<b style="color:#FF7D00">' + pend + ' 个账号待审批</b>：点「批准」给编辑权限，或用下拉设为其他角色。'
           : '没有待审批账号。') +
-        '姓名直接在表格里改（回车保存、Esc 放弃）：姓名是待办归属的唯一依据，改名会同步迁移该账号名下的「异常解决人」与「计划主管」；提出人属历史记录不改。姓名不可与其他账号重复。' + '</div>' +
+        '姓名直接在表格里改（回车保存、Esc 放弃）：姓名是待办归属的唯一依据，改名会同步迁移该账号名下的「异常主管」与「计划主管」；提出人属历史记录不改。姓名不可与其他账号重复。' + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th style="width:150px">姓名（可直接改）</th><th style="width:130px">角色</th><th>修改权限（点「权限」逐项勾选）</th><th style="width:150px">操作</th><th>注册时间</th></tr></thead><tbody>' +
         rows.map(u => '<tr' + (u.role === 'pending' ? ' style="background:#FFF7E8"' : '') + '><td>' + esc(u.email) + '</td>' +
           '<td><input class="nameEdit" data-email="' + esc(u.email) + '" data-old="' + esc(u.name || '') +
@@ -479,7 +581,7 @@ const EXC = (function () {
           toast('已改名为 ' + j.name);
           // 面板重渲染会清空 #authMsg，提示必须写在重渲染之后，否则等于没提示
           await reloadAdminPanel('已改名：' + (j.old || '（空）') + ' → ' + j.name +
-            '；同步迁移异常解决人 ' + (j.exc || 0) + ' 条、计划主管 ' + (j.plan || 0) + ' 条');
+            '；同步迁移异常主管 ' + (j.exc || 0) + ' 条、计划主管 ' + (j.plan || 0) + ' 条');
           if (inp.dataset.email === ST.user.email) {
             await refreshSelf();
             if (typeof TODO !== 'undefined' && TODO.refreshBadge) TODO.refreshBadge();
@@ -582,7 +684,7 @@ const EXC = (function () {
       html += '<h3 style="margin:20px 0 8px">填写规范（异常大类 → 允许的异常小类）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+解决人组合不允许重复导入。'
+          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+主管组合不允许重复导入。'
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
         rowsHtml + '</tbody></table></div>';
@@ -877,7 +979,7 @@ const EXC = (function () {
   }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+解决人组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+主管组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excImportGo">导入</button>';
     $('excImportGo').onclick = async () => {
       const txt = $('excPaste').value.replace(/\r/g,'').trim();
@@ -885,7 +987,7 @@ const EXC = (function () {
       const lines = txt.split('\n').filter(Boolean).map(l => l.split('\t'));
       const head = lines.shift().map(x=>x.trim());
       const rows = lines.map(l => head.map((_, i) => (l[i]||'').trim()));
-      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { if (F2K[h] || h === '记录ID') o[h] = cells[i]; }); return o; });
+      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { const nk = h === '解决人' ? '主管' : h; if (F2K[nk] || nk === '记录ID') o[nk] = cells[i]; }); return o; });
       try {
         const j = await api('import', {recs: recs, head: head, rows: rows});
         await loadRows(); renderGrid(); renderOverview();
@@ -896,7 +998,7 @@ const EXC = (function () {
   }
   function openUpload() {
     $('excModalTitle').textContent = '导入 Excel';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+解决人组合不允许重复。</div>' +
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+主管组合不允许重复。</div>' +
       '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
     $('excUploadGo').onclick = async () => {
@@ -919,7 +1021,7 @@ const EXC = (function () {
     $('excModalTitle').textContent = '批量处理关闭';
     $('excModalBody').innerHTML =
       '<label>实际完成日期<input id="excDoneDate" type="date" value="' + today + '"></label>' +
-      '<label>统一解决人<input id="excOwner" placeholder="可留空"></label>' +
+      '<label>统一主管<input id="excOwner" placeholder="可留空"></label>' +
       '<label class="full">统一进展说明<textarea id="excNote" placeholder="可留空，将追加到各记录进展"></textarea></label>' +
       '<label class="full">统一备注<textarea id="excRemark" placeholder="可留空，将追加到各记录备注"></textarea></label>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excCloseGo">确认关闭</button>';
