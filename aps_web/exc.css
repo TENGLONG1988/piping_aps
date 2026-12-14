@@ -917,12 +917,36 @@ table.exc-grid {
   box-shadow: var(--shadow-xs);
 }
 
-.panel-head-right {
+.panel-head-right,
+.panel-head-r {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
+.dm-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--ink-3);
+  flex-wrap: wrap;
+}
+.dm-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dm-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+}
+.dm-legend .dot-ok { background: var(--green); }
+.dm-legend .dot-warn { background: var(--orange); }
+.dm-legend .dot-bad { background: var(--red); }
+.dm-legend .dot-prog { background: var(--blue); }
 
 /* First-Principles Daily x Supervisor Plan Matrix */
 .dm-wrap {
@@ -958,6 +982,15 @@ table.dm-table {
 .dm-table thead th.dm-today-col {
   background: var(--blue-soft);
   color: var(--blue);
+}
+.dm-table thead th.dm-tomorrow-col {
+  background: rgba(8, 145, 178, 0.10);
+  color: var(--cyan, #0891B2);
+  border-left: 1px dashed rgba(8, 145, 178, 0.35);
+}
+.dm-table td.dm-tomorrow-col {
+  border-left: 1px dashed rgba(8, 145, 178, 0.22);
+  background: rgba(8, 145, 178, 0.025);
 }
 .dm-day-main {
   font-family: var(--font-mono);

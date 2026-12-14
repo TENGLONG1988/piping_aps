@@ -289,15 +289,18 @@
         <div class="panel-head">
           <div>
             <h2>每日 × 主管日计划完成矩阵</h2>
-            <span class="panel-note" id="planMatrixSub">点击任意单元格直达该主管当日计划明细</span>
+            <span class="panel-note" id="planMatrixSub">含次日计划列 · 点击任意单元格直达该主管当日计划明细</span>
           </div>
           <div class="panel-head-r">
             <div class="dm-legend">
               <span><i class="dot-ok"></i>≥95%</span>
               <span><i class="dot-warn"></i>80-94%</span>
               <span><i class="dot-bad"></i>&lt;80%</span>
-              <span><i class="dot-prog"></i>进行中</span>
+              <span><i class="dot-prog"></i>进行中/次日</span>
             </div>
+            <select class="board-select" id="planMatrixProj" title="按项目筛选矩阵或查看全部项目合计">
+              <option value="">全部项目（合计）</option>
+            </select>
             <div class="seg-tabs" id="planRangeTabs">
               <button type="button" class="seg-tab active" data-days="7">近 7 天</button>
               <button type="button" class="seg-tab" data-days="14">近 14 天</button>
@@ -307,27 +310,6 @@
         </div>
         <div class="panel-body">
           <div class="dm-wrap" id="planDailyMatrix"></div>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <div>
-            <h2>项目 × 主管执行情况矩阵</h2>
-            <span class="panel-note" id="planProjMatrixSub">点击任意单元格直达该项目与主管的计划明细</span>
-          </div>
-          <div class="panel-head-r">
-            <div class="dm-legend">
-              <span><i class="dot-ok"></i>≥95%</span>
-              <span><i class="dot-warn"></i>80-94%</span>
-              <span><i class="dot-bad"></i>&lt;80%</span>
-              <span><i class="dot-prog"></i>进行中</span>
-            </div>
-            <span class="panel-note" id="planProjMatrixSum"></span>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div class="dm-wrap" id="planProjMatrix"></div>
         </div>
       </div>
 

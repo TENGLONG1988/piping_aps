@@ -40,6 +40,7 @@ const PLAN = (function () {
     statusPill: '全部',
     boardProj: '',
     boardSup: '',
+    matrixProj: '',
     boardDays: 7,
     colFilter: {},
     report: null,
@@ -176,15 +177,19 @@ const PLAN = (function () {
     if (clr) clr.addEventListener('click', () => { ST.colFilter = {}; renderGrid(); });
   }
 
-  function buildDateWindow(nDays) {
+  function buildDateWindow(nDays, includeTomorrow) {
     const days = [];
     const nowD = new Date();
     const p = x => String(x).padStart(2, '0');
-    for (let i = nDays - 1; i >= 0; i--) {
+    const endI = includeTomorrow ? -1 : 0;
+    for (let i = nDays - 1; i >= endI; i--) {
       const d = new Date(nowD);
       d.setDate(d.getDate() - i);
       const iso = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
-      days.push({ iso, mmdd: iso.slice(5), wd: '周' + WEEKDAYS[d.getDay()], isToday: i === 0 });
+      days.push({
+        iso, mmdd: iso.slice(5), wd: '周' + WEEKDAYS[d.getDay()],
+        isToday: i === 0, isTomorrow: i === -1
+      });
     }
     return days;
   }
@@ -242,24 +247,44 @@ const PLAN = (function () {
       drillToDetail({ pill: el.dataset.jumpPill });
     }));
 
-    const days = buildDateWindow(ST.boardDays);
-    const daySet = new Set(days.map(d => d.iso));
+    const days = buildDateWindow(ST.boardDays, false);
+    const matrixDays = buildDateWindow(ST.boardDays, true);
+    const matrixDaySet = new Set(matrixDays.map(d => d.iso));
 
-    // 1. Hero: 每日 × 主管日计划完成矩阵
-    const supSet = new Set(rows.map(r => r.supervisor || '未指派'));
+    // 矩阵右上角项目选择器（全部项目合计 / 单项目）
+    const mpSel = $('planMatrixProj');
+    const availProjs = [...new Set(rows.map(r => r.project_no).filter(Boolean))].sort();
+    if (ST.matrixProj && !availProjs.includes(ST.matrixProj)) ST.matrixProj = '';
+    const activeMatrixProj = ST.boardProj || ST.matrixProj;
+    if (mpSel) {
+      if (ST.boardProj) {
+        mpSel.innerHTML = '<option value="' + esc(ST.boardProj) + '" selected>' + esc(ST.boardProj) + '（已由顶部筛选）</option>';
+        mpSel.disabled = true;
+      } else {
+        mpSel.disabled = false;
+        mpSel.innerHTML = '<option value="">全部项目（合计）</option>' + availProjs.map(p =>
+          '<option value="' + esc(p) + '"' + (p === ST.matrixProj ? ' selected' : '') + '>' + esc(p) + '</option>').join('');
+      }
+    }
+    const matrixRows = ST.matrixProj && !ST.boardProj
+      ? rows.filter(r => r.project_no === ST.matrixProj)
+      : rows;
+
+    // 1. Hero: 每日 × 主管日计划完成矩阵（含次日列，支持项目切换/合计）
+    const supSet = new Set(matrixRows.map(r => r.supervisor || '未指派'));
     const cellMap = {}; // sup -> day -> {plan, done, ontime, overdue, exc}
     const supWin = {};  // sup -> {plan, done, ontime, overdue, exc}
-    const dayTot = {};  // day -> {plan, done}
-    days.forEach(d => { dayTot[d.iso] = { plan: 0, done: 0 }; });
-    rows.forEach(r => {
-      if (!daySet.has(r.plan_date)) return;
+    const matrixDayTot = {};  // day -> {plan, done}
+    matrixDays.forEach(d => { matrixDayTot[d.iso] = { plan: 0, done: 0 }; });
+    matrixRows.forEach(r => {
+      if (!matrixDaySet.has(r.plan_date)) return;
       const sup = r.supervisor || '未指派';
       const d = r.plan_date;
       cellMap[sup] = cellMap[sup] || {};
       const c = cellMap[sup][d] || (cellMap[sup][d] = { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0 });
       const w = supWin[sup] || (supWin[sup] = { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0 });
-      c.plan++; w.plan++; dayTot[d].plan++;
-      if (r.actual_date) { c.done++; w.done++; dayTot[d].done++; }
+      c.plan++; w.plan++; matrixDayTot[d].plan++;
+      if (r.actual_date) { c.done++; w.done++; matrixDayTot[d].done++; }
       if (r.plan_status === '按期完成') { c.ontime++; w.ontime++; }
       if (r.plan_status === '逾期未完') { c.overdue++; w.overdue++; }
       if (r.exc_id) { c.exc++; w.exc++; }
@@ -269,23 +294,30 @@ const PLAN = (function () {
       return wb.overdue - wa.overdue || wb.plan - wa.plan || a.localeCompare(b, 'zh');
     });
 
+    const mSub = $('planMatrixSub');
+    if (mSub) {
+      const scopeLabel = activeMatrixProj ? ('项目 ' + activeMatrixProj) : '全部项目合计';
+      mSub.textContent = scopeLabel + ' · 含次日计划列 · 点击任意单元格直达该主管当日计划明细';
+    }
+
     const matrixEl = $('planDailyMatrix');
     if (matrixEl) {
       if (!matrixSups.length) {
         matrixEl.innerHTML = '<div class="empty">暂无计划数据，可在「计划明细」新增或导入 Excel</div>';
       } else {
+        const colCls = d => d.isToday ? 'dm-today-col' : (d.isTomorrow ? 'dm-tomorrow-col' : '');
         const thead = '<thead><tr><th class="dm-sticky-l">主管</th>' +
-          days.map(d => '<th class="' + (d.isToday ? 'dm-today-col' : '') + '">' +
+          matrixDays.map(d => '<th class="' + colCls(d) + '">' +
             '<span class="dm-day-main">' + d.mmdd + '</span>' +
-            '<span class="dm-day-sub">' + (d.isToday ? '今日' : d.wd) + '</span></th>').join('') +
+            '<span class="dm-day-sub">' + (d.isToday ? '今日' : (d.isTomorrow ? '次日' : d.wd)) + '</span></th>').join('') +
           '<th class="dm-sticky-r">区间合计</th></tr></thead>';
 
         const tbody = '<tbody>' + matrixSups.map(sup => {
           const w = supWin[sup] || { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0 };
           const wPct = w.plan ? Math.round(w.done / w.plan * 100) : null;
-          const cells = days.map(d => {
+          const cells = matrixDays.map(d => {
             const c = cellMap[sup] && cellMap[sup][d.iso];
-            if (!c || !c.plan) return '<td class="' + (d.isToday ? 'dm-today-col' : '') + '"><span class="dm-empty">·</span></td>';
+            if (!c || !c.plan) return '<td class="' + colCls(d) + '"><span class="dm-empty">·</span></td>';
             const pct = Math.round(c.done / c.plan * 100);
             let cls = 'ok';
             if (d.iso >= today) {
@@ -293,9 +325,10 @@ const PLAN = (function () {
             } else {
               cls = pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'err');
             }
-            const tip = sup + ' · ' + d.iso + '：计划 ' + c.plan + ' / 完成 ' + c.done + '（' + pct + '%）' +
+            const tip = sup + (activeMatrixProj ? (' · 项目 ' + activeMatrixProj) : '') + ' · ' + d.iso +
+              (d.isTomorrow ? '（次日）' : '') + '：计划 ' + c.plan + ' / 完成 ' + c.done + '（' + pct + '%）' +
               (c.overdue ? ' / 逾期 ' + c.overdue : '') + (c.exc ? ' / 异常 ' + c.exc : '') + ' · 点击查看明细';
-            return '<td class="' + (d.isToday ? 'dm-today-col' : '') + '">' +
+            return '<td class="' + colCls(d) + '">' +
               '<div class="dm-cell ' + cls + '" data-dm-sup="' + esc(sup) + '" data-dm-day="' + esc(d.iso) + '" title="' + esc(tip) + '">' +
                 '<span class="dm-cell-frac">' + c.done + '/' + c.plan + '</span>' +
                 '<span class="dm-cell-pct">' + pct + '%</span>' +
@@ -314,13 +347,13 @@ const PLAN = (function () {
         }).join('') + '</tbody>';
 
         let allP = 0, allD = 0;
-        const tfoot = '<tfoot><tr><td class="dm-sticky-l">车间日合计</td>' +
-          days.map(d => {
-            const t = dayTot[d.iso]; allP += t.plan; allD += t.done;
-            if (!t.plan) return '<td><span class="dm-empty">—</span></td>';
+        const tfoot = '<tfoot><tr><td class="dm-sticky-l">' + (activeMatrixProj ? esc(activeMatrixProj) + ' 合计' : '车间日合计') + '</td>' +
+          matrixDays.map(d => {
+            const t = matrixDayTot[d.iso]; allP += t.plan; allD += t.done;
+            if (!t.plan) return '<td class="' + colCls(d) + '"><span class="dm-empty">—</span></td>';
             const pct = Math.round(t.done / t.plan * 100);
             const col = pct >= 95 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : (d.iso >= today ? 'var(--blue)' : 'var(--red)'));
-            return '<td><div class="dm-sum-main">' + t.done + '/' + t.plan + '</div>' +
+            return '<td class="' + colCls(d) + '"><div class="dm-sum-main">' + t.done + '/' + t.plan + '</div>' +
               '<div class="dm-cell-pct" style="color:' + col + '">' + pct + '%</div></td>';
           }).join('') +
           '<td class="dm-sticky-r"><div class="dm-sum-main">' + allD + ' / ' + allP + '</div>' +
@@ -328,108 +361,26 @@ const PLAN = (function () {
 
         matrixEl.innerHTML = '<table class="dm-table">' + thead + tbody + tfoot + '</table>';
         matrixEl.querySelectorAll('[data-dm-sup]').forEach(el => el.addEventListener('click', () => {
-          const flt = { supervisor: el.dataset.dmSup };
+          const flt = {};
+          if (el.dataset.dmSup && el.dataset.dmSup !== '未指派') flt.supervisor = el.dataset.dmSup;
           if (el.dataset.dmDay) flt.plan_date = el.dataset.dmDay;
+          if (activeMatrixProj) flt.project_no = activeMatrixProj;
           drillToDetail({ filters: flt });
         }));
       }
       const mSum = $('planMatrixSum');
-      if (mSum) mSum.textContent = matrixSups.length + ' 位主管 · ' + days[0].iso + ' 至 ' + days[days.length - 1].iso;
+      if (mSum) mSum.textContent = matrixSups.length + ' 位主管 · ' + matrixDays[0].iso + ' 至 ' + matrixDays[matrixDays.length - 1].iso;
     }
 
-    // 1b. 项目 × 主管执行情况矩阵（支持单元格/项目/主管三维下钻）
-    const projMatrixEl = $('planProjMatrix');
-    if (projMatrixEl) {
-      const pmCell = {};    // sup -> proj -> {plan, done, ontime, overdue, exc}
-      const pmSupTot = {};  // sup -> {plan, done, overdue, exc}
-      const pmProjTot = {}; // proj -> {plan, done, overdue, exc}
-      rows.forEach(r => {
-        const sup = r.supervisor || '未指派';
-        const proj = r.project_no || '未填项目';
-        pmCell[sup] = pmCell[sup] || {};
-        const c = pmCell[sup][proj] || (pmCell[sup][proj] = { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0 });
-        const st = pmSupTot[sup] || (pmSupTot[sup] = { plan: 0, done: 0, overdue: 0, exc: 0 });
-        const pt = pmProjTot[proj] || (pmProjTot[proj] = { plan: 0, done: 0, overdue: 0, exc: 0 });
-        c.plan++; st.plan++; pt.plan++;
-        if (r.actual_date) { c.done++; st.done++; pt.done++; }
-        if (r.plan_status === '按期完成') c.ontime++;
-        if (r.plan_status === '逾期未完') { c.overdue++; st.overdue++; pt.overdue++; }
-        if (r.exc_id) { c.exc++; st.exc++; pt.exc++; }
-      });
-      const pmProjs = Object.keys(pmProjTot).sort((a, b) =>
-        pmProjTot[b].overdue - pmProjTot[a].overdue || pmProjTot[b].plan - pmProjTot[a].plan || a.localeCompare(b, 'zh'));
-      const pmSups = Object.keys(pmSupTot).sort((a, b) =>
-        pmSupTot[b].overdue - pmSupTot[a].overdue || pmSupTot[b].plan - pmSupTot[a].plan || a.localeCompare(b, 'zh'));
-
-      if (!pmSups.length || !pmProjs.length) {
-        projMatrixEl.innerHTML = '<div class="empty">暂无项目维度计划数据</div>';
-      } else {
-        const thead = '<thead><tr><th class="dm-sticky-l">主管</th>' +
-          pmProjs.map(proj => {
-            const pt = pmProjTot[proj];
-            return '<th><button type="button" class="dm-proj-btn" data-pm-proj="' + esc(proj) + '" title="点击查看项目 ' + esc(proj) + ' 全部计划">' +
-              '<span class="dm-day-main">' + esc(proj) + '</span>' +
-              '<span class="dm-day-sub">' + (pt.overdue ? '<span style="color:var(--red)">逾期 ' + pt.overdue + '</span>' : (pt.plan + ' 管段')) + '</span>' +
-            '</button></th>';
-          }).join('') +
-          '<th class="dm-sticky-r">主管合计</th></tr></thead>';
-
-        const tbody = '<tbody>' + pmSups.map(sup => {
-          const st = pmSupTot[sup];
-          const sPct = st.plan ? Math.round(st.done / st.plan * 100) : null;
-          const cells = pmProjs.map(proj => {
-            const c = pmCell[sup] && pmCell[sup][proj];
-            if (!c || !c.plan) return '<td><span class="dm-empty">·</span></td>';
-            const pct = Math.round(c.done / c.plan * 100);
-            let cls = 'ok';
-            if (c.overdue > 0) {
-              cls = pct < 80 ? 'err' : 'warn';
-            } else {
-              cls = pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'future');
-            }
-            const tip = sup + ' · 项目 ' + proj + '：计划 ' + c.plan + ' / 完成 ' + c.done + '（' + pct + '%）' +
-              (c.overdue ? ' / 逾期 ' + c.overdue : '') + (c.exc ? ' / 异常 ' + c.exc : '') + ' · 点击查看明细';
-            return '<td><div class="dm-cell ' + cls + '" data-pm-sup="' + esc(sup) + '" data-pm-proj="' + esc(proj) + '" title="' + esc(tip) + '">' +
-              '<span class="dm-cell-frac">' + c.done + '/' + c.plan + '</span>' +
-              '<span class="dm-cell-pct">' + pct + '%' + (c.overdue ? ' · 逾' + c.overdue : '') + '</span>' +
-              '<span class="dm-cell-bar"><i style="width:' + pct + '%"></i></span>' +
-            '</div></td>';
-          }).join('');
-          return '<tr><td class="dm-sticky-l"><button type="button" class="dm-sup-btn" data-pm-sup="' + esc(sup) + '" title="点击查看 ' + esc(sup) + ' 全部计划">' +
-            '<span class="dm-avatar">' + esc(sup.slice(0, 1)) + '</span><span>' + esc(sup) + '</span></button></td>' +
-            cells +
-            '<td class="dm-sticky-r"><div class="dm-sum-main">' + st.done + ' / ' + st.plan +
-              (sPct != null ? ' <span style="color:' + (sPct >= 95 ? 'var(--green)' : (sPct >= 80 ? 'var(--orange)' : 'var(--red)')) + '">(' + sPct + '%)</span>' : '') +
-            '</div><div class="dm-sum-sub">' +
-              (st.overdue ? '<span style="color:var(--red)">逾期 ' + st.overdue + '</span>' : '<span>无逾期</span>') +
-              (st.exc ? '<span>· 异常 ' + st.exc + '</span>' : '') +
-            '</div></td></tr>';
-        }).join('') + '</tbody>';
-
-        let allP = 0, allD = 0, allO = 0;
-        const tfoot = '<tfoot><tr><td class="dm-sticky-l">项目合计</td>' +
-          pmProjs.map(proj => {
-            const pt = pmProjTot[proj]; allP += pt.plan; allD += pt.done; allO += pt.overdue;
-            const pct = pt.plan ? Math.round(pt.done / pt.plan * 100) : 0;
-            const col = pct >= 95 && !pt.overdue ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : (pt.overdue ? 'var(--red)' : 'var(--blue)'));
-            return '<td><div class="dm-sum-main">' + pt.done + '/' + pt.plan + '</div>' +
-              '<div class="dm-cell-pct" style="color:' + col + '">' + pct + '%' + (pt.overdue ? ' · 逾' + pt.overdue : '') + '</div></td>';
-          }).join('') +
-          '<td class="dm-sticky-r"><div class="dm-sum-main">' + allD + ' / ' + allP + '</div>' +
-          '<div class="dm-sum-sub">' + (allP ? '总达成 ' + (allD / allP * 100).toFixed(1) + '%' : '暂无计划') +
-          (allO ? ' · <span style="color:var(--red)">逾 ' + allO + '</span>' : '') + '</div></td></tr></tfoot>';
-
-        projMatrixEl.innerHTML = '<table class="dm-table">' + thead + tbody + tfoot + '</table>';
-        projMatrixEl.querySelectorAll('[data-pm-sup], [data-pm-proj]').forEach(el => el.addEventListener('click', () => {
-          const flt = {};
-          if (el.dataset.pmSup && el.dataset.pmSup !== '未指派') flt.supervisor = el.dataset.pmSup;
-          if (el.dataset.pmProj && el.dataset.pmProj !== '未填项目') flt.project_no = el.dataset.pmProj;
-          drillToDetail({ filters: flt });
-        }));
-      }
-      const pmSum = $('planProjMatrixSum');
-      if (pmSum) pmSum.textContent = pmSups.length + ' 位主管 × ' + pmProjs.length + ' 个项目';
-    }
+    // 趋势图按全部筛选范围 rows 计算近 N 天（不含次日）
+    const daySet = new Set(days.map(d => d.iso));
+    const dayTot = {};
+    days.forEach(d => { dayTot[d.iso] = { plan: 0, done: 0 }; });
+    rows.forEach(r => {
+      if (!daySet.has(r.plan_date)) return;
+      dayTot[r.plan_date].plan++;
+      if (r.actual_date) dayTot[r.plan_date].done++;
+    });
 
     // 2. 日计划达成趋势（同步 7/14/30 天窗口）
     const planned = days.map(d => dayTot[d.iso].plan);
@@ -984,9 +935,10 @@ const PLAN = (function () {
       q.addEventListener('input', () => loadRows().then(() => { renderGrid(); }));
       q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value = ''; loadRows().then(renderGrid); } });
     }
-    const pSel = $('planFilterProj'), sSel = $('planFilterSup');
+    const pSel = $('planFilterProj'), sSel = $('planFilterSup'), mpSel = $('planMatrixProj');
     if (pSel) pSel.addEventListener('change', () => { ST.boardProj = pSel.value; renderBoard(); });
     if (sSel) sSel.addEventListener('change', () => { ST.boardSup = sSel.value; renderBoard(); });
+    if (mpSel) mpSel.addEventListener('change', () => { ST.matrixProj = mpSel.value; renderBoard(); });
     const rTabs = $('planRangeTabs');
     if (rTabs) rTabs.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
       ST.boardDays = Number(b.dataset.days) || 7;
