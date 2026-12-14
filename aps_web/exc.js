@@ -32,7 +32,8 @@ const EXC = (function () {
     '解决人','要求完成日期','实际完成日期','进展','备注'];
   const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
-    view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{},user:null};
+    view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{},user:null,
+    boardCat1:'',boardSolver:'',boardDays:14};
   const ROLE_NAMES = {admin:'管理员',editor:'编辑',viewer:'只读',pending:'待审批'};
 
   async function api(path, body) {
@@ -115,9 +116,13 @@ const EXC = (function () {
     ST.view = v;
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(n => n.classList.toggle('active', n.dataset.excView === v));
     document.querySelectorAll('#app-exception .view').forEach(s => s.classList.toggle('active', s.id === 'exc-view-' + v));
-    const titles = {overview:'异常概览',detail:'异常明细',rules:'填写设置'};
-    $('excViewTitle').textContent = titles[v] || v;
-    if (v === 'overview') { renderOverview(); loadLayout(); }
+    const titles = {overview:'异常看板',detail:'异常明细',rules:'填写设置'};
+    const title = titles[v] || v;
+    if ($('excViewTitle')) $('excViewTitle').textContent = title;
+    if ($('excCrumb')) $('excCrumb').textContent = '异常管理 / ' + title;
+    const bf = $('excBoardFilters');
+    if (bf) bf.style.display = v === 'overview' ? 'inline-flex' : 'none';
+    if (v === 'overview') renderOverview();
     if (v === 'detail') renderGrid();
     if (v === 'rules') renderRules();
   }
@@ -213,176 +218,6 @@ const EXC = (function () {
     };
     $('excMask').classList.add('active');
   }
-  /* ---------- 概览卡片布局（管理员拖拽排序 + 尺寸档，全站共享） ---------- */
-  const LAYOUT_DEFAULT_ORDER = ['kpi','solver','trend','front','todo','cat1','cat2','descr'];
-  const LAYOUT_DEFAULT_SIZES = {kpi:'full',solver:'half',trend:'half',front:'full',todo:'full',cat1:'half',cat2:'half',descr:'full'};
-  const LAYOUT_DEFAULT_HEIGHTS = {}; // 缺省即 normal，不写死每卡
-  const LAYOUT_SIZE_LABEL = {full:'全宽',half:'半宽',third:'三分之一'};
-  const LAYOUT_HEIGHT_LABEL = {short:'矮',normal:'标准',tall:'高'};
-  const LAYOUT_HEIGHT_SEQ = ['short','normal','tall'];
-  // 同行识别：直接读卡片在页面上的真实 top 坐标，同一行的卡 top 必然相同。
-  // 不再用宽度档累加去「猜」换行——那样点行内右卡会把下一行误判为同行。
-  function rowMates(el) {
-    const box = layoutContainer(); if (!box) return [el];
-    const top = el.getBoundingClientRect().top;
-    const mates = [...box.querySelectorAll('[data-exc-card]')]
-      .filter(it => Math.abs(it.getBoundingClientRect().top - top) < 4);
-    return mates.length ? mates : [el];
-  }
-  function setCardHeight(el, ht) {
-    rowMates(el).forEach(card => {
-      card.dataset.height = ht;
-      const btn = card.querySelector('.exc-card-height');
-      if (btn) btn.textContent = LAYOUT_HEIGHT_LABEL[ht] || '标准';
-      const sBtn = card.querySelector('.exc-card-size');
-      if (sBtn) sBtn.title = '点击切换宽度（当前同行 ' + rowMates(card).length + ' 张，高度一起变）';
-    });
-  }
-  let layoutEditing = false;
-  function layoutContainer() { return $('excLayout'); }
-  function isAdmin() { return !!(ST.cloud && ST.user && ST.user.role === 'admin'); }
-  // 应用布局到 DOM：顺序、宽度档、高度档；order 中缺失的卡片按默认顺序补在末尾
-  function applyLayoutOrder(order, sizes, heights) {
-    const box = layoutContainer(); if (!box) return;
-    const items = {};
-    box.querySelectorAll('[data-exc-card]').forEach(el => items[el.dataset.excCard] = el);
-    const ids = (Array.isArray(order) ? order : []).filter(k => items[k]);
-    LAYOUT_DEFAULT_ORDER.forEach(k => { if (items[k] && ids.indexOf(k) < 0) ids.push(k); }); // 隐藏卡恢复
-    ids.forEach(k => box.appendChild(items[k])); // 按 order 重排 DOM
-    LAYOUT_DEFAULT_ORDER.forEach(k => {
-      if (!items[k]) return;
-      const sz = (sizes && sizes[k]) || LAYOUT_DEFAULT_SIZES[k];
-      items[k].dataset.size = sz;
-      const sBtn = items[k].querySelector('.exc-card-size');
-      if (sBtn) sBtn.textContent = LAYOUT_SIZE_LABEL[sz] || '全宽';
-      const ht = (heights && heights[k]) || LAYOUT_DEFAULT_HEIGHTS[k] || 'normal';
-      items[k].dataset.height = ht;
-      const hBtn = items[k].querySelector('.exc-card-height');
-      if (hBtn) hBtn.textContent = LAYOUT_HEIGHT_LABEL[ht] || '标准';
-    });
-  }
-  async function loadLayout() {
-    if (!isAdmin()) {
-      const bar = $('excLayoutBar'); if (bar) bar.style.display = 'none';
-    } else {
-      const bar = $('excLayoutBar'); if (bar) bar.style.display = '';
-    }
-    if (!ST.cloud) return;
-    try {
-      const r = await fetch('/api/layout'); const j = await r.json().catch(()=>({}));
-      if (j.ok && j.layout) applyLayoutOrder(j.layout.order, j.layout.sizes, j.layout.heights);
-    } catch (e) { /* 读不到布局用默认，不影响看板 */ }
-  }
-  // 注入每张卡片的拖拽手柄与尺寸切换按钮（只注入一次）
-  function ensureLayoutControls() {
-    const box = layoutContainer(); if (!box) return;
-    box.querySelectorAll('[data-exc-card]').forEach(el => {
-      if (el.querySelector('.exc-card-ctl')) return;
-      let head = el.querySelector('.panel-head');
-      if (!head) { head = document.createElement('div'); head.className = 'panel-head'; el.insertBefore(head, el.firstChild); }
-      const ctl = document.createElement('span'); ctl.className = 'exc-card-ctl';
-      const handle = document.createElement('span'); handle.className = 'exc-card-handle';
-      handle.textContent = '⋮⋮'; handle.title = '拖拽调整顺序'; handle.draggable = true;
-      const sizeBtn = document.createElement('button'); sizeBtn.className = 'exc-card-size';
-      sizeBtn.type = 'button';
-      sizeBtn.textContent = LAYOUT_SIZE_LABEL[el.dataset.size] || '全宽';
-      sizeBtn.title = '点击切换宽度';
-      ctl.appendChild(handle); ctl.appendChild(sizeBtn);
-      // KPI 卡没有图表区，高度档对它无意义，不显示高度按钮
-      let heightBtn = null;
-      if (el.dataset.excCard !== 'kpi') {
-        heightBtn = document.createElement('button'); heightBtn.className = 'exc-card-height';
-        heightBtn.type = 'button';
-        heightBtn.textContent = LAYOUT_HEIGHT_LABEL[el.dataset.height] || '标准';
-        heightBtn.title = '点击切换高度（同一行卡片一起变，保持齐整）';
-        ctl.appendChild(heightBtn);
-      }
-      head.appendChild(ctl);
-      el.draggable = false;
-      // 宽度档循环 full -> half -> third -> full
-      sizeBtn.addEventListener('click', () => {
-        if (!layoutEditing) return;
-        const seq = ['full','half','third'];
-        const cur = el.dataset.size || 'full';
-        const next = seq[(seq.indexOf(cur) + 1) % seq.length];
-        el.dataset.size = next; sizeBtn.textContent = LAYOUT_SIZE_LABEL[next];
-      });
-      // 高度档循环 矮 -> 标准 -> 高 -> 矮；同行卡片一起切，保证可见且齐整
-      if (heightBtn) heightBtn.addEventListener('click', () => {
-        if (!layoutEditing) return;
-        const cur = el.dataset.height || 'normal';
-        const next = LAYOUT_HEIGHT_SEQ[(LAYOUT_HEIGHT_SEQ.indexOf(cur) + 1) % LAYOUT_HEIGHT_SEQ.length];
-        setCardHeight(el, next);
-      });
-      // 仅手柄可拖，避免误触卡片内按钮/输入
-      handle.addEventListener('dragstart', e => {
-        if (!layoutEditing) { e.preventDefault(); return; }
-        e.dataTransfer.setData('text/plain', el.dataset.excCard);
-        e.dataTransfer.effectAllowed = 'move';
-        el.classList.add('dragging');
-      });
-      handle.addEventListener('dragend', () => el.classList.remove('dragging'));
-      el.addEventListener('dragover', e => { if (layoutEditing) { e.preventDefault(); el.classList.add('drag-over'); } });
-      el.addEventListener('dragleave', () => el.classList.remove('drag-over'));
-      el.addEventListener('drop', e => {
-        if (!layoutEditing) return;
-        e.preventDefault(); el.classList.remove('drag-over');
-        const from = e.dataTransfer.getData('text/plain');
-        if (!from || from === el.dataset.excCard) return;
-        const box = layoutContainer();
-        const src = box.querySelector('[data-exc-card="' + from + '"]');
-        if (!src) return;
-        // 插到目标卡片之前
-        box.insertBefore(src, el);
-      });
-    });
-  }
-  function enterLayoutEdit() {
-    layoutEditing = true;
-    ensureLayoutControls();
-    const box = layoutContainer(); if (box) box.classList.add('editing');
-    const show = id => { const e = $(id); if (e) e.style.display = ''; };
-    const hide = id => { const e = $(id); if (e) e.style.display = 'none'; };
-    hide('excLayoutEdit'); show('excLayoutSave'); show('excLayoutReset'); show('excLayoutDone');
-    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '拖动 ⋮⋮ 调顺序；「全宽/半宽」切宽度，「矮/标准/高」切高度（同行一起变）；改完点保存布局';
-  }
-  function exitLayoutEdit() {
-    layoutEditing = false;
-    const box = layoutContainer(); if (box) box.classList.remove('editing');
-    const show = id => { const e = $(id); if (e) e.style.display = ''; };
-    const hide = id => { const e = $(id); if (e) e.style.display = 'none'; };
-    show('excLayoutEdit'); hide('excLayoutSave'); hide('excLayoutReset'); hide('excLayoutDone');
-    const msg = $('excLayoutMsg'); if (msg) msg.textContent = '布局全站共享，仅管理员可调整';
-  }
-  function currentLayout() {
-    const box = layoutContainer();
-    const order = box ? [...box.querySelectorAll('[data-exc-card]')].map(el => el.dataset.excCard) : [];
-    const sizes = {}; const heights = {};
-    if (box) box.querySelectorAll('[data-exc-card]').forEach(el => {
-      sizes[el.dataset.excCard] = el.dataset.size || 'full';
-      heights[el.dataset.excCard] = el.dataset.height || 'normal';
-    });
-    return {order, sizes, heights};
-  }
-  async function saveLayout() {
-    try {
-      const r = await fetch('/api/layout', {method:'POST', headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({layout: currentLayout()})});
-      const j = await r.json().catch(()=>({}));
-      if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-      toast('布局已保存，全站生效'); exitLayoutEdit();
-    } catch (e) { toast('保存失败：' + e.message, true); }
-  }
-  function bindLayout() {
-    on('excLayoutEdit', () => { if (isAdmin()) enterLayoutEdit(); });
-    on('excLayoutSave', saveLayout);
-    on('excLayoutDone', () => { loadLayout(); exitLayoutEdit(); });
-    on('excLayoutReset', async () => {
-      if (!confirm('恢复默认卡片布局？将覆盖当前全站布局。')) return;
-      applyLayoutOrder(LAYOUT_DEFAULT_ORDER, LAYOUT_DEFAULT_SIZES, LAYOUT_DEFAULT_HEIGHTS);
-      await saveLayout();
-    });
-  }
   function applyPerm() {
     // 按权限类目隐藏对应入口；服务端同样有权限闸兜底
     const btnPerm = {excBtnNew:'add', excBtnImport:'import', excBtnUpload:'import',
@@ -408,7 +243,7 @@ const EXC = (function () {
       } catch (e) { ST.user = null; }
       renderAuth();
       await loadRows();
-      renderOverview(); renderRules(); loadLayout();
+      renderOverview(); renderRules();
       $('excSync').textContent = '云端共享';
       applyPerm();
     } catch (e) {
@@ -430,84 +265,169 @@ const EXC = (function () {
       !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k]))));
   }
 
-  /* ---------- 概览 ---------- */
-  function renderOverview() {
-    const rows = ST.cloud ? ST.rows : [];
-    const cnt = s => rows.filter(r => r.status === s).length;
-    const cards = [
-      {l:'总数',v:rows.length},{l:'待处理',v:cnt('待处理')},
-      {l:'已延期',v:cnt('已延期')},{l:'已关闭',v:cnt('已关闭')},{l:'当前筛选行数',v:filtered().length}
-    ];
-    $('excCards').innerHTML = cards.map(c =>
-      '<div class="kpi' + (c.l === '待处理' ? ' accent' : '') + '"><div class="kpi-label">' + c.l +
-      '</div><div class="kpi-value">' + c.v + '</div></div>').join('');
-    /* 解决人状态堆积图单一实现：src=数据子集, chartId/legendId=容器,
-       statuses=参与的状态集合(默认三态)。column-reverse 下首段显示在柱底,
-       按 segOrder 生成; 解决人按其在该图范围内的总数降序。
-       三处复用：全部异常 / 前道工序 / 待办(只含已延期+待处理)。 */
-    const stackBySolver = (src, chartId, legendId, statuses) => {
-      const sts = statuses || ['待处理','已关闭','已延期'];
-      const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
-      const by = {};
-      src.forEach(r => {
-        if (sts.indexOf(r.status) < 0) return; // 只统计指定状态
-        const k = r.solver || '未指派';
-        by[k] = by[k] || {};
-        by[k][r.status] = (by[k][r.status] || 0) + 1;
+  /* ---------- 异常看板（与计划看板统一视觉语言与交互下钻） ---------- */
+  const EXC_COL_LABELS = {
+    raise_date:'提出日期', raiser:'提出人', pipe_no:'管段号', cat1:'异常大类',
+    cat2:'异常小类', descr:'异常描述', solver:'解决人', due_date:'要求完成日期',
+    status:'处理状态', done_date:'实际完成日期'
+  };
+
+  function drillToDetail(filters) {
+    ST.colFilter = {};
+    if (filters) {
+      Object.keys(filters).forEach(k => {
+        if (filters[k]) ST.colFilter[k] = new Set([String(filters[k])]);
       });
-      const totOf = n => sts.reduce((a,s) => a + (by[n][s] || 0), 0);
-      const names = Object.keys(by).sort((a,b) => totOf(b)-totOf(a) || a.localeCompare(b,'zh'));
-      const max = Math.max(1, ...names.map(totOf));
-      const segOrder = ['已关闭','待处理','已延期'].filter(k => sts.indexOf(k) >= 0);
-      const legendOrder = ['已延期','待处理','已关闭'].filter(k => sts.indexOf(k) >= 0);
-      $(chartId).innerHTML = names.map(n => {
-        const v = by[n]; const tot = totOf(n);
-        const segs = segOrder.filter(k => v[k] > 0).map(k => {
-          const pct = v[k]/max*100; // 只算比例，实际高度由 CSS 变量控制的容器决定
-          const num = pct >= 11 ? v[k] : ''; // 段太矮放不下数字, 悬停 title 兜底
-          return '<div class="exc-bar-seg" style="flex:0 0 ' + pct.toFixed(2) + '%;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '">' + num + '</div>';
-        }).join('');
-        return '<div class="exc-bar-col" title="' + esc(n) + ' 共 ' + tot + ' 条"><div class="exc-bar-total" style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
-      }).join('') || '<div class="panel-note">暂无数据</div>';
-      if (legendId) $(legendId).innerHTML = legendOrder.map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
-      return {count: names.length, total: names.reduce((a,n) => a + totOf(n), 0)};
-    };
-    const solverStat = stackBySolver(rows, 'excChartSolver', 'excLegendSolver');
-    $('excSolverSum').textContent = solverStat.count + ' 位解决人';
-    // 前道工序：只取小类为「前道工序」的异常，解决人同样按异常数量降序
-    const front = rows.filter(r => (r.cat2 || '').trim() === '前道工序');
-    const frontStat = stackBySolver(front, 'excChartFront', 'excLegendFront');
-    $('excFrontSum').textContent = '前道工序 ' + front.length + ' 条 / ' + frontStat.count + ' 位解决人';
-    // 待办堆积图：只统计未关闭（已延期+待处理）的异常，解决人按待办数降序
-    const todoStat = stackBySolver(rows, 'excChartTodo', 'excLegendTodo', ['待处理','已延期']);
-    $('excTodoSum').textContent = '待办 ' + todoStat.total + ' 条 / ' + todoStat.count + ' 位解决人';
-    // 近 14 天趋势
-    const days = []; const today = new Date();
-    for (let i = 13; i >= 0; i--) { const d = new Date(today); d.setDate(d.getDate()-i); days.push(d.toISOString().slice(0,10)); }
-    const news = days.map(d => rows.filter(r => (r.raise_date||'').slice(0,10) === d).length);
-    const closes = days.map(d => rows.filter(r => (r.done_date||'').slice(0,10) === d).length);
+    }
+    switchExcView('detail');
+  }
+
+  function renderActiveFilters() {
+    const bar = $('excActiveFilters'); if (!bar) return;
+    const keys = Object.keys(ST.colFilter).filter(k => ST.colFilter[k] && ST.colFilter[k].size);
+    if (!keys.length) { bar.classList.remove('show'); bar.innerHTML = ''; return; }
+    bar.classList.add('show');
+    bar.innerHTML = '<span>当前下钻筛选：</span>' + keys.map(k =>
+      '<span class="af-tag">' + esc(EXC_COL_LABELS[k] || k) + '：' + esc([...ST.colFilter[k]].join('、')) + '</span>'
+    ).join('') + '<button type="button" class="btn" id="excClearFlt">清除筛选</button>';
+    const clr = $('excClearFlt');
+    if (clr) clr.addEventListener('click', () => { ST.colFilter = {}; renderGrid(); });
+  }
+
+  function renderBoardFilters() {
+    const cSel = $('excFilterCat1'), sSel = $('excFilterSolver');
+    if (!cSel || !sSel) return;
+    const all = ST.cloud ? ST.rows : [];
+    const cats = [...new Set(all.map(r => (r.cat1 || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
+    const solvers = [...new Set(all.map(r => (r.solver || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
+    cSel.innerHTML = '<option value="">全部大类</option>' + cats.map(c =>
+      '<option value="' + esc(c) + '"' + (c === ST.boardCat1 ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
+    sSel.innerHTML = '<option value="">全部解决人</option>' + solvers.map(sv =>
+      '<option value="' + esc(sv) + '"' + (sv === ST.boardSolver ? ' selected' : '') + '>' + esc(sv) + '</option>').join('');
+  }
+
+  function renderOverview() {
+    renderBoardFilters();
+    const tabs = $('excRangeTabs');
+    if (tabs) tabs.querySelectorAll('.seg-tab').forEach(b =>
+      b.classList.toggle('active', Number(b.dataset.days) === ST.boardDays));
+
+    const allRows = ST.cloud ? ST.rows : [];
+    const rows = allRows.filter(r =>
+      (!ST.boardCat1 || (r.cat1 || '').trim() === ST.boardCat1) &&
+      (!ST.boardSolver || (r.solver || '').trim() === ST.boardSolver));
+
+    const cnt = st => rows.filter(r => r.status === st).length;
+    const waitCnt = cnt('待处理'), lateCnt = cnt('已延期'), closedCnt = cnt('已关闭');
+    const closePct = rows.length ? (closedCnt / rows.length * 100).toFixed(1) + '%' : '—';
+    const closedDays = rows.filter(r => r.status === '已关闭' && r.solve_days !== '' && r.solve_days != null && !isNaN(Number(r.solve_days)))
+      .map(r => Number(r.solve_days));
+    const avgDays = closedDays.length ? (closedDays.reduce((a,b) => a+b, 0) / closedDays.length).toFixed(1) + ' 天' : '—';
+
+    const cards = [
+      {l:'待处理', v:waitCnt, sub:'点击直达待处理明细', tone:' accent', flt:{status:'待处理'}},
+      {l:'已延期', v:lateCnt, sub:lateCnt ? '超时未闭环需督办' : '当前无延期', tone:lateCnt > 0 ? ' danger' : ' ok', flt:{status:'已延期'}},
+      {l:'已关闭', v:closedCnt, sub:'闭环率 ' + closePct, tone:' ok', flt:{status:'已关闭'}},
+      {l:'平均解决周期', v:avgDays, sub:'基于 ' + closedDays.length + ' 条已关闭记录', tone:'', flt:{status:'已关闭'}},
+      {l:'异常总数', v:rows.length, sub:'当前筛选范围', tone:'', flt:null}
+    ];
+    $('excCards').innerHTML = cards.map((c, idx) =>
+      '<div class="kpi clickable' + c.tone + '" data-exc-kpi="' + idx + '">' +
+        '<div class="kpi-label">' + esc(c.l) + '</div>' +
+        '<div class="kpi-value">' + esc(c.v) + '</div>' +
+        '<div class="kpi-sub">' + esc(c.sub) + '</div>' +
+      '</div>').join('');
+    $('excCards').querySelectorAll('[data-exc-kpi]').forEach(el => el.addEventListener('click', () => {
+      const c = cards[Number(el.dataset.excKpi)];
+      drillToDetail(c && c.flt ? c.flt : null);
+    }));
+
+    // 1. 近 N 天提出与关闭趋势（与计划看板同款）
+    const days = [];
+    const today = new Date();
+    const pad = x => String(x).padStart(2, '0');
+    for (let i = ST.boardDays - 1; i >= 0; i--) {
+      const d = new Date(today); d.setDate(d.getDate() - i);
+      days.push(d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()));
+    }
+    const news = days.map(d => rows.filter(r => (r.raise_date || '').slice(0, 10) === d).length);
+    const closes = days.map(d => rows.filter(r => (r.done_date || '').slice(0, 10) === d).length);
     const m = Math.max(1, ...news, ...closes);
-    $('excChartTrend').innerHTML = days.map((d,i) =>
-      '<div class="exc-bar-col" title="' + d + ' 提出' + news[i] + ' 关闭' + closes[i] + '">' +
-      '<div class="exc-trend-bars">' +
-      '<div style="width:12px;height:' + (news[i]/m*100).toFixed(1) + '%;background:#2B7FFF;border-radius:3px 3px 0 0"></div>' +
-      '<div style="width:12px;height:' + (closes[i]/m*100).toFixed(1) + '%;background:#00B42A;border-radius:3px 3px 0 0"></div></div>' +
-      '<div class="exc-bar-label">' + d.slice(5) + '</div></div>').join('');
-    $('excRange').textContent = days[0] + ' 至 ' + days[13];
-    $('excChartSum').textContent = '14 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
-    /* 分布图: 大类/小类/描述, 横向条形, 从多到少 */
-    const hbar = (el, items, color, sumEl) => {
-      const mx = Math.max(1, ...items.map(i => i.v));
-      $(el).innerHTML = items.length ? items.map(i =>
-        '<div class="exc-hbar-row"><div class="exc-hbar-name" title="' + esc(i.k) + '">' + esc(i.k) + '</div>' +
-        '<div class="exc-hbar-track"><div class="exc-hbar-fill" style="width:' + (i.v/mx*100) + '%;background:' + color + '"></div></div>' +
+    const tTitle = $('excTrendTitle');
+    if (tTitle) tTitle.textContent = '近 ' + ST.boardDays + ' 天异常提出与关闭趋势';
+    $('excChartTrend').innerHTML = days.map((d, i) =>
+      '<div class="exc-bar-col" style="cursor:pointer" data-exc-day="' + esc(d) + '" title="' + d + ' 提出 ' + news[i] + ' / 关闭 ' + closes[i] + '（点击查看当日提出明细）">' +
+        '<div class="trend-rate">' + (news[i] || closes[i] ? (news[i] + '/' + closes[i]) : '·') + '</div>' +
+        '<div class="trend-bars">' +
+          '<div class="trend-bar" style="height:' + (news[i] / m * 128) + 'px;background:var(--blue)"></div>' +
+          '<div class="trend-bar" style="height:' + (closes[i] / m * 128) + 'px;background:var(--green)"></div>' +
+        '</div>' +
+        '<div class="exc-bar-label">' + d.slice(5) + '</div>' +
+      '</div>').join('');
+    $('excChartTrend').querySelectorAll('[data-exc-day]').forEach(el => el.addEventListener('click', () => {
+      drillToDetail({ raise_date: el.dataset.excDay });
+    }));
+    $('excRange').textContent = days[0] + ' 至 ' + days[days.length - 1];
+    $('excChartSum').textContent = ST.boardDays + ' 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
+
+    // 2. 各解决人处理负载排行（与计划看板各主管排行同款横向堆积条）
+    const by = {};
+    rows.forEach(r => {
+      const k = (r.solver || '').trim() || '未指派';
+      by[k] = by[k] || {'已关闭':0,'待处理':0,'已延期':0};
+      by[k][r.status] = (by[k][r.status] || 0) + 1;
+    });
+    const totOf = n => Object.values(by[n]).reduce((a,b) => a+b, 0);
+    const names = Object.keys(by).sort((a,b) => by[b]['已延期'] - by[a]['已延期'] || totOf(b) - totOf(a) || a.localeCompare(b, 'zh'));
+    const colors = {'已关闭':'var(--green)','待处理':'var(--blue)','已延期':'var(--orange)'};
+    const segOrder = ['已关闭','待处理','已延期'];
+    $('excChartSolver').innerHTML = names.length ? names.map(n => {
+      const v = by[n], tot = totOf(n);
+      const rate = tot ? Math.round(v['已关闭'] / tot * 100) + '%' : '—';
+      const segs = segOrder.filter(k => v[k] > 0).map(k =>
+        '<div class="rank-seg" style="width:' + (v[k] / tot * 100).toFixed(2) + '%;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '"></div>'
+      ).join('');
+      return '<div class="rank-row" data-rank-solver="' + esc(n) + '" title="点击查看 ' + esc(n) + ' 明细">' +
+        '<div class="rank-top">' +
+          '<span class="rank-name"><span class="dm-avatar">' + esc(n.slice(0, 1)) + '</span>' + esc(n) +
+            (v['已延期'] ? ' <span class="exc-status late">延期 ' + v['已延期'] + '</span>' : '') +
+          '</span>' +
+          '<span class="rank-meta"><b>' + tot + '</b> 条 · 闭环 ' + rate + '</span>' +
+        '</div>' +
+        '<div class="rank-track">' + segs + '</div>' +
+      '</div>';
+    }).join('') : '<div class="panel-note">暂无异常数据</div>';
+    $('excChartSolver').querySelectorAll('[data-rank-solver]').forEach(el => el.addEventListener('click', () => {
+      const sv = el.dataset.rankSolver;
+      drillToDetail(sv === '未指派' ? null : { solver: sv });
+    }));
+    $('excLegendSolver').innerHTML = segOrder.map(k =>
+      '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
+    $('excSolverSum').textContent = names.length + ' 位解决人 · 点击行下钻明细';
+
+    // 3. 分布图: 大类 / 小类 / 高频描述 Top 10（统一色板 + 点击下钻）
+    const hbar = (el, items, color, sumEl, field, limit) => {
+      const list = limit ? items.slice(0, limit) : items;
+      const mx = Math.max(1, ...list.map(i => i.v));
+      $(el).innerHTML = list.length ? list.map(i =>
+        '<div class="exc-hbar-row clickable" data-hb-f="' + field + '" data-hb-v="' + esc(i.k) + '">' +
+        '<div class="exc-hbar-name" title="' + esc(i.k) + '">' + esc(i.k) + '</div>' +
+        '<div class="exc-hbar-track"><div class="exc-hbar-fill" style="width:' + (i.v / mx * 100) + '%;background:' + color + '"></div></div>' +
         '<div class="exc-hbar-val">' + i.v + '</div></div>').join('') : '<div class="panel-note">暂无数据</div>';
-      if (sumEl) $(sumEl).textContent = items.length + ' 类 / 共 ' + items.reduce((a,b)=>a+b.v,0) + ' 条';
+      $(el).querySelectorAll('[data-hb-f]').forEach(row => row.addEventListener('click', () => {
+        const val = row.dataset.hbV;
+        if (val && val !== '（空）') drillToDetail({ [row.dataset.hbF]: val });
+      }));
+      if (sumEl && $(sumEl)) $(sumEl).textContent = items.length + ' 类 · 共 ' + items.reduce((a,b)=>a+b.v,0) + ' 条';
     };
-    const dist = key => { const m = {}; rows.forEach(r => { const k = (r[key] || '').trim() || '（空）'; m[k] = (m[k]||0)+1; }); return Object.keys(m).map(k => ({k:k, v:m[k]})).sort((a,b) => b.v-a.v); };
-    hbar('excChartCat1', dist('cat1'), '#2B7FFF', 'excCat1Sum');
-    hbar('excChartCat2', dist('cat2'), '#14C9C9', 'excCat2Sum');
-    hbar('excChartDescr', dist('descr'), '#FF7D00');
+    const dist = key => {
+      const mp = {};
+      rows.forEach(r => { const k = (r[key] || '').trim() || '（空）'; mp[k] = (mp[k] || 0) + 1; });
+      return Object.keys(mp).map(k => ({k, v:mp[k]})).sort((a,b) => b.v - a.v);
+    };
+    hbar('excChartCat1', dist('cat1'), 'var(--blue)', 'excCat1Sum', 'cat1');
+    hbar('excChartCat2', dist('cat2'), 'var(--cyan)', 'excCat2Sum', 'cat2');
+    hbar('excChartDescr', dist('descr'), 'var(--orange)', 'excDescrSum', 'descr', 10);
   }
   async function renderAdminPanel() {
     const el = $('authAdmin'); if (!el) return;
@@ -719,6 +639,7 @@ const EXC = (function () {
   }
   window.addEventListener('resize', fitGridHeight);
   function renderGrid() {
+    renderActiveFilters();
     const el = $('excGrid'); if (!el) return;
     const rows = filtered();
     const fltMark = k => ST.colFilter[k] && ST.colFilter[k].size
@@ -1014,7 +935,6 @@ const EXC = (function () {
 
   /* ---------- 事件 ---------- */
   function bind() {
-    bindLayout();
     document.querySelectorAll('.tree-l1').forEach(a => a.addEventListener('click', () => switchPage(a.dataset.page)));
     // 下料作业二级条目由 app.js 绑定，异常管理二级条目在此绑定
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(a => a.addEventListener('click', () => {
@@ -1037,6 +957,14 @@ const EXC = (function () {
     on('excBtnTemplate', () => dl('template','异常明细导入模板.xlsx'));
     const q = $('excQ');
     if (q) q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value=''; loadRows().then(renderGrid); } });
+    const cSel = $('excFilterCat1'), sSel = $('excFilterSolver');
+    if (cSel) cSel.addEventListener('change', () => { ST.boardCat1 = cSel.value; renderOverview(); });
+    if (sSel) sSel.addEventListener('change', () => { ST.boardSolver = sSel.value; renderOverview(); });
+    const rTabs = $('excRangeTabs');
+    if (rTabs) rTabs.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
+      ST.boardDays = Number(b.dataset.days) || 14;
+      renderOverview();
+    }));
     const mask = $('excMask');
     if (mask) mask.addEventListener('click', e => { if (e.target === mask) closeModal(); });
   }
