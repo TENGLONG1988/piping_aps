@@ -337,7 +337,11 @@ html, body {
 }
 .kpi:hover::before { opacity: 0.9; }
 .kpi.accent::before { background: linear-gradient(90deg, var(--blue), var(--cyan)); opacity: 1; }
+.kpi.ok::before { background: linear-gradient(90deg, var(--green), #34D399); opacity: 1; }
 .kpi.warn::before, .kpi.custom::before { background: linear-gradient(90deg, var(--orange), #FBBF24); opacity: 1; }
+.kpi.danger::before { background: linear-gradient(90deg, var(--red), #F87171); opacity: 1; }
+.kpi.clickable { cursor: pointer; }
+.kpi.clickable:hover { border-color: var(--blue); }
 .kpi-label {
   font-size: 11.5px;
   font-weight: 600;
@@ -361,7 +365,9 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 .kpi.accent .kpi-value { color: var(--blue); }
+.kpi.ok .kpi-value { color: var(--green); }
 .kpi.warn .kpi-value, .kpi.custom .kpi-value { color: var(--orange); }
+.kpi.danger .kpi-value { color: var(--red); }
 
 /* Panels */
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 16px; }
