@@ -310,6 +310,27 @@
         </div>
       </div>
 
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>项目 × 主管执行情况矩阵</h2>
+            <span class="panel-note" id="planProjMatrixSub">点击任意单元格直达该项目与主管的计划明细</span>
+          </div>
+          <div class="panel-head-r">
+            <div class="dm-legend">
+              <span><i class="dot-ok"></i>≥95%</span>
+              <span><i class="dot-warn"></i>80-94%</span>
+              <span><i class="dot-bad"></i>&lt;80%</span>
+              <span><i class="dot-prog"></i>进行中</span>
+            </div>
+            <span class="panel-note" id="planProjMatrixSum"></span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="dm-wrap" id="planProjMatrix"></div>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="panel">
           <div class="panel-head"><h2 id="planTrendTitle">近 7 天日计划达成趋势</h2><span class="panel-note" id="planRange"></span></div>
@@ -436,7 +457,7 @@
       <div class="top-actions">
         <div class="board-filters" id="excBoardFilters">
           <select class="board-select" id="excFilterCat1"><option value="">全部大类</option></select>
-          <select class="board-select" id="excFilterSolver"><option value="">全部解决人</option></select>
+          <select class="board-select" id="excFilterSolver"><option value="">全部主管</option></select>
         </div>
         <div class="exc-who">
           <span>登记人</span><input id="excWho" placeholder="填你的姓名">
@@ -447,6 +468,25 @@
 
     <section class="view active" id="exc-view-overview">
       <div class="kpis" id="excCards"></div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>各主管剩余任务（待处理 + 已延期）</h2>
+            <span class="panel-note">点击主管或状态数字直达对应未闭环异常明细</span>
+          </div>
+          <div class="panel-head-r">
+            <div class="dm-legend">
+              <span><i class="dot-bad"></i>已延期</span>
+              <span><i class="dot-prog"></i>待处理</span>
+            </div>
+            <span class="panel-note" id="excBacklogSum"></span>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="dm-wrap" id="excBacklogMatrix"></div>
+        </div>
+      </div>
 
       <div class="grid-2">
         <div class="panel">
@@ -471,7 +511,7 @@
           </div>
         </div>
         <div class="panel">
-          <div class="panel-head"><h2>各解决人处理负载排行</h2><span class="panel-note" id="excSolverSum"></span></div>
+          <div class="panel-head"><h2>各主管处理负载排行</h2><span class="panel-note" id="excSolverSum"></span></div>
           <div class="panel-body">
             <div class="rank-list" id="excChartSolver"></div>
             <div class="exc-legend" id="excLegendSolver"></div>
@@ -500,7 +540,7 @@
       <div class="panel">
         <div class="panel-head">
           <div class="exc-toolbar">
-            <input id="excQ" placeholder="搜索管段号/描述/提出人/解决人">
+            <input id="excQ" placeholder="搜索管段号/描述/提出人/主管">
             <span class="exc-sep"></span>
             <button class="btn btn-primary" id="excBtnNew">＋ 登记异常</button>
             <button class="btn" id="excBtnTemplate">下载导入模板</button>
@@ -646,7 +686,7 @@
     <div class="sidebar-foot">
       <div class="foot-label">数据来源</div>
       <div class="foot-value">云端共享库</div>
-      <div class="foot-status"><i></i><span>按解决人 / 主管汇总</span></div>
+      <div class="foot-status"><i></i><span>按主管汇总</span></div>
     </div>
   </aside>
 
@@ -669,7 +709,7 @@
     </header>
     <section class="view">
       <div class="panel">
-        <div class="panel-head"><h2>待处理事项</h2><span class="panel-note" id="todoNote">异常按「解决人」、计划按「主管」汇总到本人名下；截止/进展/备注可直接在表格里改</span></div>
+        <div class="panel-head"><h2>待处理事项</h2><span class="panel-note" id="todoNote">异常与计划均按「主管」汇总到本人名下；截止/进展/备注可直接在表格里改</span></div>
         <div class="panel-body">
           <div class="todo-sum" id="todoSum"></div>
           <div class="todo-batch" id="todoBatch">

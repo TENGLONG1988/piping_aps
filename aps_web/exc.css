@@ -1230,3 +1230,60 @@ table.dm-table {
   transition: height 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.14s ease;
 }
 .exc-bar-col:hover .trend-bar { opacity: 0.85; }
+
+/* Project Matrix Header Button & Backlog Chips (Unified Board System) */
+.dm-proj-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 6px;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+.dm-proj-btn:hover {
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+.bl-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 1px solid transparent;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+}
+.bl-chip:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-xs);
+  border-color: currentColor;
+}
+.bl-chip.total { background: var(--surface-2); color: var(--ink); border-color: var(--line); }
+.bl-chip.late { background: var(--red-soft); color: var(--red); }
+.bl-chip.wait { background: var(--blue-soft); color: var(--blue); }
+.bl-bar-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: flex;
+}
+.bl-bar-seg {
+  height: 100%;
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.bl-bar-seg.late { background: var(--red); }
+.bl-bar-seg.wait { background: var(--blue); }
+.bl-bar-seg + .bl-bar-seg { border-left: 1px solid var(--surface); }
