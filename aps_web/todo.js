@@ -1,4 +1,4 @@
-/* 我的待办工作台：按登录人汇总异常（解决人=我，未完成）+ 计划（主管=我，未完成）。
+/* 我的待办工作台：按登录人汇总异常（主管=我，未完成）+ 计划（主管=我，未完成）。
    数据口径由 server/todo.py 单一实现在服务端裁定；字段映射也由服务端下发（item.keys），
    前端只是「按服务端给的列名写回」，不自己猜哪条来源对应哪个列。
    写操作：
@@ -208,7 +208,7 @@
     const list = visible();
     if (!list.length) {
       const why = ST.items.length ? '当前筛选条件下没有待办' :
-        (ST.scope === 'all' ? '当前没有待办' : '你名下暂无待办（异常看解决人、计划看主管）');
+        (ST.scope === 'all' ? '当前没有待办' : '你名下暂无待办（异常与计划均按主管汇总）');
       box.innerHTML = '<tbody><tr><td class="todo-empty">' + why + '</td></tr></tbody>';
       renderBatchBar();
       return;
@@ -400,7 +400,7 @@
     {v: 'due', n: '改截止日期（覆盖）', hint: '两条来源都改：异常改「要求完成日期」，计划改「计划完成日期」', type: 'date'},
     {v: 'progress', n: '追加进展（不动原文）', hint: '仅异常侧有「进展」列；追加到末尾，多人续写不会互相覆盖，计划行会如实跳过', type: 'text'},
     {v: 'note', n: '追加备注（不动原文）', hint: '仅异常侧有「备注」列；追加到末尾，计划行会如实跳过', type: 'text'},
-    {v: 'owner', n: '转派负责人', hint: '异常改「解决人」、计划改「主管」；需用户管理权限，撞唯一键会被拒', type: 'text', need: 'owner'},
+    {v: 'owner', n: '转派负责人', hint: '统一修改「主管」；需用户管理权限，撞唯一键会被拒', type: 'text', need: 'owner'},
   ];
   function openBatchModal() {
     const n = selItems().length;
@@ -443,7 +443,7 @@
     const m = $('excMask'); if (m) m.classList.remove('active');
   }
   function refreshSelfName() {
-    // 转派走的是改「解决人/主管」，自己名下的待办会随之变化，重载即可
+    // 转派走的是改「主管」，自己名下的待办会随之变化，重载即可
     reload();
   }
 

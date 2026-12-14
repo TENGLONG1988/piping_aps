@@ -210,7 +210,7 @@ window.UI_PRO = (function () {
       { group: '页面导航 · 下料作业', title: '工序管道与扩展约定', sub: 'cutting / pipeline', run: () => { EXC.switchPage('cutting'); switchView('pipeline'); } },
       { group: '页面导航 · 计划管理', title: '计划看板（每日×主管矩阵 / OTD达成率 / 趋势 / 项目进度）', sub: 'plan / board', run: () => { EXC.switchPage('plan'); if (window.PLAN) PLAN.switchView('board'); } },
       { group: '页面导航 · 计划管理', title: '计划明细（日计划填报与异常自动流转）', sub: 'plan / detail', run: () => { EXC.switchPage('plan'); if (window.PLAN) PLAN.switchView('detail'); } },
-      { group: '页面导航 · 异常管理', title: '异常看板（解决人负载 / 趋势 / 分类分布）', sub: 'exception / overview', run: () => { EXC.switchPage('exception'); EXC.switchExcView('overview'); } },
+      { group: '页面导航 · 异常管理', title: '异常看板（主管剩余任务 / 负载 / 趋势 / 分类分布）', sub: 'exception / overview', run: () => { EXC.switchPage('exception'); EXC.switchExcView('overview'); } },
       { group: '页面导航 · 异常管理', title: '异常明细（类 Excel 编辑与批量导入）', sub: 'exception / detail', run: () => { EXC.switchPage('exception'); EXC.switchExcView('detail'); } },
       { group: '页面导航 · 异常管理', title: '填写设置与校验规范', sub: 'exception / rules', run: () => { EXC.switchPage('exception'); EXC.switchExcView('rules'); } }
     ];

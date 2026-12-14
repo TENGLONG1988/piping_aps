@@ -312,11 +312,11 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get('X-User-Name') or '当前登录用户'
 
     # ---------- 记录归属（待办）校验：非管理员只能操作自己的 ----------
-    OWNER_LABEL = {'exc': '解决人', 'plan': '主管'}
+    OWNER_LABEL = {'exc': '主管', 'plan': '主管'}
 
     @staticmethod
     def owner_guard(user, owners, kind='exc'):
-        """owners: 目标记录的 解决人/主管 值列表。管理员放行，其余必须全部是自己。"""
+        """owners: 目标记录的 主管 值列表。管理员放行，其余必须全部是自己。"""
         if not user or user.get('role') == 'admin':
             return None
         me = (user.get('name') or '').strip()
@@ -536,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif p == '/api/auth/perms':
                         auth.set_perms(c, b.get('email'), b.get('perms') or [])
                     else:
-                        # 改名会把「异常.解决人 / 计划.主管」上的归属一并迁走，否则
+                        # 改名会把「异常.主管 / 计划.主管」上的归属一并迁走，否则
                         # 该用户的待办与处理权限会当场失联；提出人属历史记录，不动。
                         old, new = auth.set_name(c, b.get('email'), b.get('name'))
                         n_exc = n_plan = 0
@@ -548,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
                                 'UPDATE plan_items SET supervisor=? WHERE TRIM(supervisor)=?',
                                 (new, old)).rowcount
                             log_event(c, '', '改名',
-                                      '用户 %s 姓名「%s」→「%s」；迁移异常解决人 %d 条、计划主管 %d 条'
+                                      '用户 %s 姓名「%s」→「%s」；迁移异常主管 %d 条、计划主管 %d 条'
                                       % (b.get('email'), old, new, n_exc, n_plan),
                                       user['name'] if user else self.who())
                         c.commit()
@@ -634,18 +634,18 @@ class Handler(BaseHTTPRequestHandler):
                                    'enabled': n > 0,
                                    'note': ('已启用填写规范，新导入必须遵循；清空全部规范即可关闭校验' if n else '规范已清空，导入不再限制小类')})
         if p == '/api/exc/create':
-            rec = b.get('rec', {})
+            rec = exc.canon_rec(b.get('rec', {}))
             errs = exc.validate(rec, require_all=True)
             # 登记与导入同口径过填写规范（原先只有导入校验，手工建能绕过）
             errs.extend(exc.rule_errs(*exc.get_rules(c),
                                       rec.get('异常大类'), rec.get('异常小类')))
             if not errs:
-                # 单条登记与批量导入同口径：(管段号, 解决人) 唯一，避免手工建出重复行
-                errs = exc.dup_key_errs(c, rec.get('管段号'), rec.get('解决人'))
+                # 单条登记与批量导入同口径：(管段号, 主管) 唯一，避免手工建出重复行
+                errs = exc.dup_key_errs(c, rec.get('管段号'), rec.get('主管'))
             if errs:
                 return self.send_json({'ok': False, 'errs': errs}, 400)
             rec = dict(rec); rec['creator'] = who
-            c.execute(INS, exc.to_row(rec))
+            exc.insert_row(c, rec)
             c.commit()
             return self.send_json({'ok': True})
         if p == '/api/exc/import':
@@ -666,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_xlsx(exc.build_report_xlsx(b.get('report') or {}), '异常导入报错详表.xlsx')
         if p == '/api/exc/update':
             rid = exc.norm(b.get('id'))
-            patch = dict(b.get('patch', {}))
+            patch = exc.canon_rec(b.get('patch', {}))
             patch.pop('处理状态', None)
             errs = exc.validate(patch, partial=True)
             if errs:
@@ -684,9 +684,9 @@ class Handler(BaseHTTPRequestHandler):
                                      merged.get('异常大类'), merged.get('异常小类'))
                 if errs:
                     return self.send_json({'ok': False, 'errs': errs}, 400)
-            if '管段号' in patch or '解决人' in patch:
+            if '管段号' in patch or '主管' in patch:
                 # 编辑改到定位列时同样查重（排除自身），否则会把唯一键改重
-                errs = exc.dup_key_errs(c, merged.get('管段号'), merged.get('解决人'), exclude_id=rid)
+                errs = exc.dup_key_errs(c, merged.get('管段号'), merged.get('主管'), exclude_id=rid)
                 if errs:
                     return self.send_json({'ok': False, 'errs': errs}, 400)
             exc.update_row(c, rid, patch, who, 'edit-' + exc.now().replace(' ', '_'))
