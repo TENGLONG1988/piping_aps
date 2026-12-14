@@ -47,12 +47,14 @@ check('项目读回正确', row['project'] == '项目A')
 # 导出表头/值顺序：序号、项目、提出日期 …
 xlsx = exc.build_export_xlsx([dict(row, seq=1)])
 head, raw, recs = exc.parse_xlsx(xlsx)
-check('导出表头 序号+14字段且项目在提出前',
-      head[:3] == ['序号', '项目', '提出日期'] and len(head) == 15)
+check('导出表头 序号+字段+记录ID，项目在提出前',
+      head[:3] == ['序号', '项目', '提出日期'] and head[-1] == '记录ID'
+      and len(head) == 1 + len(exc.FIELDS) + 1)
 check('导出值顺序对齐表头', raw[0][1] == '项目A' and recs[0]['项目'] == '项目A')
 tpl = exc.build_template_xlsx(c)
 theads, _, _ = exc.parse_xlsx(tpl)
-check('导入模板含项目列且零数据行', theads[:3] == ['序号', '项目', '提出日期'] and len(theads) == 15)
+check('导入模板含项目列且零数据行', theads[:3] == ['序号', '项目', '提出日期']
+      and len(theads) == 1 + len(exc.FIELDS))
 
 # 导出→改项目→重新导入更新（定位列 管段号+解决人 不变）
 changed = dict(recs[0], **{'项目': '项目B'})
