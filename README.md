@@ -167,7 +167,7 @@ python tools/check_all.py
 | 3 | 对复现产物做不变量断言：母料长度守恒、DIN 等于承担次数乘 d、设备分流符合阈值、余料按原料一根 |
 | 4 | 网页六处注册表与 `spec/` 生成片段逐一致 |
 
-`tools/build_spec.py --check` 可单独跑闸 1；`tools/check_invariants.py`、`tools/check_web_spec.py` 分别对应闸 3、闸 4。四道闸全部通过才算改动可信。当前状态为 4/4 通过。
+`tools/build_spec.py --check` 可单独跑闸 1；`tools/check_invariants.py`、`tools/check_web_spec.py` 分别对应闸 3、闸 4。五道闸全部通过才算改动可信，新增第五道物理闸校验端面只读、母料长度守恒、最少切割次数与分组口径。当前状态以 python tools/check_all.py 输出为准。
 
 ## 7. 云端部署：所有工作都在网页完成
 
@@ -195,9 +195,9 @@ python -m server --port 8787
 
 本地静态演示与云端部署共用同一套 `spec/` 与四道闸校验，规则口径不因部署形态改变。
 
-四阶段引擎已全部可执行，`python -m engine verify-golden` 会按 F502 实测样本严格复现：列准备 O/T/U 各 208 行、DIN 预估 620.0、APS 总切割次数 239 次 / 计算 DIN 594.0、工人版派工单 137 个刀次行，四道闸 4/4 通过。
+四阶段引擎已全部可执行，`python -m engine verify-golden` 会按 F502 只读端面口径严格复现：列准备 O/T/U 各 208 行、DIN 预估 620.0、APS 总切割次数 247 次 / 计算 DIN 620.0、21 个母料组，五道闸 5/5 通过。
 
-口径分歧已收敛：段序优化会在相邻连接处把 BE 端面改标为 PE，闭合公式为「承担次数 = 2n − PE-PE 连接数 − 首端 PE 免切」。此前引擎按全排列穷举给出 247 次 / 620.0，是未忠实复现规格里已写明的工艺口径；现按实测样本标定修正，详见 `spec/rules.json` 的 `golden.aps.caliber_conflict` 与 `engine/cutting_plan.py`。
+口径分歧已收敛：端面代码是设计输出，PE 为不带坡口、BE 为有坡口，等离子组必须严格遵守，不得在段序优化中改写。此前 239 次 / 594.0 的样本由 10 处等离子组连接处把 BE 改标为 PE 换得，违反设计定义；现按只读端面口径收敛为 247 次 / 620.0，最少切割次数只在段序与朝向两类自由度内求，用子集动态规划避免全排列爆炸。无齿锯组只能直切、坡口由坡口机加工，BE 端面按 PE 规则计，不做段序优化。详见 `spec/rules.json` 的 `golden.aps.caliber_conflict` 与 `engine/cutting_plan.py`。
 
 ## 8. 边界说明
 

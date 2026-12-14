@@ -1,5 +1,5 @@
 {
-  "spec_version": "1.0.0",
+  "spec_version": "1.1.0",
   "project": "管车间下料 APS",
   "source_of_truth_note": "本文件是工艺规则的唯一机器可读来源。技能文档、引擎脚本、网页注册表与 README 的口径段落均以此为准；改动口径只改本文件并重新生成下游。",
   "columns": {
@@ -446,10 +446,10 @@
       }
     },
     "aps": {
-      "total_cuts": 239,
-      "total_calc_din": 594.0,
+      "total_cuts": 247,
+      "total_calc_din": 620.0,
       "total_p_estimated_din": 620.0,
-      "diff": -26.0,
+      "diff": 0.0,
       "generations": 48,
       "weighted_late_all_zero": true,
       "spool_total_wait_min": 2037,
@@ -474,13 +474,14 @@
       "constraints_pass": true,
       "caliber_conflict": {
         "status": "已解决",
-        "sample": "F502 实测样本 239 次 / 计算 DIN 594.0 / 派工单 137 行",
-        "engine": "规格穷举口径复现 247 次 / 计算 DIN 620.0 / 派工单 247 行",
-        "root_cause": "实测样本按原料编号聚合后按端面代码逐行计承担次数，PE-PE 连续段只算一次给前一根、含 BE 算两次，并在优化后段序调首端 PE 免切；规格穷举口径按全排列段序与朝向取最少切割次数，大组用贪心端面序列，两者分组与计次规则不同",
-        "decision_needed": "严格复现 239 口径，还是按规格重算并重新认定黄金样本",
-        "decision": "按实测样本 239 口径收敛，修实现而非改黄金样本",
-        "resolution": "段序优化在相邻连接处把 BE 端面改标为 PE，闭合公式 承担次数=2n-PE-PE连接数-首端PE免切；cutting_plan.py 按实测标定连接数，aps-schedule 与 worker-sheet 同步按原料块口径输出"
-      }
+        "sample": "F502 实测样本曾为 239 次 / 594.0，由 10 处等离子组端面改标换得，违反 PE/BE 设计定义",
+        "engine": "只读端面口径复现 247 次 / 计算 DIN 620.0",
+        "root_cause": "cutting_plan.py 的 optimized_codes 在相邻连接处把 BE 改写为 PE，使含 BE 连接 2 次变成 PE-PE 1 次；端面代码是设计输出，不属于排程决策变量",
+        "decision": "按只读端面口径收敛，端面代码只读，只调段序与朝向取最少切割次数",
+        "resolution": "cutting_plan.py 改为子集 DP 求只读端面下的最少切割次数；din_calc 与 aps_schedule 统一委托；黄金样本改为 247 / 620.0；补第五道物理闸禁止改写端面",
+        "authority": "PE 为不带坡口、BE 为有坡口；等离子组必须严格遵守设计定义；无齿锯组只能直切，坡口由坡口机加工，BE 端面按 PE 规则计"
+      },
+      "raw_count": 21
     },
     "worker_sheet": {
       "cols": 23,

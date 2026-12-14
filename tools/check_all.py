@@ -41,7 +41,12 @@ def main():
     last = [l for l in out.strip().splitlines() if l.startswith(('OK', 'FAIL', 'ERR'))]
     results.append(('闸4 口径一致性', rc, last[-1] if last else '无输出'))
 
-    print('=== 准确性四道闸 ===')
+    # 闸 5：物理闸（端面只读、长度守恒、最少切割次数、分组口径）
+    rc, out = run([PY, 'tools/check_physical.py'], '物理闸')
+    last = [l for l in out.strip().splitlines() if l.startswith(('OK', 'FAIL', 'ERR'))]
+    results.append(('闸5 物理闸', rc, last[-1] if last else '无输出'))
+
+    print('=== 准确性五道闸 ===')
     for name, rc, line in results:
         print('%s  %s  %s' % ('PASS' if rc == 0 else 'FAIL', name, line))
     bad = [r for r in results if r[1] != 0]

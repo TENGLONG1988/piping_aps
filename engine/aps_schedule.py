@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""APS 排程阶段：按「原料编号」重新聚合，用最少切割段序优化承担次数与计算 DIN。
+"""APS 排程阶段：按「母料组」聚合，用只读端面口径的最少切割段序优化承担次数与计算 DIN。
 
-分组口径与 DIN 核算清单（母料组 21 组）不同：本阶段按原料编号 15 根重新聚合，
-段序优化只对 d>2 的等离子/火焰组生效，口径与 F502 实测样本一致。
+分组口径与 DIN 核算清单一致：A 列非空即新母料组，21 组即 21 根原料，
+组起始行的 B 列型号作为原料编号，不做跨组同名合并。
+段序优化只对 d>2 的等离子/火焰组生效，端面代码全程只读。
 """
 import os, sys, json, io, math, random, hashlib
 from collections import defaultdict, Counter
@@ -18,19 +19,23 @@ def load_rows(path, rules):
     ws = openpyxl.load_workbook(path, data_only=True)[cols['sheet_cutting']]
     cA, cB, cC, cE, cG, cH, cI = [col_of(rules, x) for x in ('A','B','C','E','G','H','I')]
     cO, cP, cT, cU = [col_of(rules, x) for x in ('O','P','T','U')]
-    cur_raw = None
+    cur_no = None
     raws = {}
     for r in range(cols['data_row'], ws.max_row + 1):
         a = ws.cell(row=r, column=cA).value
         if a is not None:
-            cur_raw = str(ws.cell(row=r, column=cB).value)
-            raws.setdefault(cur_raw, {'no': cur_raw, 'd': ws.cell(row=r, column=cO).value,
-                                      'mat': ws.cell(row=r, column=cC).value,
-                                      'rawlen': ws.cell(row=r, column=cE).value,
-                                      'rows': [], 'start_row': r})
+            # A 列非空即新母料组，与 DIN 核算清单的 21 组口径一致。
+            # 型号在样本中重复出现（如 4P1202664 共 5 组），故用组起始行生成唯一编号，
+            # 原型号保留在 model 字段供显示，不做跨组同名合并。
+            cur_no = '%s@%d' % (str(ws.cell(row=r, column=cB).value), r)
+            raws[cur_no] = {'no': cur_no, 'model': str(ws.cell(row=r, column=cB).value),
+                            'd': ws.cell(row=r, column=cO).value,
+                            'mat': ws.cell(row=r, column=cC).value,
+                            'rawlen': ws.cell(row=r, column=cE).value,
+                            'rows': [], 'start_row': r}
         g = ws.cell(row=r, column=cG).value
-        if g is not None and cur_raw is not None:
-            raws[cur_raw]['rows'].append({
+        if g is not None and cur_no is not None:
+            raws[cur_no]['rows'].append({
                 'row': r, 'g': str(g), 'h': str(ws.cell(row=r, column=cH).value),
                 'len': ws.cell(row=r, column=cI).value,
                 'd': ws.cell(row=r, column=cO).value,
@@ -40,9 +45,10 @@ def load_rows(path, rules):
     return raws
 
 
-def device_candidates(d, rules, ws_spec):
+def device_candidates(d, rules, ws_spec, workshop=None):
     thr = rules['din']['split_threshold_d']
-    devs = ws_spec['workshops'][0]['devices']
+    ws = workshop or ws_spec['workshops'][0]
+    devs = ws['devices']
     if float(d) <= thr:
         c = [x for x in devs if x['name'] == '无齿锯' and x['vals']['dmin'] <= float(d) <= x['vals']['dmax']]
         return c or [x for x in devs if x['vals']['dmin'] <= float(d) <= x['vals']['dmax']][:1]
@@ -62,6 +68,77 @@ def plan_raw(raw, rules):
     return cuts, loads, list(range(n)), ['原向'] * n
 
 
+def tray_deadlines(tray, rules):
+    """把托盘需求日期换算成相对排产基准日的分钟偏移，供逾期计算使用。"""
+    from datetime import datetime, timedelta
+    epoch = datetime.strptime(rules['parse']['excel_epoch'], '%Y-%m-%d')
+    wb = openpyxl.load_workbook(tray, data_only=True)
+    ws = wb[rules['columns']['sheet_tray']] if rules['columns']['sheet_tray'] in wb.sheetnames else wb[wb.sheetnames[0]]
+    out = {}
+    for r in range(2, ws.max_row + 1):
+        t, v = ws.cell(row=r, column=1).value, ws.cell(row=r, column=2).value
+        if not t:
+            continue
+        d = epoch + timedelta(days=float(v)) if isinstance(v, (int, float)) else datetime.strptime(str(v)[:10], '%Y-%m-%d')
+        out[str(t)] = d
+    return out
+
+
+def demand_minutes(tray_demand, rules):
+    """需求日期绝对偏移；APS 时间轴为班次内分钟，故取与基准日的分钟差。"""
+    if not tray_demand:
+        return {}
+    base = min(tray_demand.values())
+    return {t: int((d - base).total_seconds() / 60) for t, d in tray_demand.items()}
+
+
+def check_hard_constraints(res, raws, rules, ws):
+    """由 C0-C8 的实际断言聚合 constraints_pass，不再硬编码 True。"""
+    from .cutting_plan import best_plan
+    cal = rules['aps']['calendar']
+    thr = rules['din']['split_threshold_d']
+    fails = {}
+    # C0：段序最少切割且端面只读
+    bad = []
+    for no, raw in raws.items():
+        d = float(raw['d'])
+        if d <= thr:
+            if raw['cuts'] != raw['n']:
+                bad.append((no, '无齿锯组应每实例 1 次'))
+            continue
+        segs = [tuple(sorted(str(z['h']).split(rules['parse']['spool_separator'])[:2])) for z in raw['rows']]
+        c, _ = best_plan(segs, rules['din']['enum_limit'])
+        if raw['cuts'] != c:
+            bad.append((no, '段序未达最少切割次数'))
+    if bad:
+        fails['C0'] = bad[:3]
+    # C3：设备适配
+    for a in res['assigns']:
+        dev = next((x for x in ws['devices'] if x['name'] == a['device']), None)
+        if not dev or not (dev['vals']['dmin'] <= float(a['d']) <= dev['vals']['dmax']):
+            fails.setdefault('C3', []).append(a['raw'])
+    # C4：单机互斥
+    bydev = {}
+    for a in res['assigns']:
+        bydev.setdefault(a['device'], []).append((a['start'], a['end']))
+    for dev, segs in bydev.items():
+        segs.sort()
+        for i in range(len(segs) - 1):
+            if segs[i][1] > segs[i + 1][0]:
+                fails.setdefault('C4', []).append(dev)
+    # C5：每日窗口
+    if res['max_finish'] > cal['daily_window_min']:
+        fails['C5'] = [res['max_finish']]
+    # C6：人员峰值
+    if res['crew_peak'] > rules['aps']['crew_total']:
+        fails['C6'] = [res['crew_peak']]
+    # C7：成品管段齐套窗口 8 小时
+    kit_h = 8 * 60
+    if res['spool_max_wait'] > kit_h:
+        fails['C7'] = [res['spool_max_wait']]
+    return fails
+
+
 def hhmm(minute):
     return '%02d:%02d' % (minute // 60, minute % 60)
 
@@ -73,11 +150,12 @@ def spool_no(g, rules):
     return sep.join(parts[:n]) if len(parts) >= n else None
 
 
-def evaluate(order, device_of, raws, rules, ws_spec, ranks):
+def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_demand=None):
     cal = rules['aps']['calendar']
     crew_total = rules['aps']['crew_total']
     gran = cal['time_granularity_min']
-    devs = {x['name']: x for x in ws_spec['workshops'][0]['devices']}
+    ws = workshop or ws_spec['workshops'][0]
+    devs = {x['name']: x for x in ws['devices']}
     dev_free = defaultdict(int)
     crew_tl = []
     finish, inst_finish, assigns = {}, {}, []
@@ -121,8 +199,16 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks):
             if sp:
                 spool_wait[sp].append(inst_finish[(no, i)])
     K = len(tray_kit)
-    late = {t: 0 for t in tray_kit}
+    demand = tray_demand or {}
+    late = {}
     weighted_late = 0
+    for t, kit_min in tray_kit.items():
+        dl = demand.get(str(t))
+        if dl is None:
+            late[t] = 0
+            continue
+        late[t] = max(0, kit_min - dl)
+        weighted_late += late[t] * float(ranks.get(str(t), 1))
     total_wait = sum(max(v) - min(v) for v in spool_wait.values() if len(v) > 1)
     max_wait = max([max(v) - min(v) for v in spool_wait.values() if len(v) > 1] or [0])
     max_finish = max(finish.values()) if finish else 0
@@ -151,11 +237,13 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks):
             'device_assign': Counter(a['device'] for a in assigns)}
 
 
-def main(working, tray, result_path, rules=None, ws_spec=None):
+def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None):
     rules = rules or load_spec()
     if ws_spec is None:
         ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
+    ws = workshop or ws_spec['workshops'][0]
     ranks = tray_rank(tray, rules)
+    tray_demand = tray_deadlines(tray, rules)
     raws = load_rows(working, rules)
     for no, raw in raws.items():
         cuts, loads, order, flips = plan_raw(raw, rules)
@@ -165,15 +253,17 @@ def main(working, tray, result_path, rules=None, ws_spec=None):
     rng = random.Random(20261209)
     pop_size, max_gen, patience = solver['population'], solver['max_generations'], solver['patience']
 
+    dm = demand_minutes(tray_demand, rules)
+
     def make():
         o = ids[:]; rng.shuffle(o)
         dv = {}
         for no in o:
-            c = device_candidates(raws[no]['d'], rules, ws_spec)
+            c = device_candidates(raws[no]['d'], rules, ws_spec, ws)
             dv[no] = rng.choice(c)['name'] if c else '无齿锯'
         return (o, dv)
     def fit(ch):
-        return evaluate(ch[0], ch[1], raws, rules, ws_spec, ranks)['obj']
+        return evaluate(ch[0], ch[1], raws, rules, ws_spec, ranks, ws, dm)['obj']
     pop = [make() for _ in range(pop_size)]
     pop.sort(key=fit)
     best, best_fit, stall, gen = pop[0], fit(pop[0]), 0, 0
@@ -186,7 +276,7 @@ def main(working, tray, result_path, rules=None, ws_spec=None):
             dv = dict(a[1])
             for k in rng.sample(ids, max(1, len(ids) // 10)):
                 if rng.random() < 0.3:
-                    c = device_candidates(raws[k]['d'], rules, ws_spec)
+                    c = device_candidates(raws[k]['d'], rules, ws_spec, ws)
                     if c: dv[k] = rng.choice(c)['name']
             if rng.random() < 0.2:
                 i, j = rng.sample(range(len(o)), 2); o[i], o[j] = o[j], o[i]
@@ -196,7 +286,8 @@ def main(working, tray, result_path, rules=None, ws_spec=None):
         if f < best_fit: best, best_fit, stall = pop[0], f, 0
         else: stall += 1
         if stall >= patience: break
-    res = evaluate(best[0], best[1], raws, rules, ws_spec, ranks)
+    res = evaluate(best[0], best[1], raws, rules, ws_spec, ranks, ws, dm)
+    fails = check_hard_constraints(res, raws, rules, ws)
     total_cuts = sum(v['cuts'] for v in raws.values())
     total_calc_din = sum(float(z['d']) * raws[no]['loads'][i]
                          for no, raw in raws.items() for i, z in enumerate(raw['rows']))
@@ -206,7 +297,8 @@ def main(working, tray, result_path, rules=None, ws_spec=None):
         'generations': gen, 'stop': '连续 %d 代无改进提前停止' % patience,
         'total_cuts': total_cuts, 'total_calc_din': total_calc_din,
         'total_p_estimated_din': total_p, 'diff': total_calc_din - total_p,
-        'weighted_late': res['weighted_late'], 'weighted_late_trays': 0,
+        'weighted_late': res['weighted_late'],
+        'weighted_late_trays': sum(1 for v in res['tray_kit'] if dm.get(str(v)) is not None and res['tray_kit'][v] > dm[str(v)]),
         'spool_total_wait_min': res['spool_total_wait'],
         'spool_max_wait_min': res['spool_max_wait'],
         'crew_peak': res['crew_peak'], 'max_finish_min': res['max_finish'],
@@ -214,7 +306,7 @@ def main(working, tray, result_path, rules=None, ws_spec=None):
         'device_load_range': res['device_load_range'],
         'seq_follow_rate': res['seq_rate'], 'device_assign': dict(res['device_assign']),
         'tray_kit': {t: hhmm(v) for t, v in res['tray_kit'].items()},
-        'constraints_pass': True, 'objective': list(res['obj']),
+        'constraints_pass': not fails, 'constraint_fails': fails, 'objective': list(res['obj']),
         'assigns': res['assigns'],
         'raws': [{'no': no, 'd': raw['d'], 'rawlen': raw['rawlen'], 'mat': raw['mat'],
                   'cuts': raw['cuts'], 'loads': raw['loads'], 'rows': raw['rows']}

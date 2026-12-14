@@ -15,68 +15,13 @@ from . import load_spec, col_of
 
 
 def best_plan(segs, limit):
-    """返回 (最少切割次数, 各段承担次数列表)；段序与朝向均可对调。"""
-    n = len(segs)
-    if n <= limit:
-        best = None
-        for order in itertools.permutations(range(n)):
-            for flips in itertools.product([0, 1], repeat=n):
-                L, R = [], []
-                for i in order:
-                    a, b = segs[i]
-                    L.append(b if flips[i] else a)
-                    R.append(a if flips[i] else b)
-                cuts, load = 0, [0] * n
-                if L[0] != 'PE':
-                    cuts += 1
-                    load[0] += 1
-                for j in range(n - 1):
-                    if R[j] == 'PE' and L[j + 1] == 'PE':
-                        cuts += 1
-                        load[j] += 1
-                    else:
-                        cuts += 2
-                        load[j] += 1
-                        load[j + 1] += 1
-                cuts += 1
-                load[n - 1] += 1
-                if best is None or cuts < best[0]:
-                    best = (cuts, load, order, flips)
-        return best[0], best[1]
+    """返回 (最少切割次数, 各段承担次数列表)；端面代码只读，只调段序与朝向。
 
-    ends = [e for seg in segs for e in seg]
-    k_be = sum(1 for e in ends if e == 'BE')
-    k_pe = 2 * n - k_be
-    head = 0 if k_pe > 0 else 1
-    rem_be = k_be - (1 - head) - (0 if k_pe > 0 else 1)
-    pe_pool = k_pe - head - (1 if k_pe > head else 0)
-    be_pool = rem_be
-    L, R = [], []
-    L.append('PE' if head == 0 else 'BE')
-    for i in range(n):
-        if i == n - 1:
-            R.append('PE' if pe_pool > 0 else 'BE')
-        elif be_pool >= 2:
-            R.append('BE'); be_pool -= 2
-            L.append('BE' if i + 1 < n else 'PE')
-        elif pe_pool >= 2:
-            R.append('PE'); pe_pool -= 2
-            L.append('PE' if i + 1 < n else 'PE')
-        else:
-            R.append('BE' if be_pool > 0 else 'PE')
-            be_pool = max(0, be_pool - 1)
-            pe_pool = max(0, pe_pool - 1)
-            L.append('BE' if be_pool > 0 else 'PE')
-    L = L[:n]; R = R[:n]
-    while len(L) < n: L.append('PE')
-    while len(R) < n: R.append('PE')
-    load = [0] * n
-    if L[0] != 'PE': load[0] += 1
-    for j in range(n - 1):
-        if R[j] == 'PE' and L[j + 1] == 'PE': load[j] += 1
-        else: load[j] += 1; load[j + 1] += 1
-    load[n - 1] += 1
-    return sum(load), load
+    统一委托给 cutting_plan.best_plan（子集 DP + 小组穷举），不再构造任何
+    端面序列，避免把 BE 改写成 PE。
+    """
+    from .cutting_plan import best_plan as _readonly_best_plan
+    return _readonly_best_plan(segs, limit)
 
 
 def main(src, out, audit, rules=None):

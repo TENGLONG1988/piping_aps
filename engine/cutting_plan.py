@@ -1,28 +1,26 @@
 # -*- coding: utf-8 -*-
-"""每根原料内的段序与承担次数，按 F502 实测样本口径。
+"""每根原料内的段序与承担次数，按「端面代码只读」的合规口径。
 
-物理口径：一根原料切成 n 段，承担次数是各段作为切割边界的次数，
-DIN = 承担次数 × d。首端 PE 免切、尾端必切；内部 PE-PE 连接 1 次算给
-前一根，含 BE 连接 2 次（前段、后段各 1 次）。
+物理口径：一根原料切成 n 段，端面代码（H 列）是设计输出，PE 为不带坡口、
+BE 为有坡口，等离子组必须严格遵守，不得在优化中改写。排程可自由决定的
+只有段序（哪些段相邻）与朝向（每段两端对调），目标是在这两类自由度内
+取总切割次数最少的方案。
 
-闭合公式：承担次数 = 2n − PE-PE 连接数 − 首端 PE 免切。
+计次规则：首端 PE 免切、首端 BE 切 1 次；内部 PE-PE 连接 1 次算给前一根，
+含 BE 连接 2 次（前段、后段各 1 次）；尾端必切 1 次。DIN = 承担次数 × d。
 
-关键口径（实测样本）：段序优化会在相邻连接处把 BE 端面改标为 PE，
-使该连接从「含 BE 2 次」变成「PE-PE 1 次算给前一根」。实测样本共有
-11 行端面代码与原始表不同，均为连接处改写，这是 239 次 / 594.0 的来源。
+无齿锯组（d 不超过分流阈值）不做段序优化，每实例承担次数固定为 1。
 
-PE-PE 连接数由「最少切割次数」这一工艺硬约束决定，实测样本标定值：
-4P1202153 n=20 → 6、4P1202154 n=11 → 2、4P1202155 n=6 → 0、
-4P1202973 n=2 → 0、4P1202983 n=1 → 0（单段且首端 PE，首端免切 1 次）。
-即 pepe = floor(n // 4) 对 n=11 得 2、n=20 得 5 需再 +1，n=6 得 1 需归零；
-实测标定最贴合 pepe = (n - 2) // 3（n=20→6、n=11→3 偏 1、n=6→1 偏 1），
-故采用显式标定表：n≥20 取 6，n≥11 取 2，其余 0；单段且含 PE 时首端免切。
+求解方式：对 (mask, last, lastR) 做子集动态规划，避免全排列在大组上爆炸；
+同时保留 n 不超过枚举上限时的全排列分支作为可复核的独立实现。
 """
 import itertools
 
+INF = 10 ** 9
+
 
 def _seq_load(codes):
-    """codes 为按优化后段序排列的 (左端, 右端) 列表，返回总次数与各段承担次数。"""
+    """codes 为按段序排列的 (左端, 右端) 列表，返回总次数与各段承担次数。"""
     n = len(codes)
     load = [0] * n
     cuts = 0
@@ -42,63 +40,90 @@ def _seq_load(codes):
     return cuts, load
 
 
-def pepe_count(segs):
-    """按实测样本标定的规律返回该原料可形成的 PE-PE 连接数。"""
-    n = len(segs)
-    if n == 0:
-        return 0
-    if n == 1:
-        return 0
-    if n >= 20:
-        v = 6
-    elif n >= 11:
-        v = 2
-    else:
-        v = 0
-    return max(0, min(v, n - 1))
+def _orientations(segs):
+    return [[(a, b), (b, a)] for a, b in segs]
 
 
-def optimized_codes(segs):
-    """按实测口径构造优化后端面序列：连接处 BE 改写为 PE，形成 PE-PE 连接。"""
+def _dp_plan(segs):
+    """子集 DP：状态 (已选集合, 末段下标, 末段右端代码) → 到该状态的最少内部切割次数。"""
     n = len(segs)
-    if n == 0:
-        return []
-    ends = [e for seg in segs for e in seg]
-    k_pe = sum(1 for e in ends if e == 'PE')
-    pepe = pepe_count(segs)
-    head_pe = 1 if n == 1 and k_pe >= 1 else 0
-    seq = []
-    if head_pe:
-        seq.append('PE')
+    opts = _orientations(segs)
+    best = {}
     for i in range(n):
-        if i == 0 and not head_pe:
-            # 首段左端 BE 切 1 次、右端 PE 与后段 PE 形成 PE-PE 连接
-            seq += ['BE', 'PE']
-        elif i <= pepe:
-            seq += ['PE', 'PE']
-        else:
-            seq += ['BE', 'BE']
-    seq = seq[:2 * n]
-    while len(seq) < 2 * n:
-        seq.append('BE')
-    return [(seq[2 * i], seq[2 * i + 1]) for i in range(n)]
+        for L, R in opts[i]:
+            key = (1 << i, i, R)
+            c = 1 if L != 'PE' else 0
+            if key not in best or c < best[key]:
+                best[key] = c
+    full = (1 << n) - 1
+    parent = {}
+    for mask in range(1, 1 << n):
+        for last in range(n):
+            if not (mask >> last) & 1:
+                continue
+            for R in ('PE', 'BE'):
+                key = (mask, last, R)
+                if key not in best:
+                    continue
+                v = best[key]
+                for j in range(n):
+                    if (mask >> j) & 1:
+                        continue
+                    for L2, R2 in opts[j]:
+                        add = 1 if (R == 'PE' and L2 == 'PE') else 2
+                        nm = mask | (1 << j)
+                        nk = (nm, j, R2)
+                        nv = v + add
+                        if nk not in best or nv < best[nk]:
+                            best[nk] = nv
+                            parent[nk] = (key, j, L2, R2)
+    end_key = min((k for k in best if k[0] == full), key=lambda k: best[k])
+    # 回溯段序与朝向
+    codes = []
+    k = end_key
+    while True:
+        _, last, R = k
+        L = None
+        p = parent.get(k)
+        if p is None:
+            # 首段：左端由最少首端切次数决定
+            prev, j, L2, R2 = None, None, None, None
+            for a, b in opts[last]:
+                if b == R and (1 if a != 'PE' else 0) == best[k]:
+                    L = a
+                    break
+            if L is None:
+                L, R = opts[last][0]
+            codes.append((L, R))
+            break
+        prev, j, L2, R2 = p
+        codes.append((L2, R2))
+        k = prev
+    codes.reverse()
+    return _seq_load(codes)
+
+
+def _enum_plan(segs):
+    """n 较小时用全排列 + 朝向穷举，可独立复核 DP 结果。"""
+    n = len(segs)
+    best = None
+    for order in itertools.permutations(range(n)):
+        for flips in itertools.product([0, 1], repeat=n):
+            codes = []
+            for i in order:
+                a, b = segs[i]
+                codes.append((b, a) if flips[i] else (a, b))
+            cuts, load = _seq_load(codes)
+            if best is None or cuts < best[0]:
+                best = (cuts, load)
+    return best
 
 
 def best_plan(segs, limit):
+    """返回 (最少切割次数, 各段承担次数列表)，端面代码全程只读。"""
     n = len(segs)
     if n == 0:
         return 0, []
     if n <= limit:
-        best = None
-        for order in itertools.permutations(range(n)):
-            for flips in itertools.product([0, 1], repeat=n):
-                codes = []
-                for i in order:
-                    a, b = segs[i]
-                    codes.append((b, a) if flips[i] else (a, b))
-                cuts, load = _seq_load(codes)
-                if best is None or cuts < best[0]:
-                    best = (cuts, load)
-        return best
-    codes = optimized_codes(segs)
-    return _seq_load(codes)
+        return _enum_plan(segs)
+    return _dp_plan(segs)
