@@ -31,7 +31,8 @@ const EXC = (function () {
     '解决人','要求完成日期','实际完成日期','进展','备注'];
   const REQUIRED = ['提出日期','提出人','管段号','异常大类','异常小类','异常描述','解决人','要求完成日期'];
   const ST = {rows:[],meta:{fields:[],cats:[],statuses:[]},sel:new Set(),selCell:null,
-    view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{},user:null};
+    view:'overview',cloud:false,who:'',timer:null,report:null,colFilter:{},user:null,
+    boardCat1:'',boardSolver:'',boardDays:14};
   const ROLE_NAMES = {admin:'管理员',editor:'编辑',viewer:'只读',pending:'待审批'};
 
   async function api(path, body) {
@@ -105,8 +106,12 @@ const EXC = (function () {
     ST.view = v;
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(n => n.classList.toggle('active', n.dataset.excView === v));
     document.querySelectorAll('#app-exception .view').forEach(s => s.classList.toggle('active', s.id === 'exc-view-' + v));
-    const titles = {overview:'异常概览',detail:'异常明细',rules:'填写设置'};
-    $('excViewTitle').textContent = titles[v] || v;
+    const titles = {overview:'异常看板',detail:'异常明细',rules:'填写设置'};
+    const title = titles[v] || v;
+    if ($('excViewTitle')) $('excViewTitle').textContent = title;
+    if ($('excCrumb')) $('excCrumb').textContent = '异常管理 / ' + title;
+    const bf = $('excBoardFilters');
+    if (bf) bf.style.display = v === 'overview' ? 'inline-flex' : 'none';
     if (v === 'overview') renderOverview();
     if (v === 'detail') renderGrid();
     if (v === 'rules') renderRules();
@@ -246,64 +251,169 @@ const EXC = (function () {
       !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k]))));
   }
 
-  /* ---------- 概览 ---------- */
+  /* ---------- 异常看板（与计划看板统一视觉语言与交互下钻） ---------- */
+  const EXC_COL_LABELS = {
+    raise_date:'提出日期', raiser:'提出人', pipe_no:'管段号', cat1:'异常大类',
+    cat2:'异常小类', descr:'异常描述', solver:'解决人', due_date:'要求完成日期',
+    status:'处理状态', done_date:'实际完成日期'
+  };
+
+  function drillToDetail(filters) {
+    ST.colFilter = {};
+    if (filters) {
+      Object.keys(filters).forEach(k => {
+        if (filters[k]) ST.colFilter[k] = new Set([String(filters[k])]);
+      });
+    }
+    switchExcView('detail');
+  }
+
+  function renderActiveFilters() {
+    const bar = $('excActiveFilters'); if (!bar) return;
+    const keys = Object.keys(ST.colFilter).filter(k => ST.colFilter[k] && ST.colFilter[k].size);
+    if (!keys.length) { bar.classList.remove('show'); bar.innerHTML = ''; return; }
+    bar.classList.add('show');
+    bar.innerHTML = '<span>当前下钻筛选：</span>' + keys.map(k =>
+      '<span class="af-tag">' + esc(EXC_COL_LABELS[k] || k) + '：' + esc([...ST.colFilter[k]].join('、')) + '</span>'
+    ).join('') + '<button type="button" class="btn" id="excClearFlt">清除筛选</button>';
+    const clr = $('excClearFlt');
+    if (clr) clr.addEventListener('click', () => { ST.colFilter = {}; renderGrid(); });
+  }
+
+  function renderBoardFilters() {
+    const cSel = $('excFilterCat1'), sSel = $('excFilterSolver');
+    if (!cSel || !sSel) return;
+    const all = ST.cloud ? ST.rows : [];
+    const cats = [...new Set(all.map(r => (r.cat1 || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
+    const solvers = [...new Set(all.map(r => (r.solver || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
+    cSel.innerHTML = '<option value="">全部大类</option>' + cats.map(c =>
+      '<option value="' + esc(c) + '"' + (c === ST.boardCat1 ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
+    sSel.innerHTML = '<option value="">全部解决人</option>' + solvers.map(sv =>
+      '<option value="' + esc(sv) + '"' + (sv === ST.boardSolver ? ' selected' : '') + '>' + esc(sv) + '</option>').join('');
+  }
+
   function renderOverview() {
-    const rows = ST.cloud ? ST.rows : [];
-    const cnt = s => rows.filter(r => r.status === s).length;
+    renderBoardFilters();
+    const tabs = $('excRangeTabs');
+    if (tabs) tabs.querySelectorAll('.seg-tab').forEach(b =>
+      b.classList.toggle('active', Number(b.dataset.days) === ST.boardDays));
+
+    const allRows = ST.cloud ? ST.rows : [];
+    const rows = allRows.filter(r =>
+      (!ST.boardCat1 || (r.cat1 || '').trim() === ST.boardCat1) &&
+      (!ST.boardSolver || (r.solver || '').trim() === ST.boardSolver));
+
+    const cnt = st => rows.filter(r => r.status === st).length;
+    const waitCnt = cnt('待处理'), lateCnt = cnt('已延期'), closedCnt = cnt('已关闭');
+    const closePct = rows.length ? (closedCnt / rows.length * 100).toFixed(1) + '%' : '—';
+    const closedDays = rows.filter(r => r.status === '已关闭' && r.solve_days !== '' && r.solve_days != null && !isNaN(Number(r.solve_days)))
+      .map(r => Number(r.solve_days));
+    const avgDays = closedDays.length ? (closedDays.reduce((a,b) => a+b, 0) / closedDays.length).toFixed(1) + ' 天' : '—';
+
     const cards = [
-      {l:'总数',v:rows.length},{l:'待处理',v:cnt('待处理')},
-      {l:'已延期',v:cnt('已延期')},{l:'已关闭',v:cnt('已关闭')},{l:'当前筛选行数',v:filtered().length}
+      {l:'待处理', v:waitCnt, sub:'点击直达待处理明细', tone:' accent', flt:{status:'待处理'}},
+      {l:'已延期', v:lateCnt, sub:lateCnt ? '超时未闭环需督办' : '当前无延期', tone:lateCnt > 0 ? ' danger' : ' ok', flt:{status:'已延期'}},
+      {l:'已关闭', v:closedCnt, sub:'闭环率 ' + closePct, tone:' ok', flt:{status:'已关闭'}},
+      {l:'平均解决周期', v:avgDays, sub:'基于 ' + closedDays.length + ' 条已关闭记录', tone:'', flt:{status:'已关闭'}},
+      {l:'异常总数', v:rows.length, sub:'当前筛选范围', tone:'', flt:null}
     ];
-    $('excCards').innerHTML = cards.map(c =>
-      '<div class="kpi' + (c.l === '待处理' ? ' accent' : '') + '"><div class="kpi-label">' + c.l +
-      '</div><div class="kpi-value">' + c.v + '</div></div>').join('');
-    // 各解决人堆积
-    const by = {};
-    rows.forEach(r => { const k = r.solver || '未指派'; by[k] = by[k] || {'待处理':0,'已关闭':0,'已延期':0}; by[k][r.status] = (by[k][r.status] || 0) + 1; });
-    const totOf = n => Object.values(by[n]).reduce((a,b)=>a+b,0);
-    const names = Object.keys(by).sort((a,b) => totOf(b)-totOf(a) || a.localeCompare(b,'zh')); // 总数多的排前面
-    const max = Math.max(1, ...names.map(n => Object.values(by[n]).reduce((a,b)=>a+b,0)));
-    const colors = {'待处理':'#2B7FFF','已关闭':'#00B42A','已延期':'#FF7D00'};
-    /* column-reverse 下 DOM 首段显示在柱底; 按已关闭->待处理->已延期生成, 视觉自上而下即: 已延期、待处理、已关闭 */
-    const segOrder = ['已关闭','待处理','已延期'];
-    $('excChartSolver').innerHTML = names.map(n => {
-      const v = by[n]; const tot = Object.values(v).reduce((a,b)=>a+b,0);
-      const segs = segOrder.filter(k => v[k] > 0).map(k => {
-        const h = Math.round(v[k]/max*150);
-        const num = h >= 16 ? v[k] : ''; // 段太矮放不下数字, 悬停 title 兜底
-        return '<div class="exc-bar-seg" style="height:' + h + 'px;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '">' + num + '</div>';
-      }).join('');
-      return '<div class="exc-bar-col"><div style="font-size:11px;color:#86909C">' + tot + '</div><div class="exc-bar-stack">' + segs + '</div><div class="exc-bar-label">' + esc(n) + '</div></div>';
-    }).join('') || '<div class="panel-note">暂无数据</div>';
-    $('excLegendSolver').innerHTML = ['已延期','待处理','已关闭'].map(k => '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
-    $('excSolverSum').textContent = names.length + ' 位解决人';
-    // 近 14 天趋势
-    const days = []; const today = new Date();
-    for (let i = 13; i >= 0; i--) { const d = new Date(today); d.setDate(d.getDate()-i); days.push(d.toISOString().slice(0,10)); }
-    const news = days.map(d => rows.filter(r => (r.raise_date||'').slice(0,10) === d).length);
-    const closes = days.map(d => rows.filter(r => (r.done_date||'').slice(0,10) === d).length);
+    $('excCards').innerHTML = cards.map((c, idx) =>
+      '<div class="kpi clickable' + c.tone + '" data-exc-kpi="' + idx + '">' +
+        '<div class="kpi-label">' + esc(c.l) + '</div>' +
+        '<div class="kpi-value">' + esc(c.v) + '</div>' +
+        '<div class="kpi-sub">' + esc(c.sub) + '</div>' +
+      '</div>').join('');
+    $('excCards').querySelectorAll('[data-exc-kpi]').forEach(el => el.addEventListener('click', () => {
+      const c = cards[Number(el.dataset.excKpi)];
+      drillToDetail(c && c.flt ? c.flt : null);
+    }));
+
+    // 1. 近 N 天提出与关闭趋势（与计划看板同款）
+    const days = [];
+    const today = new Date();
+    const pad = x => String(x).padStart(2, '0');
+    for (let i = ST.boardDays - 1; i >= 0; i--) {
+      const d = new Date(today); d.setDate(d.getDate() - i);
+      days.push(d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()));
+    }
+    const news = days.map(d => rows.filter(r => (r.raise_date || '').slice(0, 10) === d).length);
+    const closes = days.map(d => rows.filter(r => (r.done_date || '').slice(0, 10) === d).length);
     const m = Math.max(1, ...news, ...closes);
-    $('excChartTrend').innerHTML = days.map((d,i) =>
-      '<div class="exc-bar-col" title="' + d + ' 提出' + news[i] + ' 关闭' + closes[i] + '">' +
-      '<div style="display:flex;gap:2px;align-items:flex-end;height:150px">' +
-      '<div style="width:12px;height:' + (news[i]/m*140) + 'px;background:#2B7FFF;border-radius:3px 3px 0 0"></div>' +
-      '<div style="width:12px;height:' + (closes[i]/m*140) + 'px;background:#00B42A;border-radius:3px 3px 0 0"></div></div>' +
-      '<div class="exc-bar-label">' + d.slice(5) + '</div></div>').join('');
-    $('excRange').textContent = days[0] + ' 至 ' + days[13];
-    $('excChartSum').textContent = '14 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
-    /* 分布图: 大类/小类/描述, 横向条形, 从多到少 */
-    const hbar = (el, items, color, sumEl) => {
-      const mx = Math.max(1, ...items.map(i => i.v));
-      $(el).innerHTML = items.length ? items.map(i =>
-        '<div class="exc-hbar-row"><div class="exc-hbar-name" title="' + esc(i.k) + '">' + esc(i.k) + '</div>' +
-        '<div class="exc-hbar-track"><div class="exc-hbar-fill" style="width:' + (i.v/mx*100) + '%;background:' + color + '"></div></div>' +
+    const tTitle = $('excTrendTitle');
+    if (tTitle) tTitle.textContent = '近 ' + ST.boardDays + ' 天异常提出与关闭趋势';
+    $('excChartTrend').innerHTML = days.map((d, i) =>
+      '<div class="exc-bar-col" style="cursor:pointer" data-exc-day="' + esc(d) + '" title="' + d + ' 提出 ' + news[i] + ' / 关闭 ' + closes[i] + '（点击查看当日提出明细）">' +
+        '<div class="trend-rate">' + (news[i] || closes[i] ? (news[i] + '/' + closes[i]) : '·') + '</div>' +
+        '<div class="trend-bars">' +
+          '<div class="trend-bar" style="height:' + (news[i] / m * 128) + 'px;background:var(--blue)"></div>' +
+          '<div class="trend-bar" style="height:' + (closes[i] / m * 128) + 'px;background:var(--green)"></div>' +
+        '</div>' +
+        '<div class="exc-bar-label">' + d.slice(5) + '</div>' +
+      '</div>').join('');
+    $('excChartTrend').querySelectorAll('[data-exc-day]').forEach(el => el.addEventListener('click', () => {
+      drillToDetail({ raise_date: el.dataset.excDay });
+    }));
+    $('excRange').textContent = days[0] + ' 至 ' + days[days.length - 1];
+    $('excChartSum').textContent = ST.boardDays + ' 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
+
+    // 2. 各解决人处理负载排行（与计划看板各主管排行同款横向堆积条）
+    const by = {};
+    rows.forEach(r => {
+      const k = (r.solver || '').trim() || '未指派';
+      by[k] = by[k] || {'已关闭':0,'待处理':0,'已延期':0};
+      by[k][r.status] = (by[k][r.status] || 0) + 1;
+    });
+    const totOf = n => Object.values(by[n]).reduce((a,b) => a+b, 0);
+    const names = Object.keys(by).sort((a,b) => by[b]['已延期'] - by[a]['已延期'] || totOf(b) - totOf(a) || a.localeCompare(b, 'zh'));
+    const colors = {'已关闭':'var(--green)','待处理':'var(--blue)','已延期':'var(--orange)'};
+    const segOrder = ['已关闭','待处理','已延期'];
+    $('excChartSolver').innerHTML = names.length ? names.map(n => {
+      const v = by[n], tot = totOf(n);
+      const rate = tot ? Math.round(v['已关闭'] / tot * 100) + '%' : '—';
+      const segs = segOrder.filter(k => v[k] > 0).map(k =>
+        '<div class="rank-seg" style="width:' + (v[k] / tot * 100).toFixed(2) + '%;background:' + colors[k] + '" title="' + k + ' ' + v[k] + '"></div>'
+      ).join('');
+      return '<div class="rank-row" data-rank-solver="' + esc(n) + '" title="点击查看 ' + esc(n) + ' 明细">' +
+        '<div class="rank-top">' +
+          '<span class="rank-name"><span class="dm-avatar">' + esc(n.slice(0, 1)) + '</span>' + esc(n) +
+            (v['已延期'] ? ' <span class="exc-status late">延期 ' + v['已延期'] + '</span>' : '') +
+          '</span>' +
+          '<span class="rank-meta"><b>' + tot + '</b> 条 · 闭环 ' + rate + '</span>' +
+        '</div>' +
+        '<div class="rank-track">' + segs + '</div>' +
+      '</div>';
+    }).join('') : '<div class="panel-note">暂无异常数据</div>';
+    $('excChartSolver').querySelectorAll('[data-rank-solver]').forEach(el => el.addEventListener('click', () => {
+      const sv = el.dataset.rankSolver;
+      drillToDetail(sv === '未指派' ? null : { solver: sv });
+    }));
+    $('excLegendSolver').innerHTML = segOrder.map(k =>
+      '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
+    $('excSolverSum').textContent = names.length + ' 位解决人 · 点击行下钻明细';
+
+    // 3. 分布图: 大类 / 小类 / 高频描述 Top 10（统一色板 + 点击下钻）
+    const hbar = (el, items, color, sumEl, field, limit) => {
+      const list = limit ? items.slice(0, limit) : items;
+      const mx = Math.max(1, ...list.map(i => i.v));
+      $(el).innerHTML = list.length ? list.map(i =>
+        '<div class="exc-hbar-row clickable" data-hb-f="' + field + '" data-hb-v="' + esc(i.k) + '">' +
+        '<div class="exc-hbar-name" title="' + esc(i.k) + '">' + esc(i.k) + '</div>' +
+        '<div class="exc-hbar-track"><div class="exc-hbar-fill" style="width:' + (i.v / mx * 100) + '%;background:' + color + '"></div></div>' +
         '<div class="exc-hbar-val">' + i.v + '</div></div>').join('') : '<div class="panel-note">暂无数据</div>';
-      if (sumEl) $(sumEl).textContent = items.length + ' 类 / 共 ' + items.reduce((a,b)=>a+b.v,0) + ' 条';
+      $(el).querySelectorAll('[data-hb-f]').forEach(row => row.addEventListener('click', () => {
+        const val = row.dataset.hbV;
+        if (val && val !== '（空）') drillToDetail({ [row.dataset.hbF]: val });
+      }));
+      if (sumEl && $(sumEl)) $(sumEl).textContent = items.length + ' 类 · 共 ' + items.reduce((a,b)=>a+b.v,0) + ' 条';
     };
-    const dist = key => { const m = {}; rows.forEach(r => { const k = (r[key] || '').trim() || '（空）'; m[k] = (m[k]||0)+1; }); return Object.keys(m).map(k => ({k:k, v:m[k]})).sort((a,b) => b.v-a.v); };
-    hbar('excChartCat1', dist('cat1'), '#2B7FFF', 'excCat1Sum');
-    hbar('excChartCat2', dist('cat2'), '#14C9C9', 'excCat2Sum');
-    hbar('excChartDescr', dist('descr'), '#FF7D00');
+    const dist = key => {
+      const mp = {};
+      rows.forEach(r => { const k = (r[key] || '').trim() || '（空）'; mp[k] = (mp[k] || 0) + 1; });
+      return Object.keys(mp).map(k => ({k, v:mp[k]})).sort((a,b) => b.v - a.v);
+    };
+    hbar('excChartCat1', dist('cat1'), 'var(--blue)', 'excCat1Sum', 'cat1');
+    hbar('excChartCat2', dist('cat2'), 'var(--cyan)', 'excCat2Sum', 'cat2');
+    hbar('excChartDescr', dist('descr'), 'var(--orange)', 'excDescrSum', 'descr', 10);
   }
   async function renderAdminPanel() {
     const el = $('authAdmin'); if (!el) return;
@@ -476,6 +586,7 @@ const EXC = (function () {
   }
   window.addEventListener('resize', fitGridHeight);
   function renderGrid() {
+    renderActiveFilters();
     const el = $('excGrid'); if (!el) return;
     const rows = filtered();
     const fltMark = k => ST.colFilter[k] && ST.colFilter[k].size
@@ -799,6 +910,14 @@ const EXC = (function () {
         setTimeout(() => { const t = $('excPaste'); if (t) { navigator.clipboard.readText().then(x => { t.value = x; }); } }, 60);
       }
     });
+    const cSel = $('excFilterCat1'), sSel = $('excFilterSolver');
+    if (cSel) cSel.addEventListener('change', () => { ST.boardCat1 = cSel.value; renderOverview(); });
+    if (sSel) sSel.addEventListener('change', () => { ST.boardSolver = sSel.value; renderOverview(); });
+    const rTabs = $('excRangeTabs');
+    if (rTabs) rTabs.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
+      ST.boardDays = Number(b.dataset.days) || 14;
+      renderOverview();
+    }));
     const mask = $('excMask');
     if (mask) mask.addEventListener('click', e => { if (e.target === mask) closeModal(); });
   }
