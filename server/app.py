@@ -1090,14 +1090,14 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
 
         try:
             if stage == 'column-prep':
-                xlsx_uploads = [os.path.join(imp, fn) for fn in sorted(os.listdir(imp))
-                                if fn.lower().endswith('.xlsx') and '托盘' not in fn] if os.path.isdir(imp) else []
-                xls_uploads = [os.path.join(imp, fn) for fn in sorted(os.listdir(imp))
-                               if fn.lower().endswith('.xls') and '托盘' not in fn] if os.path.isdir(imp) else []
-                if xlsx_uploads:
-                    src = xlsx_uploads[0]
-                elif xls_uploads:
-                    return self.send_json({'error': '暂不支持旧版 .xls 二进制格式，请先另存为 .xlsx 后再导入运行'}, 400)
+                uploads = [os.path.join(imp, fn) for fn in os.listdir(imp)
+                           if (fn.lower().endswith('.xlsx') or fn.lower().endswith('.xls')) and '托盘' not in fn] if os.path.isdir(imp) else []
+                uploads.sort(key=lambda fp: (os.path.getmtime(fp), os.path.basename(fp)), reverse=True)
+                if uploads:
+                    latest = uploads[0]
+                    if latest.lower().endswith('.xls'):
+                        return self.send_json({'error': '暂不支持旧版 .xls 二进制格式，请先另存为 .xlsx 后再导入运行'}, 400)
+                    src = latest
                 else:
                     src = default_of('F502套料清单J001_列已准备.xlsx')
                 if not os.path.isfile(src):
@@ -1117,7 +1117,7 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                 src = os.path.join(work, 'DIN已计算.xlsx')
                 if not os.path.isfile(src): src = default_of('F502套料清单J001_DIN已计算_直切口径.xlsx')
                 dst = os.path.join(work, 'aps_result.json')
-                aps_schedule.main(src, tray, dst, rules=rules)
+                aps_schedule.main(src, tray, dst, rules=rules, batch_name=batch)
                 files = [dst]
             else:
                 src = os.path.join(work, 'aps_result.json')
