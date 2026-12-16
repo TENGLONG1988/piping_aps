@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Python dependencies
+        run: pip install --no-cache-dir openpyxl==3.1.5 xlrd==2.0.1
+
+      - name: Check frontend JavaScript syntax
+        run: |
+          for f in aps_web/cloud.js aps_web/app.js aps_web/exc.js aps_web/plan.js aps_web/todo.js aps_web/ui_pro.js; do
+            node --check "$f"
+          done
+
+      - name: Run 5 accuracy & caliber gates
+        run: python3 tools/check_all.py
+
+      - name: Run all automated test suites
+        run: |
+          for t in tools/test_*.py; do
+            echo "=== Running $t ==="
+            python3 "$t"
+          done

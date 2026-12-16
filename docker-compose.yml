@@ -1,0 +1,41 @@
+services:
+  piping-aps:
+    build: .
+    container_name: piping-aps
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      APS_DATA_DIR: /data
+      APS_COOKIE_SECURE: "${APS_COOKIE_SECURE:-0}"
+      APS_ADMIN_PASSWORD: "${APS_ADMIN_PASSWORD:-}"
+      APS_ACCESS_LOG: stdout
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  aps-backup:
+    build: .
+    container_name: piping-aps-backup
+    restart: unless-stopped
+    depends_on:
+      - piping-aps
+    environment:
+      APS_DATA_DIR: /data
+      APS_BACKUP_INTERVAL_SEC: "${APS_BACKUP_INTERVAL_SEC:-3600}"
+      APS_BACKUP_KEEP: "${APS_BACKUP_KEEP:-168}"
+    volumes:
+      - ./data:/data
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        while true; do
+          python3 /app/tools/db_backup.py backup --keep "$${APS_BACKUP_KEEP}" || true
+          sleep "$${APS_BACKUP_INTERVAL_SEC}"
+        done

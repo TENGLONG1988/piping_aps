@@ -170,6 +170,50 @@ def main():
         st, d2, _ = _req(port, 'GET', '/api/dashboard?batch=' + batch, cookie=cookie)
         assert d2['view']['汇总']['原料数'] == 20, d2['view']['汇总']
         assert d2['view']['汇总']['已冻结母料数'] == 1, d2['view']['汇总']
+        # 6. Verify 原料级排程 for Gantt chart & Cmd+K
+        raw_sched = d2['view'].get('原料级排程') or []
+        assert len(raw_sched) == 20, len(raw_sched)
+        for col in ('原料编号', '设备', '托盘号', '开始', '结束', '总计算DIN', '优化后段序'):
+            assert col in raw_sched[0], (col, raw_sched[0])
+
+        # 7. Verify frontend pipe-format device param override (dev_small|count=0) + reroute + reset
+        st, jp, _ = _req(port, 'POST', '/api/params', {
+            'batch': batch, 'workshop': 'ws_carbon', 'values': {'dev_small|count': 0}
+        }, cookie=cookie)
+        assert st == 200 and jp['ok'], (st, jp)
+        # With dev_small disabled and dev_flame dmin=4, d=3 raw must be rejected by C3
+        st_err, j_err, _ = _req(port, 'POST', '/api/run', {'batch': batch, 'stage': 'aps-schedule'}, cookie=cookie)
+        assert st_err in (400, 500) and '无可用适配设备' in str(j_err.get('error') or ''), (st_err, j_err)
+        # Lower dev_flame dmin to 3 so all plasma/flame raws reroute away from disabled dev_small
+        st, jp2, _ = _req(port, 'POST', '/api/params', {
+            'batch': batch, 'workshop': 'ws_carbon', 'values': {'dev_small|count': 0, 'dev_flame|dmin': 3}
+        }, cookie=cookie)
+        assert st == 200 and jp2['ok'], (st, jp2)
+        st, jr2, _ = _req(port, 'POST', '/api/run', {'batch': batch, 'stage': 'aps-schedule'}, cookie=cookie)
+        assert st == 200 and jr2['ok'], (st, jr2)
+        st, d3, _ = _req(port, 'GET', '/api/dashboard?batch=' + batch, cookie=cookie)
+        devs_used = {x['设备'] for x in d3['view']['设备负荷']}
+        assert '小相贯线切割机' not in devs_used, devs_used
+        st, jrst, _ = _req(port, 'POST', '/api/params', {
+            'batch': batch, 'workshop': 'ws_carbon', 'reset': True
+        }, cookie=cookie)
+        assert st == 200 and jrst.get('reset') is True, (st, jrst)
+        st, p_after, _ = _req(port, 'GET', '/api/params?workshop=ws_carbon', cookie=cookie)
+        assert st == 200 and p_after == {}, (st, p_after)
+
+        # 8. Verify ZIP deliverables bundle download
+        import io, zipfile, urllib.request
+        req = urllib.request.Request(
+            'http://127.0.0.1:%d/api/deliverables/zip?batch=%s' % (port, batch),
+            headers={'Cookie': cookie},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            assert resp.status == 200
+            assert 'application/zip' in (resp.headers.get('Content-Type') or '')
+            zdata = resp.read()
+        with zipfile.ZipFile(io.BytesIO(zdata), 'r') as zf:
+            names = zf.namelist()
+            assert 'aps_result.json' in names and '工人版派工单.xlsx' in names, names
 
         httpd.shutdown()
         print('ALL ENGINEERING CLOSURE TESTS PASSED!')

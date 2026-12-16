@@ -137,6 +137,10 @@ function saveParamsCloud(values) {
   if (!cloudAvailable()) return Promise.resolve();
   return api('POST', '/params', { batch: CLOUD.batch, workshop: state.activeWorkshop, values: values });
 }
+function resetParamsCloud() {
+  if (!cloudAvailable()) return Promise.resolve();
+  return api('POST', '/params', { batch: CLOUD.batch, workshop: state.activeWorkshop, reset: true });
+}
 /* 原始表导入：云端上传文件并返回存储路径 */
 function importFile(source, file) {
   if (!cloudAvailable()) return Promise.resolve(null);
@@ -154,10 +158,13 @@ function runStage(stage, opts) {
   if (!cloudAvailable()) return Promise.reject(new Error('当前为本地演示，需部署到带后端的应用才能执行计算'));
   return api('POST', '/run', Object.assign({ batch: CLOUD.batch, stage: stage }, opts || {}));
 }
-/* 交付表清单 */
+/* 交付表清单与打包下载 */
 function deliverablesOf(stage) {
   if (!cloudAvailable()) return Promise.resolve(null);
   return api('GET', '/deliverables?batch=' + encodeURIComponent(CLOUD.batch || '') + '&stage=' + encodeURIComponent(stage || ''));
+}
+function deliverablesZipUrl(batch) {
+  return CLOUD.base + '/deliverables/zip?batch=' + encodeURIComponent(batch || CLOUD.batch || '');
 }
 /* 事件流水 */
 function addEventCloud(type, text) {
