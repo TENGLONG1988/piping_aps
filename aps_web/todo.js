@@ -1,4 +1,4 @@
-/* 我的待办工作台：按登录人汇总异常（主管=我，未完成）+ 计划（主管=我，未完成）。
+/* 我的待办工作台：按登录人汇总异常（解决人=我，未完成）+ 计划（主管=我，未完成）。
    数据口径由 server/todo.py 单一实现在服务端裁定；字段映射也由服务端下发（item.keys），
    前端只是「按服务端给的列名写回」，不自己猜哪条来源对应哪个列。
    写操作：
@@ -157,6 +157,13 @@
       return val ? '<span class="todo-ro" title="无「' + (it.kind === 'exc' ? '编辑明细' : '计划编辑') +
         '」权限，只读">' + esc(val) + '</span>' : '<span class="todo-na">—</span>';
     }
+    if (field === 'project' && ST.rules && ST.rules.project_enabled && (ST.rules.projects || []).length) {
+      const opts = (it.kind === 'exc' ? [''] : []).concat(ST.rules.projects);
+      if (val && opts.indexOf(val) < 0) opts.push(val);
+      return '<select class="todo-cell" data-kind="' + esc(it.kind) +
+        '" data-id="' + esc(it.id) + '" data-field="project" title="按项目号填写规范选择">' +
+        opts.map(o => '<option value="' + esc(o) + '"' + (o === val ? ' selected' : '') + '>' + esc(o || '（空）') + '</option>').join('') + '</select>';
+    }
     return '<input class="todo-cell" type="' + type + '" data-kind="' + esc(it.kind) +
       '" data-id="' + esc(it.id) + '" data-field="' + esc(field) + '" value="' + esc(val) + '"' +
       (type === 'date' ? '' : ' placeholder="点此填写"') + ' title="改完回车或点别处保存">';
@@ -237,7 +244,7 @@
       const it = findItem(b.dataset.kind, Number(b.dataset.id));
       if (it) openCatModal(it);
     }));
-    box.querySelectorAll('input.todo-cell').forEach(inp => {
+    box.querySelectorAll('.todo-cell').forEach(inp => {
       const old = inp.value;
       const restore = () => { inp.value = old; };
       inp.addEventListener('keydown', e => {
@@ -443,7 +450,7 @@
     const m = $('excMask'); if (m) m.classList.remove('active');
   }
   function refreshSelfName() {
-    // 转派走的是改「主管」，自己名下的待办会随之变化，重载即可
+    // 转派走的是改「解决人/主管」，自己名下的待办会随之变化，重载即可
     reload();
   }
 
