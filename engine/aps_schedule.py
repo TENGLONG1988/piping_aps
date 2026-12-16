@@ -58,7 +58,7 @@ def load_rows(path, rules):
                     'g': str(g), 'h': str(ws.cell(row=r, column=cH).value),
                     'len': ws.cell(row=r, column=cI).value,
                     'd': ws.cell(row=r, column=cO).value,
-                    'p': ws.cell(row=r, column=cP).value,
+                    'p': ws.cell(row=r, column=cP).value if inst_idx == 0 else 0,
                     'tray': ws.cell(row=r, column=cT).value,
                     'seq': ws.cell(row=r, column=cU).value})
     return {k: v for k, v in raws.items() if v['rows']}
@@ -290,7 +290,7 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
             'device_assign': Counter(a['device'] for a in assigns)}
 
 
-def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None):
+def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, batch_name=None):
     rules = rules or load_spec()
     if ws_spec is None:
         ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
@@ -364,7 +364,7 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None):
     total_p = sum(float(z['p'] or 0) for raw in raws.values() for z in raw['rows'])
     out = {
         'spec_version': rules['spec_version'], 'engine': solver['engine'],
-        'batch': os.path.splitext(os.path.basename(working))[0],
+        'batch': batch_name or os.path.splitext(os.path.basename(working))[0],
         'generations': gen, 'stop': '连续 %d 代无改进提前停止' % patience,
         'total_cuts': total_cuts, 'total_calc_din': total_calc_din,
         'total_p_estimated_din': total_p, 'diff': total_calc_din - total_p,
