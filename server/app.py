@@ -1090,10 +1090,18 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
 
         try:
             if stage == 'column-prep':
-                src = default_of('F502套料清单J001.xls')
-                x = default_of('F502套料清单J001_列已准备.xlsx')
-                if not os.path.isfile(src): src = x
-                if src.lower().endswith('.xls'): src = x
+                xlsx_uploads = [os.path.join(imp, fn) for fn in sorted(os.listdir(imp))
+                                if fn.lower().endswith('.xlsx') and '托盘' not in fn] if os.path.isdir(imp) else []
+                xls_uploads = [os.path.join(imp, fn) for fn in sorted(os.listdir(imp))
+                               if fn.lower().endswith('.xls') and '托盘' not in fn] if os.path.isdir(imp) else []
+                if xlsx_uploads:
+                    src = xlsx_uploads[0]
+                elif xls_uploads:
+                    return self.send_json({'error': '暂不支持旧版 .xls 二进制格式，请先另存为 .xlsx 后再导入运行'}, 400)
+                else:
+                    src = default_of('F502套料清单J001_列已准备.xlsx')
+                if not os.path.isfile(src):
+                    return self.send_json({'error': '未找到可用的套料清单 .xlsx 文件'}, 400)
                 dst = os.path.join(work, '列已准备.xlsx')
                 shutil.copyfile(src, dst)
                 column_prep.prepare(dst, tray, dst, rules)
