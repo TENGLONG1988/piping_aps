@@ -485,10 +485,10 @@
     },
     "worker_sheet": {
       "cols": 23,
-      "detail_rows": 137,
+      "detail_rows": 208,
       "device_sheets": 4,
       "sheets": 6,
-      "raw_remnant_count": 15
+      "raw_remnant_count": 21
     }
   }
 }
