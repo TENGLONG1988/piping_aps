@@ -170,7 +170,7 @@ def check_hard_constraints(res, raws, rules, ws):
     if res['crew_peak'] > rules['aps']['crew_total']:
         fails['C6'] = [res['crew_peak']]
     # C7：成品管段齐套窗口 8 小时
-    kit_h = 8 * 60
+    kit_h = int(round(float(rules.get('aps', {}).get('kit_window_h', 8)) * 60))
     if res['spool_max_wait'] > kit_h:
         fails['C7'] = [res['spool_max_wait']]
     return fails
@@ -277,7 +277,8 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
     # 硬约束惩罚 C5/C6/C7：置于字典序首位，确保 GA 优先收敛到可行解
     c5_pen = max(0, max_finish - cal['daily_window_min'])
     c6_pen = max(0, crew_peak - crew_total)
-    c7_pen = max(0, max_wait - 8 * 60)
+    kit_h = int(round(float(rules.get('aps', {}).get('kit_window_h', 8)) * 60))
+    c7_pen = max(0, max_wait - kit_h)
     hard_pen = c5_pen + c6_pen + c7_pen
 
     obj = (hard_pen, weighted_late, max(late.values() or [0]), total_wait, max_wait,

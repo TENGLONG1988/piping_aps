@@ -39,6 +39,48 @@ def _split_ends(h_val, sep, orient):
     return l_code, r_code
 
 
+def build_detail_rows(data, rules=None):
+    """从 aps_result.json 字典构建标准派工刀次行列表，供后端落库 detail_rows 与派工单复用。"""
+    rules = rules or load_spec()
+    sep = rules['parse']['spool_separator']
+    raws = {r['no']: r for r in (data.get('raws') or [])}
+    by_dev = defaultdict(list)
+    for a in (data.get('assigns') or []):
+        no = a['raw']
+        if no in raws:
+            by_dev[a['device']].append((no, a, raws[no]))
+    for dev in by_dev:
+        by_dev[dev].sort(key=lambda x: (x[1].get('start', 0), x[0]))
+    dev_order = ['无齿锯', '小相贯线切割机', '大相贯线切割机', '磁力火焰气割机']
+    ordered = [d for d in dev_order if d in by_dev] + [d for d in by_dev if d not in dev_order]
+    out = []
+    for dev in ordered:
+        saw = dev == '无齿锯'
+        for no, a, raw in by_dev.get(dev, []):
+            rows = raw.get('rows') or []
+            cut_order = raw.get('order') or list(range(len(rows)))
+            flips = raw.get('flips') or ['原向'] * len(rows)
+            p_start = _hhmm(a.get('start', 0))
+            p_end = _hhmm(a.get('end', 0))
+            for cut_idx, orig_idx in enumerate(cut_order):
+                z = rows[orig_idx]
+                orient = flips[cut_idx] if cut_idx < len(flips) else '原向'
+                l_code, r_code = _split_ends(z.get('h'), sep, orient)
+                ep = '%s / %s' % (endpoint_action(l_code, saw, rules), endpoint_action(r_code, saw, rules))
+                out.append({
+                    'device': dev,
+                    'raw_no': raw.get('model') or no,
+                    'cut_no': cut_idx + 1,
+                    'drawing': str(z.get('g') or ''),
+                    'seg_len': float(z.get('len') or 0),
+                    'endpoint': ep,
+                    'orient': orient,
+                    'plan_start': p_start,
+                    'plan_end': p_end,
+                })
+    return out
+
+
 def main(result_path, out_path, rules=None):
     rules = rules or load_spec()
     ws_rule = rules['worker_sheet']
