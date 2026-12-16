@@ -67,9 +67,9 @@ def main():
     check('t1仅edit/delete生效', p['edit'] and p['delete'] and not p['add'] and not p['import'] and not p['users'])
 
     # 逐接口验证: edit 允许, 其余 403 (先造一条明细)
-    st, j = api('/api/exc/create', {'rec': {'提出日期': '2026-12-11', '提出人': '测试', '管段号': 'T0-01',
+    st, j = api('/api/exc/create', {'rec': {'提出日期': '2026-12-11', '提出人': '测试一', '管段号': 'T0-01',
                  '异常大类': '人', '异常小类': '待图纸升版', '异常描述': '权限测试行',
-                 '解决人': '测试', '要求完成日期': '2026-12-20'}}, admin_op)
+                 '解决人': '测试一', '要求完成日期': '2026-12-20'}}, admin_op)
     check('管理员造测试行', st == 200 and j['ok'])
     st, j = api('/api/exc/list')
     row0 = j['rows'][0]
@@ -160,7 +160,7 @@ def main():
     pid_norm = j['row']['id']
 
     st, j = api('/api/plan/create', {'rec': {
-        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '李工',
+        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '测试一',
         '异常大类': '料', '异常小类': '未授权小类', '异常描述': '违反规范测试'
     }}, u1_op)
     check('计划异常小类受exc_rules规范拦截', st == 400 and '余振华' in j.get('error', ''))
@@ -304,7 +304,18 @@ def main():
     st, j = api('/api/exc/close', {'ids': [rid_other]}, u1_op)
     check('非管理员关他人待办403', st == 403 and '自己的待办' in j.get('error', ''), j)
     st, j = api('/api/exc/update', {'id': rid_other, 'patch': {'备注': '编辑权限内可改'}}, u1_op)
-    check('明细编辑按权限类目(非归属)放行', st == 200 and j['ok'])
+    check('非管理员编辑他人异常403', st == 403 and '无权修改他人异常' in j.get('error', ''), j)
+    st, j = api('/api/exc/update', {'id': rid_mine, 'patch': {'主管': '别人'}}, u1_op)
+    check('非提出人主管不可改派处理主管403', st == 403 and '仅提出人或管理员' in j.get('error', ''), j)
+    st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['add', 'edit', 'close', 'plan_edit']}, admin_op)
+    own_raised = {k: v for k, v in own.items() if k != '解决人'}
+    own_raised.update({'管段号': 'RAISE-SELF', '提出人': '测试一', '主管': '别人'})
+    st, j = api('/api/exc/create', {'rec': own_raised}, u1_op)
+    check('提出人可任命他人为处理主管200', st == 200 and j['ok'], j)
+    rid_raised = [r['id'] for r in (api('/api/exc/list?q=RAISE-SELF')[1] or {}).get('rows', [])][0]
+    st, j = api('/api/exc/update', {'id': rid_raised, 'patch': {'主管': '王五'}}, u1_op)
+    check('提出人可修改自提异常的处理主管200', st == 200 and j['ok'], j)
+    api('/api/exc/delete', {'ids': [rid_raised]}, admin_op)
     st, j = api('/api/exc/close', {'ids': [rid_mine]}, u1_op)
     check('非管理员关自己待办200', st == 200 and j['ok'])
 

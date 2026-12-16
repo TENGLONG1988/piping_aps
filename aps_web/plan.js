@@ -848,7 +848,7 @@ const PLAN = (function () {
   function showImportResult(j) {
     ST.report = j.report || null;
     const fails = j.failed || [];
-    let html = '<div>新增 <b>' + (j.added || 0) + '</b> 行；更新 <b>' + (j.updated || 0) + '</b> 行；自动转入异常 <b>' + (j.synced_exc || 0) + '</b> 条；失败 <b>' + fails.length + '</b> 行。</div>';
+    let html = '<div>新增 <b>' + (j.added || 0) + '</b> 行；更新 <b>' + (j.updated || 0) + '</b> 行；' + ((j.skipped || 0) ? ('跳过他人未改动 <b>' + j.skipped + '</b> 行；') : '') + '自动转入异常 <b>' + (j.synced_exc || 0) + '</b> 条；失败 <b>' + fails.length + '</b> 行。</div>';
     if (fails.length) {
       html += '<div class="exc-fail-list">' + fails.map(f =>
         '<div>第 ' + f.row + ' 行 ' + esc(f.pipe_no || '') + '：' + esc((f.errs || []).join('、')) + '</div>').join('') + '</div>';
@@ -907,7 +907,7 @@ const PLAN = (function () {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入计划';
     $('excModalBody').innerHTML =
       '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的区域粘贴到下方（制表符分隔）。表头支持：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述。</div>' +
-      '<div class="panel-note" style="margin-bottom:8px">同一「管段号 + 主管」重复导入会更新该行其他列（空单元格保留原值），同批次内重复将报错。</div>' +
+      '<div class="panel-note" style="margin-bottom:8px">同一「管段号 + 主管」重复导入会更新该行其他列（空单元格保留原值）；非管理员仅可新增/更新主管为本人的计划，未改动的他人行自动跳过。</div>' +
       '<label class="full">粘贴区域<textarea id="planPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planImportGo">导入</button>';
     $('planImportGo').onclick = async () => {
