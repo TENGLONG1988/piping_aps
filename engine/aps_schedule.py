@@ -389,7 +389,8 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
             'machine_assign': Counter(a['machine'] for a in assigns)}
 
 
-def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, batch_name=None):
+def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, batch_name=None,
+         frozen_raws=None):
     rules = rules or load_spec()
     if ws_spec is None:
         ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
@@ -399,6 +400,14 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
     raws = load_rows(working, rules)
     if not raws:
         raise ValueError('输入文件中没有可排程的母料组')
+    frozen_applied = []
+    if frozen_raws:
+        fset = set(str(x) for x in frozen_raws)
+        frozen_applied = sorted(no for no in raws.keys() if no in fset)
+        if frozen_applied:
+            raws = {no: r for no, r in raws.items() if no not in fset}
+            if not raws:
+                raise ValueError('当前批次所有母料均已完工报工，无需重新排程')
     for no, raw in raws.items():
         cuts, loads, cut_order, flips = plan_raw(raw, rules)
         raw.update({'cuts': cuts, 'loads': loads, 'order': cut_order,
@@ -491,6 +500,8 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
                   'cuts': raw['cuts'], 'loads': raw['loads'], 'order': raw['order'], 'flips': raw['flips'],
                   'rows': raw['rows']}
                  for no, raw in raws.items()],
+        'frozen_raws': frozen_applied,
+        'frozen_count': len(frozen_applied),
         'input_sha': sha_file(working),
     }
     os.makedirs(os.path.dirname(result_path) or '.', exist_ok=True)

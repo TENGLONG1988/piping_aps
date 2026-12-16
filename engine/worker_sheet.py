@@ -77,21 +77,35 @@ def build_detail_rows(data, rules=None):
             flips = raw.get('flips') or ['原向'] * len(rows)
             p_start = _hhmm(a.get('start', 0), daily_win)
             p_end = _hhmm(a.get('end', 0), daily_win)
+            mother_len = float(raw.get('rawlen') or 0)
+            remain = mother_len
+            mat_str = str(raw.get('mat') or '')
+            d_val = float(raw.get('d') or 0)
             for cut_idx, orig_idx in enumerate(cut_order):
                 z = rows[orig_idx]
+                seg_l = float(z.get('len') or 0)
+                remain = max(0.0, round(remain - seg_l, 2))
                 orient = flips[cut_idx] if cut_idx < len(flips) else '原向'
                 l_code, r_code = _split_ends(z.get('h'), sep, orient)
-                ep = '%s / %s' % (endpoint_action(l_code, saw, rules), endpoint_action(r_code, saw, rules))
+                l_act = endpoint_action(l_code, saw, rules)
+                r_act = endpoint_action(r_code, saw, rules)
+                ep = '%s / %s' % (l_act, r_act)
                 out.append({
                     'device': dev,
                     'raw_no': no,
                     'cut_no': cut_idx + 1,
                     'drawing': str(z.get('g') or ''),
-                    'seg_len': float(z.get('len') or 0),
+                    'seg_len': seg_l,
                     'endpoint': ep,
+                    'left_end': l_act,
+                    'right_end': r_act,
                     'orient': orient,
                     'plan_start': p_start,
                     'plan_end': p_end,
+                    'material': mat_str,
+                    'd': d_val,
+                    'mother_len': mother_len,
+                    'remain_len': remain,
                 })
     return out
 

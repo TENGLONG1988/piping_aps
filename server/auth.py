@@ -307,3 +307,14 @@ def change_password(c, email, old_pwd, new_pwd):
               (_hash(new_pwd, salt), salt, email))
     c.execute('DELETE FROM auth_sessions WHERE email=?', (email,))
     c.commit()
+
+
+def is_using_default_admin_password(c, email):
+    """检测预置管理员是否仍在使用默认初始口令 12345678（上线安全自检用）。"""
+    email = norm_email(email)
+    if email != ADMIN_EMAIL:
+        return False
+    row = c.execute('SELECT pwd_hash, salt FROM auth_users WHERE email=?', (email,)).fetchone()
+    if not row:
+        return False
+    return hmac.compare_digest(_hash('12345678', row['salt']), row['pwd_hash'])
