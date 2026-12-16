@@ -177,6 +177,13 @@ CREATE TABLE IF NOT EXISTS stage_runs(
 CREATE TABLE IF NOT EXISTS app_layout(
  k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at TEXT, updated_by TEXT);
 ''')
+    dr_cols = [r[1] for r in c.execute('PRAGMA table_info(detail_rows)')]
+    for col_name, col_type in (
+        ('material', 'TEXT'), ('d', 'REAL'), ('mother_len', 'REAL'),
+        ('left_end', 'TEXT'), ('right_end', 'TEXT'), ('remain_len', 'REAL'),
+    ):
+        if col_name not in dr_cols:
+            c.execute('ALTER TABLE detail_rows ADD COLUMN %s %s' % (col_name, col_type))
     if not c.execute('SELECT 1 FROM batches LIMIT 1').fetchone():
         c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?)',
                   ('F502-J001', 'F502 / J001', 'ws_carbon', 'active', '系统', now(), '1.0.0'))
@@ -400,12 +407,150 @@ def _sync_detail_rows(c, batch, result_path, rules):
     rows = worker_sheet.build_detail_rows(data, rules)
     c.execute('DELETE FROM detail_rows WHERE batch=?', (batch,))
     c.executemany(
-        'INSERT INTO detail_rows(batch,device,raw_no,cut_no,drawing,seg_len,endpoint,orient,plan_start,plan_end) '
-        'VALUES(?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO detail_rows(batch,device,raw_no,cut_no,drawing,seg_len,endpoint,orient,'
+        'plan_start,plan_end,material,d,mother_len,left_end,right_end,remain_len) '
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [(batch, r['device'], r['raw_no'], r['cut_no'], r['drawing'], r['seg_len'],
-          r['endpoint'], r['orient'], r['plan_start'], r['plan_end']) for r in rows],
+          r['endpoint'], r['orient'], r['plan_start'], r['plan_end'],
+          r.get('material', ''), r.get('d', 0), r.get('mother_len', 0),
+          r.get('left_end', ''), r.get('right_end', ''), r.get('remain_len', 0))
+         for r in rows],
     )
     return data, len(rows)
+
+
+def _completed_raws_of_batch(c, batch):
+    """返回该批次所有刀次均已报工的母料编号集合（用于班中滚动重排冻结已完成母料）。"""
+    drows = rows_of(c, 'SELECT device, raw_no, cut_no FROM detail_rows WHERE batch=?', (batch,))
+    if not drows:
+        return []
+    rep_keys = set(
+        r['rkey'] for r in rows_of(c, 'SELECT rkey FROM reports WHERE batch=?', (batch,))
+        if r.get('rkey')
+    )
+    if not rep_keys:
+        return []
+    by_raw = {}
+    for r in drows:
+        k = '%s|%s|%s' % (r['device'], r['raw_no'], r['cut_no'])
+        by_raw.setdefault(r['raw_no'], []).append(k)
+    return sorted(raw_no for raw_no, keys in by_raw.items() if keys and all(k in rep_keys for k in keys))
+
+
+_CONSTRAINT_DESC = [
+    ('C0', '切割次数下限与最小端面配对'),
+    ('C1', '母料单机整根加工不拆分'),
+    ('C2', '设备管径能力匹配'),
+    ('C3', '同管线/工序逻辑约束'),
+    ('C4', '同台设备作业时段不重叠'),
+    ('C5', '托盘齐套与时间窗口约束'),
+    ('C6', '作业窗口与加班上限约束'),
+    ('C7', '班组定员人数峰值约束'),
+    ('C8', '单根母料工时与产能核算口径'),
+]
+
+
+def _build_dashboard_view(batch, rules):
+    """从批次实时 aps_result.json 构建前端看板所需的汇总/设备负荷/托盘齐套/约束校验视图。"""
+    rp = os.path.join(STORAGE, 'work', batch, 'aps_result.json')
+    if not os.path.isfile(rp):
+        return None
+    try:
+        data = json.load(io.open(rp, encoding='utf-8'))
+    except Exception:
+        return None
+    raws = data.get('raws') or []
+    raw_map = {r['no']: r for r in raws}
+    assigns = data.get('assigns') or []
+    daily_win = int(rules.get('aps', {}).get('calendar', {}).get('daily_window_min', 660))
+    seg_cnt = sum(len(r.get('rows') or []) for r in raws)
+    summary = {
+        '原料数': len(raws),
+        '下料段实例数': seg_cnt,
+        '总切割次数': int(data.get('total_cuts') or 0),
+        '总计算DIN': round(float(data.get('total_calc_din') or 0), 2),
+        '总P预估DIN': round(float(data.get('total_p_estimated_din') or 0), 2),
+        '计算DIN与P合计差异': round(float(data.get('diff') or 0), 2),
+        '总加权逾期分钟': round(float(data.get('weighted_late') or 0), 1),
+        '加权逾期托盘数': int(data.get('weighted_late_trays') or 0),
+        '人员峰值': int(data.get('crew_peak') or 0),
+        '总加班分钟': round(float(data.get('overtime_total_min') or 0), 1),
+        '最大完工时间': str(data.get('max_finish') or ''),
+        '排程天数': int(data.get('days_used') or 1),
+        '已冻结母料数': int(data.get('frozen_count') or 0),
+    }
+    by_mach = {}
+    for a in assigns:
+        m = a.get('machine') or a.get('device') or ''
+        st = float(a.get('start') or 0)
+        ed = float(a.get('end') or 0)
+        dur = float(a.get('dur') or max(0.0, ed - st))
+        rec = by_mach.setdefault(m, {'dur': 0.0, 'raws': 0, 'din': 0.0, 'chg': 0, 'min_s': st, 'max_e': ed})
+        rec['dur'] += dur
+        rec['raws'] += 1
+        rec['min_s'] = min(rec['min_s'], st)
+        rec['max_e'] = max(rec['max_e'], ed)
+        if a.get('changeover'):
+            rec['chg'] += 1
+        r_obj = raw_map.get(a.get('raw'))
+        if r_obj:
+            loads = r_obj.get('loads') or []
+            for idx, z in enumerate(r_obj.get('rows') or []):
+                ld = loads[idx] if idx < len(loads) else 0
+                rec['din'] += float(z.get('d') or 0) * float(ld)
+    dev_load = []
+    for m, rec in sorted(by_mach.items()):
+        avail = max(1, daily_win * max(1, summary['排程天数']))
+        dev_load.append({
+            '设备': m,
+            '计划工时(分钟)': round(rec['dur'], 1),
+            '可用工时(分钟/日)': daily_win,
+            '利用率': round(rec['dur'] / avail, 4),
+            '原料数': rec['raws'],
+            '计算DIN合计': round(rec['din'], 2),
+            '换模次数': rec['chg'],
+            '并行时段': '%s ~ %s' % (
+                aps_schedule.hhmm(rec['min_s'], daily_win),
+                aps_schedule.hhmm(rec['max_e'], daily_win),
+            ),
+        })
+    tray_kit = data.get('tray_kit') or {}
+    tray_w = data.get('tray_weights') or {}
+    tray_rows = []
+    for t, kit_time in sorted(tray_kit.items(), key=lambda kv: (-int(tray_w.get(kv[0], 0)), kv[0])):
+        tray_rows.append({
+            '托盘号': t,
+            '权重': int(tray_w.get(t, 1)),
+            '需求时间': '-',
+            '齐套时间': kit_time,
+            '延误小时': 0,
+            '加权逾期分钟': 0,
+            '是否超齐套窗': '否',
+        })
+    fails = data.get('constraint_fails') or []
+    fail_map = {}
+    for f in fails:
+        s = str(f)
+        code = s.split(':', 1)[0].split(' ', 1)[0].strip()
+        fail_map.setdefault(code, []).append(s)
+    constraints = []
+    for code, desc in _CONSTRAINT_DESC:
+        hit = fail_map.get(code)
+        constraints.append({
+            '约束': code,
+            '结果': '失败' if hit else '通过',
+            '内容': desc,
+            '失败位置/说明': '；'.join(hit) if hit else '无',
+        })
+    return {
+        'has_schedule': True,
+        '汇总': summary,
+        '设备负荷': dev_load,
+        '托盘齐套': tray_rows,
+        '约束校验': constraints,
+        'frozen_raws': data.get('frozen_raws') or [],
+        'frozen_count': int(data.get('frozen_count') or 0),
+    }
 
 
 _LOG_LOCK = threading.Lock()
@@ -571,10 +716,16 @@ class Handler(BaseHTTPRequestHandler):
         """细粒度判权: 以 auth_users.perms 为唯一依据(游客/未登录恒 False)。"""
         return bool(user) and bool((user.get('perms') or {}).get(key))
 
-    @staticmethod
-    def cookie_of(token):
-        return 'aps_session=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax' % (
+    def _is_https(self):
+        if os.environ.get('APS_COOKIE_SECURE') == '1':
+            return True
+        proto = (self.headers.get('X-Forwarded-Proto') or '').split(',')[0].strip().lower()
+        return proto == 'https'
+
+    def cookie_of(self, token):
+        c = 'aps_session=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax' % (
             token, auth.SESSION_DAYS * 86400)
+        return c + '; Secure' if self._is_https() else c
 
     def who(self):
         # 云端部署时由内置身份认证注入；本地开发回落为固定身份。
@@ -629,6 +780,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 user = self.sess_user(c)
                 if p == '/api/auth/me':
+                    if user:
+                        user = dict(user, using_default_password=auth.is_using_default_admin_password(c, user['email']))
                     return self.send_json({'ok': True, 'user': user})
                 if p == '/api/auth/users':
                     if not self.user_can(user, 'users'):
@@ -783,10 +936,11 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     code = 429 if '过多' in str(e) else 401
                     return self.send_json({'ok': False, 'error': str(e)}, code)
+                u = dict(u, using_default_password=auth.is_using_default_admin_password(c, u['email']))
                 return self.send_json({'ok': True, 'user': u}, cookie=self.cookie_of(token2))
             if p == '/api/auth/logout':
                 auth.logout(c, token)
-                return self.send_json({'ok': True}, cookie='aps_session=; Path=/; Max-Age=0')
+                return self.send_json({'ok': True}, cookie='aps_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax' + ('; Secure' if self._is_https() else ''))
             if p == '/api/auth/password':
                 if not user:
                     return self.send_json({'ok': False, 'error': '请先登录'}, 401)
@@ -1231,13 +1385,16 @@ class Handler(BaseHTTPRequestHandler):
             source = 'empty'
             raw_cnt = 0
             cut_cnt = 0
+        rules = load_spec()
+        view = _build_dashboard_view(batch, rules)
         return {'kpi': {'原料数': raw_cnt,
                         '刀次数': cut_cnt, '设备数': len(devload),
                         '已报工': len(reps), '已登记余料': len(rems)},
                 'device_load': [{'设备': k, '刀次': v} for k, v in devload.items()],
                 'reports': reps, 'remnants': rems,
+                'view': view,
                 'source': source,
-                'batch': batch, 'spec_version': load_spec()['spec_version']}
+                'batch': batch, 'spec_version': rules['spec_version']}
 
     def deliverables(self, batch, stage):
         base = os.path.join(STORAGE, 'deliverables', batch)
@@ -1361,7 +1518,7 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                 c.commit()
                 return self.send_json({'ok': True})
             if p == '/api/run':
-                return self.run_stage(c, batch, b.get('stage'), who)
+                return self.run_stage(c, batch, b.get('stage'), who, opts=b)
             return self.send_json({'error': '未知接口 ' + p}, 404)
         except Exception as e:
             traceback.print_exc()
@@ -1369,7 +1526,7 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
         finally:
             c.close()
 
-    def run_stage(self, c, batch, stage, who):
+    def run_stage(self, c, batch, stage, who, opts=None):
         if stage not in STAGES:
             return self.send_json({'error': '未知阶段 ' + str(stage)}, 400)
         lk = _batch_lock(batch)
@@ -1391,6 +1548,7 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
         gens = 0
         stop_cond = ''
         detail_synced = 0
+        frozen_applied = []
         try:
             if stage in ('column-prep', 'aps-schedule'):
                 tray, tray_err = _resolve_import_file(c, batch, imp, 'tray', work=work)
@@ -1426,11 +1584,14 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                     else:
                         return self.send_json({'error': '请先执行 DIN 核算（din-calc）阶段'}, 400)
                 dst = os.path.join(work, 'aps_result.json')
+                frozen_raws = _completed_raws_of_batch(c, batch) if (opts or {}).get('freeze_completed') else None
                 aps_out = aps_schedule.main(src, tray, dst, rules=rules, ws_spec=ws_spec,
-                                            workshop=ws_obj, batch_name=batch)
+                                            workshop=ws_obj, batch_name=batch,
+                                            frozen_raws=frozen_raws)
                 gens = int(aps_out.get('generations') or 0)
                 stop_cond = str(aps_out.get('stop') or '')
                 _, detail_synced = _sync_detail_rows(c, batch, dst, rules)
+                frozen_applied = aps_out.get('frozen_raws') or []
                 files = [dst]
             else:
                 src = os.path.join(work, 'aps_result.json')
@@ -1457,7 +1618,9 @@ seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,
             c.commit()
             return self.send_json({'ok': True, 'stage': stage, 'batch': batch,
                                    'files': summary['files'], 'duration_ms': dur,
-                                   'detail_rows': detail_synced})
+                                   'detail_rows': detail_synced,
+                                   'frozen_raws': frozen_applied,
+                                   'frozen_count': len(frozen_applied)})
         except Exception as e:
             traceback.print_exc()
             dur = int((time.time() - t0) * 1000)
