@@ -316,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def owner_guard(user, owners, kind='exc'):
-        """owners: 目标记录的 主管 值列表。管理员放行，其余必须全部是自己。"""
+        """owners: 目标记录的 解决人/主管 值列表。管理员放行，其余必须全部是自己。"""
         if not user or user.get('role') == 'admin':
             return None
         me = (user.get('name') or '').strip()
@@ -536,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif p == '/api/auth/perms':
                         auth.set_perms(c, b.get('email'), b.get('perms') or [])
                     else:
-                        # 改名会把「异常.主管 / 计划.主管」上的归属一并迁走，否则
+                        # 改名会把「异常.解决人 / 计划.主管」上的归属一并迁走，否则
                         # 该用户的待办与处理权限会当场失联；提出人属历史记录，不动。
                         old, new = auth.set_name(c, b.get('email'), b.get('name'))
                         n_exc = n_plan = 0
@@ -605,13 +605,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def exc_get(self, p, q, c):
         if p == '/api/exc/meta':
-            return self.send_json({'fields': exc.FIELDS, 'cats': exc.CAT1, 'statuses': exc.STATUS})
+            rules, rule_on = exc.get_rules(c)
+            proj_rules, proj_on = exc.get_project_rules(c)
+            return self.send_json({
+                'fields': exc.FIELDS, 'cats': exc.CAT1, 'statuses': exc.STATUS,
+                'rules_enabled': rule_on, 'rules_map': {a: sorted(bs) for a, bs in rules.items()},
+                'project_rules_enabled': proj_on, 'project_rules': proj_rules,
+            })
         if p == '/api/exc/list':
             return self.send_json({'ok': True, 'rows': exc.all_rows(c, (q.get('q') or [''])[0])})
         if p == '/api/exc/rules':
             rules, rule_on = exc.get_rules(c)
+            proj_rules, proj_on = exc.get_project_rules(c)
             return self.send_json({'ok': True, 'enabled': rule_on,
-                                   'rules': sorted((a, b) for a, bs in rules.items() for b in bs)})
+                                   'rules': sorted((a, b) for a, bs in rules.items() for b in bs),
+                                   'project_enabled': proj_on, 'projects': proj_rules})
         if p == '/api/exc/changes':
             rid = (q.get('rec_id') or [''])[0]
             return self.send_json({'ok': True, 'rows': exc.list_changes(
@@ -626,19 +634,32 @@ class Handler(BaseHTTPRequestHandler):
         # INSERT 列清单唯一来源在 exc.INS：新增字段时不再两处漏改
         INS = exc.INS
         if p == '/api/exc/rules':
-            try:
-                n = exc.set_rules(c, [tuple(x) for x in (b.get('rules') or [])])
-            except ValueError as e:
-                return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
-            return self.send_json({'ok': True, 'count': n,
-                                   'enabled': n > 0,
-                                   'note': ('已启用填写规范，新导入必须遵循；清空全部规范即可关闭校验' if n else '规范已清空，导入不再限制小类')})
+            notes = []
+            if 'rules' in b:
+                try:
+                    n = exc.set_rules(c, [tuple(x) for x in (b.get('rules') or [])])
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
+                notes.append('已启用分类规范，新导入与编辑必须遵循；清空即可关闭校验' if n else '分类规范已清空，不再限制异常小类')
+            if 'projects' in b:
+                pn = exc.set_project_rules(c, b.get('projects') or [])
+                notes.append('已启用项目号规范（共 %d 个），计划明细与异常明细同步校验' % pn if pn else '项目号规范已清空，不再限制项目号')
+            rules, rule_on = exc.get_rules(c)
+            proj_rules, proj_on = exc.get_project_rules(c)
+            cnt = sum(len(bs) for bs in rules.values())
+            return self.send_json({
+                'ok': True, 'count': cnt, 'enabled': rule_on,
+                'project_count': len(proj_rules), 'project_enabled': proj_on,
+                'projects': proj_rules,
+                'note': '；'.join(notes) or '未作修改',
+            })
         if p == '/api/exc/create':
             rec = exc.canon_rec(b.get('rec', {}))
             errs = exc.validate(rec, require_all=True)
             # 登记与导入同口径过填写规范（原先只有导入校验，手工建能绕过）
             errs.extend(exc.rule_errs(*exc.get_rules(c),
                                       rec.get('异常大类'), rec.get('异常小类')))
+            errs.extend(exc.project_rule_errs(*exc.get_project_rules(c), rec.get('项目')))
             if not errs:
                 # 单条登记与批量导入同口径：(管段号, 主管) 唯一，避免手工建出重复行
                 errs = exc.dup_key_errs(c, rec.get('管段号'), rec.get('主管'))
@@ -682,6 +703,10 @@ class Handler(BaseHTTPRequestHandler):
                 # 改大类而小类未动时，也要按「新大类 + 原小类」这个真实组合判规范
                 errs = exc.rule_errs(*exc.get_rules(c),
                                      merged.get('异常大类'), merged.get('异常小类'))
+                if errs:
+                    return self.send_json({'ok': False, 'errs': errs}, 400)
+            if '项目' in patch:
+                errs = exc.project_rule_errs(*exc.get_project_rules(c), merged.get('项目'))
                 if errs:
                     return self.send_json({'ok': False, 'errs': errs}, 400)
             if '管段号' in patch or '主管' in patch:
@@ -751,12 +776,15 @@ class Handler(BaseHTTPRequestHandler):
     def plan_get(self, p, q, c):
         if p == '/api/plan/meta':
             rules, rule_on = exc.get_rules(c)
+            proj_rules, proj_on = exc.get_project_rules(c)
             return self.send_json({
                 'fields': plan.FIELDS,
                 'required': plan.REQUIRED,
                 'cats': exc.CAT1,
                 'rules_enabled': rule_on,
                 'rules_map': {a: sorted(bs) for a, bs in rules.items()},
+                'project_rules_enabled': proj_on,
+                'project_rules': proj_rules,
             })
         if p == '/api/plan/list':
             return self.send_json({'ok': True, 'rows': plan.all_rows(c, (q.get('q') or [''])[0])})
