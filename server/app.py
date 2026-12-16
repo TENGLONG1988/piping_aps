@@ -7,7 +7,7 @@
 启动: python -m server --port 8787
 网页 aps_web/index.html 由本服务同源托管，/api 与前端同域，无需跨域配置。
 """
-import os, re, sys, json, io, copy, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes, threading
+import os, re, sys, json, io, copy, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes, threading, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 from email.parser import BytesParser
@@ -387,14 +387,16 @@ def _apply_workshop_params(c, batch, rules, ws_spec):
                 target[k] = v
                 applied[k] = v
 
-    # 设备级覆盖：支持 key 形如 dev_saw.rate / dev_small.crew 等
+    # 设备级覆盖：兼容前端 dev_saw|rate 与 API dev_saw.rate 两种键格式
     dev_map = {d.get('id'): d for d in ws_obj.get('devices', []) if d.get('id')}
+    _dev_min = {'count': 0, 'dmin': 0.0, 'dmax': 0.0, 'rate': 1, 'crew': 1, 'pref': 1, 'changeover': 0}
     for k, val in saved.items():
-        if '.' in k:
-            did, fld = k.split('.', 1)
+        sep_ch = '|' if '|' in k else ('.' if '.' in k else '')
+        if sep_ch:
+            did, fld = k.split(sep_ch, 1)
             if did in dev_map and fld in dev_map[did].get('vals', {}):
                 v = _num(val, float if fld in ('dmin', 'dmax') else int)
-                if v is not None:
+                if v is not None and v >= _dev_min.get(fld, 0):
                     dev_map[did]['vals'][fld] = v
                     applied[k] = v
 
@@ -542,12 +544,43 @@ def _build_dashboard_view(batch, rules):
             '内容': desc,
             '失败位置/说明': '；'.join(hit) if hit else '无',
         })
+    sep = rules.get('parse', {}).get('spool_separator', '-')
+    sp_seg = int(rules.get('parse', {}).get('spool_segment', 2))
+    raw_sched = []
+    for a in sorted(assigns, key=lambda x: (float(x.get('start') or 0), str(x.get('raw') or ''))):
+        rno = a.get('raw') or ''
+        r_obj = raw_map.get(rno) or {}
+        r_rows = r_obj.get('rows') or []
+        order = r_obj.get('order') or list(range(len(r_rows)))
+        loads = r_obj.get('loads') or []
+        calc_din = 0.0
+        for idx, z in enumerate(r_rows):
+            ld = loads[idx] if idx < len(loads) else 0
+            calc_din += float(z.get('d') or 0) * float(ld)
+        trays = list(dict.fromkeys(str(z.get('tray') or '') for z in r_rows if z.get('tray')))
+        spools = list(dict.fromkeys(
+            sep.join(str(z.get('g') or '').split(sep)[:sp_seg]) for z in r_rows if z.get('g')
+        ))
+        seq_drawings = [str(r_rows[i].get('g') or '') for i in order if 0 <= i < len(r_rows)]
+        raw_sched.append({
+            '原料编号': rno,
+            '设备': a.get('machine') or a.get('device') or '',
+            '托盘号': trays[0] if trays else '',
+            'd': r_obj.get('d', ''),
+            '总切割次数': int(r_obj.get('cuts') or len(r_rows)),
+            '总计算DIN': round(calc_din, 2),
+            '开始': aps_schedule.hhmm(float(a.get('start') or 0), daily_win),
+            '结束': aps_schedule.hhmm(float(a.get('end') or 0), daily_win),
+            '优化后段序': ' → '.join(seq_drawings[:12]) + (' …' if len(seq_drawings) > 12 else ''),
+            '成品管段号': '、'.join(spools),
+        })
     return {
         'has_schedule': True,
         '汇总': summary,
         '设备负荷': dev_load,
         '托盘齐套': tray_rows,
         '约束校验': constraints,
+        '原料级排程': raw_sched,
         'frozen_raws': data.get('frozen_raws') or [],
         'frozen_count': int(data.get('frozen_count') or 0),
     }
@@ -1346,6 +1379,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/deliverables':
                 stage = (q.get('stage') or [''])[0]
                 return self.send_json(self.deliverables(batch, stage))
+            if p == '/api/deliverables/zip':
+                return self.send_deliverables_zip(batch)
             if p == '/api/spec':
                 r = load_spec()
                 w = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
@@ -1408,6 +1443,27 @@ class Handler(BaseHTTPRequestHandler):
                         'url': '/storage/deliverables/' + batch + '/' + fn,
                         'stage': stage or '', 'updated_at': time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(os.path.getmtime(fp)))})
         return out
+
+    def send_deliverables_zip(self, batch):
+        base = os.path.join(STORAGE, 'deliverables', batch)
+        if not os.path.isdir(base):
+            return self.send_json({'error': '当前批次尚无交付文件'}, 404)
+        files = [fn for fn in sorted(os.listdir(base)) if os.path.isfile(os.path.join(base, fn))]
+        if not files:
+            return self.send_json({'error': '当前批次尚无交付文件'}, 404)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+            for fn in files:
+                zf.write(os.path.join(base, fn), arcname=fn)
+        data = buf.getvalue()
+        from urllib.parse import quote
+        fname = batch + '_deliverables.zip'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/zip')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(fname))
+        self.end_headers()
+        self.wfile.write(data)
 
     def parse_multipart(self):
         """解析 multipart/form-data，返回 (fields, files: name->(filename, bytes))。
@@ -1505,6 +1561,11 @@ remnant_no=excluded.remnant_no,operator=excluded.operator,created_at=excluded.cr
                 return self.send_json({'ok': True})
             if p == '/api/params':
                 ws = b.get('workshop') or 'ws_carbon'
+                if b.get('reset'):
+                    c.execute('DELETE FROM params WHERE workshop=?', (ws,))
+                    log_event(c, batch, '参数', '恢复车间 %s 默认参数' % ws, who)
+                    c.commit()
+                    return self.send_json({'ok': True, 'reset': True, 'count': 0})
                 for k, v in (b.get('values') or {}).items():
                     c.execute('''INSERT INTO params(batch,workshop,pkey,pvalue,operator,updated_at)
 VALUES(?,?,?,?,?,?) ON CONFLICT(workshop,pkey) DO UPDATE SET
