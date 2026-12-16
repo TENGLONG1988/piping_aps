@@ -1066,3 +1066,75 @@ select:focus, input:focus, textarea:focus {
   .view, .topbar { padding-left: 14px; padding-right: 14px; }
   .grid-2 { grid-template-columns: 1fr; }
 }
+
+/* 工位卡片报工视图（适配手机 / 平板现场报工） */
+.report-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
+  margin-top: 8px;
+}
+.rc-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.rc-head {
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rc-meta { font-size: 12px; color: var(--ink-3); }
+.rc-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+.rc-cut {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  background: var(--surface);
+}
+.rc-cut-done {
+  border-color: rgba(5, 150, 105, 0.35);
+  background: var(--green-soft);
+}
+.rc-cut-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.rc-cut-plan { font-size: 12px; color: var(--ink-3); margin: 4px 0 8px; }
+.rc-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.rc-inputs label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--ink-3); }
+.rc-inputs .report-input { width: 100%; }
+.rc-actions { display: flex; gap: 8px; }
+.rc-remnant {
+  margin-top: auto;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rc-rem-row { display: flex; gap: 8px; }
+.rc-rem-row .report-input { flex: 1; }
+@media (max-width: 640px) {
+  .report-cards { grid-template-columns: 1fr; }
+  .rc-inputs { grid-template-columns: 1fr; }
+}

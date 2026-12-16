@@ -277,6 +277,7 @@ const state = {
   liveData: null,
   cloudEvents: [],
   freezeCompleted: false,
+  reportView: (typeof window !== 'undefined' && window.innerWidth <= 900) ? 'card' : 'table',
   reportKeyword: ''
 };
 
@@ -391,12 +392,13 @@ async function syncCloudBatch(batchId) {
         '设备负荷': (view && view['设备负荷']) || [],
         '托盘齐套': (view && view['托盘齐套']) || [],
         '约束校验': (view && view['约束校验']) || [],
+        '原料级排程': (view && view['原料级排程']) || [],
         '派工明细': normRows
       };
     } else if (dash && dash.source === 'empty') {
       state.liveData = {
         source: 'empty',
-        '汇总': {}, '设备负荷': [], '托盘齐套': [], '约束校验': [], '派工明细': []
+        '汇总': {}, '设备负荷': [], '托盘齐套': [], '约束校验': [], '原料级排程': [], '派工明细': []
       };
     } else {
       state.liveData = { source: 'seed' };
@@ -424,12 +426,15 @@ async function syncCloudBatch(batchId) {
     });
     state.remnants = rems;
     if (params && typeof params === 'object' && Object.keys(params).length) {
-      state.params = Object.assign({}, state.params, params);
+      const mergedP = Object.assign({}, PARAM_DEFAULTS, params);
+      state.params = mergedP;
+      localStorage.setItem(wsParamsKey(), JSON.stringify(mergedP));
     }
     state.cloudEvents = Array.isArray(events) ? events : [];
     renderTopBatch();
     renderCloudBar();
     renderAll();
+    if (window.UI_PRO && typeof window.UI_PRO.renderGantt === 'function') window.UI_PRO.renderGantt();
     const activeNav = document.querySelector('.tree-l2[data-owner="cutting"] .nav-item.active');
     if (activeNav && activeNav.dataset.view === 'report') renderReport();
   } catch (e) {
@@ -660,18 +665,23 @@ function readParamForm() {
 }
 function saveParams() {
   const before = paramDiff().length;
-  const vals = readParamForm();
+  const vals = Object.assign({}, getParams(), readParamForm());
   localStorage.setItem(wsParamsKey(), JSON.stringify(vals));
-  saveParamsCloud(vals);
   state.params = getParams(); state.paramEdit = false;
   addParamEvent('保存参数设置，偏离默认项由 ' + before + ' 项调整为 ' + paramDiff().length + ' 项');
-  renderParamForm(); renderDashboard(); toast('参数已保存，下次导入按新参数执行');
+  renderParamForm(); renderDashboard();
+  saveParamsCloud(vals)
+    .then(() => toast('参数已保存，执行重排后即刻生效'))
+    .catch(e => toast('本地已保存，云端同步失败：' + e.message));
 }
 function resetParams() {
   localStorage.removeItem(wsParamsKey());
   state.params = getParams(); state.paramEdit = false;
   addParamEvent('恢复全部参数为默认值');
-  renderParamForm(); renderDashboard(); toast('已恢复默认参数');
+  renderParamForm(); renderDashboard();
+  resetParamsCloud()
+    .then(() => toast('已恢复默认参数'))
+    .catch(e => toast('本地已恢复默认，云端同步失败：' + e.message));
 }
 function exportParams() {
   const cfg = { '批次': 'F502 / J001', '当前车间': workshopName(), '工艺口径版本': (WORKSHOPS.find(w => w.id === state.activeWorkshop) || WORKSHOPS[0]).rules, '车间清单': WORKSHOPS.map(w => w.name), '导出时间': nowStr(),
@@ -775,9 +785,14 @@ function renderOutput() {
   $('#outputTabs').innerHTML = PIPELINE.map(p => `<div class="stage-tab ${p.id === state.activeStage ? 'active' : ''}" data-stage="${p.id}">${p.order}. ${esc(p.name)}</div>`).join('');
   document.querySelectorAll('.stage-tab').forEach(t => t.addEventListener('click', () => { state.activeStage = t.dataset.stage; renderOutput(); }));
   const p = PIPELINE.find(x => x.id === state.activeStage) || PIPELINE[0];
-  const freezeHtml = p.id === 'aps-schedule'
-    ? `<div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;font-size:13px"><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chkFreezeCompleted" ${state.freezeCompleted ? 'checked' : ''}> 班中滚动重排：自动冻结已全部完工报工的母料</label></div>`
+  const zipBtnHtml = cloudAvailable()
+    ? `<button class="btn" id="btnZipDeliverables" type="button">打包下载本批次全部交付表 (ZIP)</button>`
     : '';
+  const freezeHtml = `<div style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:13px">`
+    + (p.id === 'aps-schedule'
+        ? `<label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chkFreezeCompleted" ${state.freezeCompleted ? 'checked' : ''}> 班中滚动重排：自动冻结已全部完工报工的母料</label>`
+        : `<span></span>`)
+    + zipBtnHtml + `</div>`;
   $('#outputCards').innerHTML = freezeHtml + `<div class="cards">${p.deliverables.map(d => `<div class="card">
     <div class="card-head"><h3>${esc(d.name)}</h3>${tag(d.tag, 'info')}</div>
     <div class="card-desc">${esc(d.desc)}</div>
@@ -786,6 +801,13 @@ function renderOutput() {
   </div>`).join('')}</div>`;
   const chkFreeze = $('#chkFreezeCompleted');
   if (chkFreeze) chkFreeze.addEventListener('change', e => { state.freezeCompleted = !!e.target.checked; });
+  const btnZip = $('#btnZipDeliverables');
+  if (btnZip) btnZip.addEventListener('click', () => {
+    deliverablesOf('').then(list => {
+      if (!list || !list.length) { toast('当前批次尚无交付文件，请先执行阶段计算'); return; }
+      window.open(deliverablesZipUrl(CLOUD.batch), '_blank');
+    }).catch(e => toast(e.message));
+  });
   document.querySelectorAll('[data-act="path"]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText('E:\\AI\\APS\\' + b.dataset.name); toast('已复制路径：' + b.dataset.name); }));
   document.querySelectorAll('[data-act="preview"]').forEach(b => b.addEventListener('click', () => {
     if (cloudAvailable()) {
@@ -837,9 +859,17 @@ function renderReport() {
   const devs = [...new Set((activeSeed()['派工明细'] || []).map(r => r['设备']))];
   $('#reportFilters').innerHTML = `<select id="fDevice"><option value="">全部设备</option>${devs.map(d => `<option ${d === state.reportDevice ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
     <input type="text" id="fKeyword" placeholder="按原料编号 / 图号筛选" value="${esc(state.reportKeyword)}">
+    <div class="seg-tabs" id="reportViewToggle">
+      <button type="button" class="seg-tab ${state.reportView === 'table' ? 'active' : ''}" data-rview="table">表格视图</button>
+      <button type="button" class="seg-tab ${state.reportView === 'card' ? 'active' : ''}" data-rview="card">工位卡片</button>
+    </div>
     <span class="chip" id="fCount"></span>`;
   $('#fDevice').addEventListener('change', e => { state.reportDevice = e.target.value; renderReport(); });
   $('#fKeyword').addEventListener('input', e => { state.reportKeyword = e.target.value; renderReportTable(); });
+  document.querySelectorAll('#reportViewToggle [data-rview]').forEach(btn => btn.addEventListener('click', () => {
+    state.reportView = btn.dataset.rview;
+    renderReport();
+  }));
   renderReportTable();
 }
 function reportRows() {
@@ -873,7 +903,104 @@ function renderReportTable() {
     tr.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
     saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); }).catch(e => toast(e.message));
   }));
+  renderReportCards(rows);
   renderRemnantTable();
+}
+
+function renderReportCards(rows) {
+  const tbl = $('#reportTable');
+  if (!tbl || !tbl.parentElement) return;
+  const wrap = tbl.parentElement;
+  let host = $('#reportCards');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'reportCards';
+    host.className = 'report-cards';
+    wrap.parentElement.insertBefore(host, wrap.nextSibling);
+  }
+  const isCard = state.reportView === 'card';
+  wrap.style.display = isCard ? 'none' : '';
+  host.style.display = isCard ? '' : 'none';
+  if (!isCard) return;
+  if (!rows.length) {
+    host.innerHTML = '<div class="empty">没有匹配的刀次</div>';
+    return;
+  }
+  const groups = new Map();
+  rows.forEach(r => {
+    const rk = remnantKey(r);
+    if (!groups.has(rk)) {
+      groups.set(rk, { key: rk, dev: r['设备'], raw: r['原料编号'], d: r['d'], mlen: r['母料长'], remLen: 0, cuts: [] });
+    }
+    const g = groups.get(rk);
+    g.cuts.push(r);
+    g.remLen = num(r['剩余长度']);
+  });
+  const meName = (CLOUD.me && CLOUD.me.name) || '';
+  const hhmmNow = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+  host.innerHTML = Array.from(groups.values()).map(g => {
+    const doneCnt = g.cuts.filter(r => !!state.reports[reportKey(r)]).length;
+    const remCur = state.remnants[g.key];
+    const cutsHtml = g.cuts.map(r => {
+      const k = reportKey(r), cur = state.reports[k] || {}, done = !!state.reports[k];
+      return `<div class="rc-cut ${done ? 'rc-cut-done' : ''}" data-card-row="${esc(k)}">
+        <div class="rc-cut-top">
+          <b>第 ${fmt(num(r['刀次']))} 刀 · ${esc(r['图号'])}</b>
+          <span>${fmt(num(r['下料长度']))} mm · ${esc(r['左端'])}/${esc(r['右端'])} · ${esc(r['朝向'])}</span>
+        </div>
+        <div class="rc-cut-plan">计划：${esc(r['计划开始'] || '-')} ~ ${esc(r['计划结束'] || '-')} ${done ? tag('已报工', 'ok') : tag('待报工', 'gray')}</div>
+        <div class="rc-inputs">
+          <label><span>实际开始</span><input class="report-input" type="time" data-field="实际开始" value="${esc(cur['实际开始'] || '')}"></label>
+          <label><span>实际结束</span><input class="report-input" type="time" data-field="实际结束" value="${esc(cur['实际结束'] || '')}"></label>
+          <label><span>完工签字</span><input class="report-input" type="text" data-field="完工签字" value="${esc(cur['完工签字'] || '')}" placeholder="姓名"></label>
+          <label><span>异常记录</span><input class="report-input" type="text" data-field="异常记录" value="${esc(cur['异常记录'] || '')}" placeholder="选填"></label>
+        </div>
+        <div class="rc-actions">
+          <button class="btn btn-primary" type="button" data-card-quick="${esc(k)}">${done ? '更新完工' : '一键完工'}</button>
+          <button class="btn" type="button" data-card-save="${esc(k)}">保存明细</button>
+        </div>
+      </div>`;
+    }).join('');
+    return `<div class="rc-card" data-card-rem="${esc(g.key)}">
+      <div class="rc-head">
+        <div><b>${esc(g.raw)}</b> ${tag(g.dev, 'info')} ${g.d ? tag('NPS ' + g.d + '"', 'gray') : ''}</div>
+        <div class="rc-meta">进度 ${doneCnt}/${g.cuts.length} 刀 · 母料 ${fmt(num(g.mlen))} mm</div>
+      </div>
+      <div class="rc-body">${cutsHtml}</div>
+      <div class="rc-remnant">
+        <span>余料入库（末刀剩 ${fmt(num(g.remLen))} mm）</span>
+        <div class="rc-rem-row">
+          <input class="report-input" data-card-rem-val value="${esc(remCur ? remCur['余料入库编号'] : '')}" placeholder="输入余料入库编号">
+          <button class="btn ${remCur ? '' : 'btn-primary'}" type="button" data-card-remsave="${esc(g.key)}">${remCur ? '更新余料' : '登记余料'}</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  host.querySelectorAll('[data-card-save]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.cardSave, box = host.querySelector(`[data-card-row="${CSS.escape(k)}"]`);
+    const rec = { time: nowStr() };
+    box.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
+    saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); }).catch(e => toast(e.message));
+  }));
+  host.querySelectorAll('[data-card-quick]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.cardQuick, box = host.querySelector(`[data-card-row="${CSS.escape(k)}"]`);
+    const rec = { time: nowStr() };
+    box.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
+    const t = hhmmNow();
+    if (!rec['实际开始']) rec['实际开始'] = t;
+    if (!rec['实际结束']) rec['实际结束'] = t;
+    if (!rec['完工签字'] && meName) rec['完工签字'] = meName;
+    saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('已一键完工报工'); }).catch(e => toast(e.message));
+  }));
+  host.querySelectorAll('[data-card-remsave]').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.cardRemsave, card = host.querySelector(`[data-card-rem="${CSS.escape(k)}"]`);
+    const val = card.querySelector('[data-card-rem-val]').value.trim();
+    if (!val) { toast('请填写余料入库编号'); return; }
+    const grp = groups.get(k);
+    saveRemnant(k, val, grp ? grp.remLen : 0)
+      .then(() => { renderReportTable(); renderDashboard(); toast('余料入库编号已登记'); })
+      .catch(e => toast(e.message));
+  }));
 }
 
 /* ---------- 余料入库（每根原料一根余料，编号只有一个） ---------- */
