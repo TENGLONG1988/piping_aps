@@ -7,7 +7,7 @@
 启动: python -m server --port 8787
 网页 aps_web/index.html 由本服务同源托管，/api 与前端同域，无需跨域配置。
 """
-import os, re, sys, json, io, copy, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes, threading, zipfile
+import os, re, sys, json, io, copy, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes, threading, zipfile, signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 from email.parser import BytesParser
@@ -86,10 +86,12 @@ EXC_WRITE_PERM = {
 CUT_WRITE_PERM = {
     '/api/import': 'cut_import',
     '/api/run': 'cut_run',
+    '/api/run-all': 'cut_run',
     '/api/reports': 'cut_report',
     '/api/remnants': 'cut_report',
     '/api/params': 'cut_params',
     '/api/batches': 'cut_params',
+    '/api/batches/archive': 'cut_params',
 }
 
 # 计划管理写接口 → 权限类目
@@ -516,25 +518,42 @@ def _build_dashboard_view(batch, rules):
                 aps_schedule.hhmm(rec['max_e'], daily_win),
             ),
         })
-    tray_kit = data.get('tray_kit') or {}
-    tray_w = data.get('tray_weights') or {}
+    tray_details = data.get('tray_details')
     tray_rows = []
-    for t, kit_time in sorted(tray_kit.items(), key=lambda kv: (-int(tray_w.get(kv[0], 0)), kv[0])):
-        tray_rows.append({
-            '托盘号': t,
-            '权重': int(tray_w.get(t, 1)),
-            '需求时间': '-',
-            '齐套时间': kit_time,
-            '延误小时': 0,
-            '加权逾期分钟': 0,
-            '是否超齐套窗': '否',
-        })
-    fails = data.get('constraint_fails') or []
+    if isinstance(tray_details, list) and tray_details:
+        for td in tray_details:
+            tray_rows.append({
+                '托盘号': td.get('tray', ''),
+                '权重': int(td.get('weight', 1)),
+                '需求时间': td.get('due_date') or '-',
+                '齐套时间': td.get('kit_time') or '-',
+                '延误小时': round(float(td.get('late_hours') or 0), 2),
+                '加权逾期分钟': round(float(td.get('weighted_late_min') or 0), 1),
+                '是否超齐套窗': '是' if td.get('over_kit_window') else '否',
+            })
+    else:
+        tray_kit = data.get('tray_kit') or {}
+        tray_w = data.get('tray_weights') or {}
+        for t, kit_time in sorted(tray_kit.items(), key=lambda kv: (-int(tray_w.get(kv[0], 0)), kv[0])):
+            tray_rows.append({
+                '托盘号': t,
+                '权重': int(tray_w.get(t, 1)),
+                '需求时间': '-',
+                '齐套时间': kit_time,
+                '延误小时': 0,
+                '加权逾期分钟': 0,
+                '是否超齐套窗': '否',
+            })
+    fails = data.get('constraint_fails') or {}
     fail_map = {}
-    for f in fails:
-        s = str(f)
-        code = s.split(':', 1)[0].split(' ', 1)[0].strip()
-        fail_map.setdefault(code, []).append(s)
+    if isinstance(fails, dict):
+        for k, v in fails.items():
+            fail_map[str(k)] = [str(x) for x in (v if isinstance(v, list) else [v])]
+    else:
+        for f in fails:
+            s = str(f)
+            code = s.split(':', 1)[0].split(' ', 1)[0].strip()
+            fail_map.setdefault(code, []).append(s)
     constraints = []
     for code, desc in _CONSTRAINT_DESC:
         hit = fail_map.get(code)
@@ -1355,7 +1374,11 @@ class Handler(BaseHTTPRequestHandler):
                                        'updated_at': r['updated_at'] if r else None,
                                        'updated_by': r['updated_by'] if r else None})
             if p == '/api/batches':
-                return self.send_json(rows_of(c, 'SELECT * FROM batches ORDER BY created_at DESC'))
+                inc = (q.get('include_archived') or [''])[0] == '1'
+                sql = 'SELECT * FROM batches ORDER BY created_at DESC' if inc else "SELECT * FROM batches WHERE COALESCE(status,'active')!='archived' ORDER BY created_at DESC"
+                return self.send_json(rows_of(c, sql))
+            if p == '/api/reports/export':
+                return self.send_reports_export(c, batch)
             if p == '/api/dashboard':
                 return self.send_json(self.dashboard(c, batch))
             if p == '/api/rows':
@@ -1465,6 +1488,82 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_reports_export(self, c, batch):
+        """导出当前批次「刀次报工明细 + 余料入库清单」双子表 Excel 台账。"""
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill, Alignment
+        drows = rows_of(c, 'SELECT * FROM detail_rows WHERE batch=? ORDER BY device,raw_no,cut_no', (batch,))
+        reps = {r['rkey']: r for r in rows_of(c, 'SELECT * FROM reports WHERE batch=?', (batch,))}
+        rems = {r['rkey']: r for r in rows_of(c, 'SELECT * FROM remnants WHERE batch=?', (batch,))}
+
+        wb = openpyxl.Workbook()
+        wb.remove(wb.active)
+        hdr_font = Font(name='Microsoft YaHei', size=10, bold=True, color='FFFFFF')
+        hdr_fill = PatternFill('solid', fgColor='1F4E78')
+        body_font = Font(name='Microsoft YaHei', size=10)
+        center = Alignment(horizontal='center', vertical='center')
+
+        def _sheet(title, headers, rows):
+            ws = wb.create_sheet(title=title)
+            ws.append(headers)
+            for idx in range(1, len(headers) + 1):
+                cell = ws.cell(row=1, column=idx)
+                cell.font = hdr_font; cell.fill = hdr_fill; cell.alignment = center
+            for r in rows:
+                ws.append(r)
+            for row in ws.iter_rows(min_row=2, max_row=ws.max_row):
+                for cell in row:
+                    cell.font = body_font
+            ws.freeze_panes = 'A2'
+            for col in ws.columns:
+                w = max(len(str(cell.value or '')) for cell in col)
+                ws.column_dimensions[col[0].column_letter].width = min(40, max(10, int(w * 1.35) + 3))
+
+        cut_rows = []
+        raw_groups = {}
+        for r in drows:
+            rk = '%s|%s|%s' % (r['device'], r['raw_no'], r['cut_no'])
+            rep = reps.get(rk)
+            cut_rows.append([
+                r['device'], r['raw_no'], r['cut_no'], r['drawing'], r['seg_len'],
+                r.get('endpoint') or '', r.get('orient') or '',
+                r.get('plan_start') or '', r.get('plan_end') or '',
+                rep['actual_start'] if rep else '', rep['actual_end'] if rep else '',
+                rep['sign'] if rep else '', rep['exception'] if rep else '',
+                '已报工' if rep else '待报工',
+                rep['created_at'] if rep else '', rep['operator'] if rep else '',
+            ])
+            gk = '%s|%s' % (r['device'], r['raw_no'])
+            g = raw_groups.setdefault(gk, {
+                'device': r['device'], 'raw_no': r['raw_no'], 'material': r.get('material') or '',
+                'd': r.get('d') or '', 'mother_len': r.get('mother_len') or 0,
+                'cuts': 0, 'remain_len': 0,
+            })
+            g['cuts'] += 1
+            g['remain_len'] = r.get('remain_len') or 0
+
+        _sheet('刀次报工明细',
+               ['设备', '原料编号', '刀次', '图号', '下料长度', '端面', '朝向', '计划开始', '计划结束',
+                '实际开始', '实际结束', '完工签字', '异常记录', '报工状态', '报工时间', '操作人'],
+               cut_rows)
+
+        rem_rows = []
+        for gk, g in raw_groups.items():
+            rm = rems.get(gk)
+            rem_rows.append([
+                g['device'], g['raw_no'], g['material'], g['d'], g['mother_len'], g['cuts'],
+                g['remain_len'], rm['remnant_no'] if rm else '',
+                '已登记' if rm else '待登记',
+                rm['created_at'] if rm else '', rm['operator'] if rm else '',
+            ])
+        _sheet('余料入库清单',
+               ['设备', '原料编号', '材质', 'd', '母料长', '刀次数', '末刀剩余长度', '余料入库编号', '登记状态', '登记时间', '操作人'],
+               rem_rows)
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        return self.send_xlsx(buf.getvalue(), batch + '_报工与余料台账.xlsx')
+
     def parse_multipart(self):
         """解析 multipart/form-data，返回 (fields, files: name->(filename, bytes))。
         非 multipart 返回 None。原始表导入与异常 xlsx 导入共用。"""
@@ -1536,11 +1635,33 @@ class Handler(BaseHTTPRequestHandler):
             who = user['name'] if user else self.who()
             batch = _safe_batch(b.get('batch'))
             if p == '/api/batches':
-                bid = b.get('name') or ('批次-' + time.strftime('%Y%m%d%H%M%S'))
+                bid = _safe_batch(b.get('name') or ('批次-' + time.strftime('%Y%m%d%H%M%S')))
+                if c.execute('SELECT 1 FROM batches WHERE id=?', (bid,)).fetchone():
+                    return self.send_json({'error': '批次「%s」已存在，请更换批次名称' % bid}, 409)
                 c.execute('INSERT INTO batches VALUES(?,?,?,?,?,?,?)',
                           (bid, bid, b.get('workshop', 'ws_carbon'), 'active', who, now(), '1.0.0'))
+                log_event(c, bid, '批次', '创建批次 ' + bid, who)
                 c.commit()
                 return self.send_json({'id': bid})
+            if p == '/api/batches/archive':
+                bid = _safe_batch(b.get('batch') or b.get('id'))
+                action = (b.get('action') or 'archive').strip().lower()
+                if bid == 'F502-J001':
+                    return self.send_json({'error': '默认示例批次 F502-J001 不允许归档或删除'}, 400)
+                if not c.execute('SELECT 1 FROM batches WHERE id=?', (bid,)).fetchone():
+                    return self.send_json({'error': '批次「%s」不存在' % bid}, 404)
+                if action == 'delete':
+                    for tbl in ('detail_rows', 'reports', 'remnants', 'imports', 'events', 'stage_runs'):
+                        c.execute('DELETE FROM %s WHERE batch=?' % tbl, (bid,))
+                    c.execute('DELETE FROM batches WHERE id=?', (bid,))
+                    c.commit()
+                    for sub in ('imports', 'work', 'deliverables'):
+                        shutil.rmtree(os.path.join(STORAGE, sub, bid), ignore_errors=True)
+                    return self.send_json({'ok': True, 'batch': bid, 'action': 'delete'})
+                c.execute("UPDATE batches SET status='archived' WHERE id=?", (bid,))
+                log_event(c, bid, '批次', '归档批次 ' + bid, who)
+                c.commit()
+                return self.send_json({'ok': True, 'batch': bid, 'action': 'archive'})
             if p == '/api/reports':
                 c.execute('''INSERT INTO reports(batch,rkey,actual_start,actual_end,sign,exception,operator,created_at)
 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(batch,rkey) DO UPDATE SET
@@ -1580,6 +1701,8 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                 return self.send_json({'ok': True})
             if p == '/api/run':
                 return self.run_stage(c, batch, b.get('stage'), who, opts=b)
+            if p == '/api/run-all':
+                return self.run_all_stages(c, batch, who, opts=b)
             return self.send_json({'error': '未知接口 ' + p}, 404)
         except Exception as e:
             traceback.print_exc()
@@ -1587,12 +1710,8 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
         finally:
             c.close()
 
-    def run_stage(self, c, batch, stage, who, opts=None):
-        if stage not in STAGES:
-            return self.send_json({'error': '未知阶段 ' + str(stage)}, 400)
-        lk = _batch_lock(batch)
-        if not lk.acquire(blocking=False):
-            return self.send_json({'error': '批次「%s」正在执行计算，请稍后重试' % batch}, 409)
+    def _execute_stage(self, c, batch, stage, who, opts=None):
+        """在已持有批次锁的前提下执行单个阶段，返回 (http_code, payload_dict)。"""
         t0 = time.time()
         base_rules = load_spec()
         base_ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
@@ -1614,14 +1733,14 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
             if stage in ('column-prep', 'aps-schedule'):
                 tray, tray_err = _resolve_import_file(c, batch, imp, 'tray', work=work)
                 if tray_err:
-                    return self.send_json({'error': tray_err}, 400)
+                    return 400, {'error': tray_err}
             else:
                 tray = None
 
             if stage == 'column-prep':
                 src, src_err = _resolve_import_file(c, batch, imp, 'nesting', work=work)
                 if src_err:
-                    return self.send_json({'error': src_err}, 400)
+                    return 400, {'error': src_err}
                 dst = os.path.join(work, '列已准备.xlsx')
                 shutil.copyfile(src, dst)
                 column_prep.prepare(dst, tray, dst, rules)
@@ -1632,7 +1751,7 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                     if batch == 'F502-J001':
                         src = default_of('F502套料清单J001_列已准备.xlsx')
                     else:
-                        return self.send_json({'error': '请先执行列准备（column-prep）阶段'}, 400)
+                        return 400, {'error': '请先执行列准备（column-prep）阶段'}
                 dst = os.path.join(work, 'DIN已计算.xlsx')
                 led = os.path.join(work, 'DIN核算清单.xlsx')
                 din_calc.main(src, dst, led, rules)
@@ -1643,21 +1762,23 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                     if batch == 'F502-J001':
                         src = default_of('F502套料清单J001_DIN已计算_直切口径.xlsx')
                     else:
-                        return self.send_json({'error': '请先执行 DIN 核算（din-calc）阶段'}, 400)
+                        return 400, {'error': '请先执行 DIN 核算（din-calc）阶段'}
                 dst = os.path.join(work, 'aps_result.json')
+                aps_xlsx = os.path.join(work, 'APS排程复核底稿.xlsx')
                 frozen_raws = _completed_raws_of_batch(c, batch) if (opts or {}).get('freeze_completed') else None
                 aps_out = aps_schedule.main(src, tray, dst, rules=rules, ws_spec=ws_spec,
                                             workshop=ws_obj, batch_name=batch,
                                             frozen_raws=frozen_raws)
+                aps_schedule.write_aps_workbook(aps_out, aps_xlsx, rules)
                 gens = int(aps_out.get('generations') or 0)
                 stop_cond = str(aps_out.get('stop') or '')
                 _, detail_synced = _sync_detail_rows(c, batch, dst, rules)
                 frozen_applied = aps_out.get('frozen_raws') or []
-                files = [dst]
+                files = [dst, aps_xlsx]
             else:
                 src = os.path.join(work, 'aps_result.json')
                 if not os.path.isfile(src):
-                    return self.send_json({'error': '请先执行 APS 排程阶段'}, 400)
+                    return 400, {'error': '请先执行 APS 排程阶段'}
                 dst = os.path.join(work, '工人版派工单.xlsx')
                 worker_sheet.main(src, dst, rules)
                 _, detail_synced = _sync_detail_rows(c, batch, src, rules)
@@ -1677,11 +1798,11 @@ seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,
                        json.dumps(summary, ensure_ascii=False), 'success', dur, now()))
             log_event(c, batch, '执行', stage + ' 阶段计算完成，耗时 ' + str(dur) + ' ms', who)
             c.commit()
-            return self.send_json({'ok': True, 'stage': stage, 'batch': batch,
-                                   'files': summary['files'], 'duration_ms': dur,
-                                   'detail_rows': detail_synced,
-                                   'frozen_raws': frozen_applied,
-                                   'frozen_count': len(frozen_applied)})
+            return 200, {'ok': True, 'stage': stage, 'batch': batch,
+                         'files': summary['files'], 'duration_ms': dur,
+                         'detail_rows': detail_synced,
+                         'frozen_raws': frozen_applied,
+                         'frozen_count': len(frozen_applied)}
         except Exception as e:
             traceback.print_exc()
             dur = int((time.time() - t0) * 1000)
@@ -1692,7 +1813,42 @@ seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,
                        json.dumps({'error': str(e)}, ensure_ascii=False), 'failed', dur, now()))
             log_event(c, batch, '执行', stage + ' 阶段失败：' + str(e), who)
             c.commit()
-            return self.send_json({'error': str(e)}, 500)
+            return 500, {'error': str(e)}
+
+    def run_stage(self, c, batch, stage, who, opts=None):
+        if stage not in STAGES:
+            return self.send_json({'error': '未知阶段 ' + str(stage)}, 400)
+        lk = _batch_lock(batch)
+        if not lk.acquire(blocking=False):
+            return self.send_json({'error': '批次「%s」正在执行计算，请稍后重试' % batch}, 409)
+        try:
+            code, payload = self._execute_stage(c, batch, stage, who, opts=opts)
+            return self.send_json(payload, code)
+        finally:
+            lk.release()
+
+    def run_all_stages(self, c, batch, who, opts=None):
+        lk = _batch_lock(batch)
+        if not lk.acquire(blocking=False):
+            return self.send_json({'error': '批次「%s」正在执行计算，请稍后重试' % batch}, 409)
+        t0 = time.time()
+        done = []
+        try:
+            for stg in STAGES:
+                code, payload = self._execute_stage(c, batch, stg, who, opts=opts)
+                if code != 200:
+                    return self.send_json({
+                        'ok': False, 'batch': batch, 'failed_stage': stg,
+                        'error': payload.get('error', '阶段执行失败'),
+                        'completed_stages': done,
+                    }, code)
+                done.append(payload)
+            total_ms = int((time.time() - t0) * 1000)
+            frozen_cnt = next((x.get('frozen_count', 0) for x in done if x.get('stage') == 'aps-schedule'), 0)
+            return self.send_json({
+                'ok': True, 'batch': batch, 'stages': done,
+                'total_ms': total_ms, 'frozen_count': frozen_cnt,
+            })
         finally:
             lk.release()
 
@@ -1703,9 +1859,29 @@ def main():
     a = ap.parse_args()
     init_db()
     srv = ThreadingHTTPServer(('0.0.0.0', a.port), Handler)
-    print('APS 云端后端已启动: http://0.0.0.0:%d' % a.port)
-    print('接口前缀 /api，契约 spec/cloud-contract.json，四阶段', STAGES)
-    srv.serve_forever()
+
+    def _graceful_stop(signum, _frame):
+        print('收到退出信号 (%s)，等待在途计算完成后优雅停机...' % signum, flush=True)
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _graceful_stop)
+        except Exception:
+            pass
+
+    print('APS 云端后端已启动: http://0.0.0.0:%d' % a.port, flush=True)
+    print('接口前缀 /api，契约 spec/cloud-contract.json，四阶段', STAGES, flush=True)
+    try:
+        srv.serve_forever()
+    finally:
+        with _BATCH_LOCKS_GUARD:
+            active_locks = list(_BATCH_LOCKS.values())
+        for lk in active_locks:
+            if lk.acquire(timeout=30):
+                lk.release()
+        srv.server_close()
+        print('APS 服务已安全停止', flush=True)
 
 
 if __name__ == '__main__':
