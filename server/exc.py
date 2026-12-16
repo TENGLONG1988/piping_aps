@@ -203,6 +203,8 @@ CREATE TABLE IF NOT EXISTS exceptions(
  progress TEXT, note TEXT, creator TEXT, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS exc_rules(
  cat1 TEXT NOT NULL, cat2 TEXT NOT NULL, PRIMARY KEY(cat1, cat2));
+CREATE TABLE IF NOT EXISTS project_rules(
+ project_no TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS exc_changes(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  batch TEXT NOT NULL, rec_id INTEGER NOT NULL, field TEXT NOT NULL,
@@ -254,6 +256,41 @@ def set_rules(c, pairs):
         clean.append((a, b))
     c.execute('DELETE FROM exc_rules')
     c.executemany('INSERT INTO exc_rules(cat1, cat2) VALUES(?,?)', clean)
+    c.commit()
+    return len(clean)
+
+
+def get_project_rules(c):
+    """项目号填写规范（计划明细与异常明细共用）。表为空返回 ([], False) 表示未启用。"""
+    rows = c.execute('SELECT project_no FROM project_rules ORDER BY project_no').fetchall()
+    if not rows:
+        return [], False
+    return [r[0] for r in rows], True
+
+
+def project_rule_errs(projects, proj_on, project_no):
+    """项目号填写规范校验：规范启用且项目号非空时，必须在允许清单内。
+    是否必填由各表 REQUIRED 管，此处只管「填就得填对」。"""
+    val = norm(project_no)
+    if not proj_on or not val:
+        return []
+    if val in set(projects):
+        return []
+    return ['项目号「%s」不在项目号填写规范内，请联系%s在填写设置中添加'
+            % (val, RULE_OWNER)]
+
+
+def set_project_rules(c, projects):
+    """全量替换项目号填写规范。projects: [project_no, ...]。"""
+    seen, clean = set(), []
+    for x in (projects or []):
+        v = norm(x)
+        if not v or v in seen:
+            continue
+        seen.add(v)
+        clean.append((v,))
+    c.execute('DELETE FROM project_rules')
+    c.executemany('INSERT INTO project_rules(project_no) VALUES(?)', clean)
     c.commit()
     return len(clean)
 
@@ -311,7 +348,7 @@ def xml_cell(ref, value, style=1):
     return '<c r="%s" s="%d" t="inlineStr"><is><t xml:space="preserve">%s</t></is></c>' % (ref, style, escape(str(value)))
 
 
-def sheet_xml(head, rows, widths, freeze='A2', autofilter=None, hint_row=0, dv_col=None, dv_items=None):
+def sheet_xml(head, rows, widths, freeze='A2', autofilter=None, hint_row=0, dv_col=None, dv_items=None, dvs=None):
     cols = ''.join('<col min="%d" max="%d" width="%s" customWidth="1"/>' % (i, i, widths.get(h, 14))
                    for i, h in enumerate(head, start=1))
     body = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
@@ -329,9 +366,17 @@ def sheet_xml(head, rows, widths, freeze='A2', autofilter=None, hint_row=0, dv_c
     body.append('</sheetData>')
     if autofilter:
         body.append('<autoFilter ref="%s"/>' % autofilter)
+    all_dvs = list(dvs or [])
     if dv_col and dv_items:
-        body.append('<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="%s2:%s1000"><formula1>"%s"</formula1></dataValidation></dataValidations>' %
-                    (dv_col, dv_col, ','.join(dv_items)))
+        all_dvs.append((dv_col, dv_items))
+    valid_dvs = [(col, items) for col, items in all_dvs
+                 if col and items and len(','.join(str(x) for x in items)) <= 250]
+    if valid_dvs:
+        dv_xml = ''.join(
+            '<dataValidation type="list" allowBlank="1" sqref="%s2:%s1000"><formula1>"%s"</formula1></dataValidation>'
+            % (col, col, escape(','.join(str(x) for x in items)))
+            for col, items in valid_dvs)
+        body.append('<dataValidations count="%d">%s</dataValidations>' % (len(valid_dvs), dv_xml))
     body.append('</worksheet>')
     return ''.join(body)
 
@@ -415,9 +460,7 @@ def build_template_xlsx(c=None):
     传入 c 时把当前填写规范（大类→小类）写入填写说明，让线下填写即对齐口径。"""
     head = ['序号'] + FIELDS
     # 列位置随字段定义派生：A=序号，异常大类的下拉校验列因此是 66+index
-    xml = sheet_xml(head, [], XLSX_WIDTHS,
-                    autofilter='A1:%s1' % chr(64 + len(head)),
-                    dv_col=chr(66 + FIELDS.index('异常大类')), dv_items=CAT1)
+    dvs = [(chr(66 + FIELDS.index('异常大类')), CAT1)]
     notes = [['用法', '在「异常明细」表填数据行；表头 15 列，勿增删或改名'],
              ['异常大类', '限 ' + ' / '.join(CAT1)],
              ['导入必填', ' / '.join(IMPORT_REQUIRED)],
@@ -426,11 +469,18 @@ def build_template_xlsx(c=None):
              ['序号', '留空即可，导出明细时自动补'],
              ['回填方式', '填写后上传本文件，或复制含表头区域粘贴到导入弹窗']]
     if c is not None:
+        proj_rules, proj_on = get_project_rules(c)
+        if proj_on:
+            dvs.append((chr(66 + FIELDS.index('项目')), proj_rules))
+            notes.append(['规范·项目号', '项目号限：' + ' / '.join(proj_rules)])
         rules, rule_on = get_rules(c)
         if rule_on:
             for a in sorted(rules):
                 notes.append(['规范·%s' % a, '异常小类限：' + ' / '.join(sorted(rules[a]))])
-            notes.append(['规范拦截', '不在上述规范内的组合无法导入；如需新增请联系%s在系统「字段与口径」页的填写规范中添加' % RULE_OWNER])
+        if proj_on or rule_on:
+            notes.append(['规范拦截', '不在上述规范内的项目号或分类组合无法导入；如需新增请联系%s在系统「填写设置」中添加' % RULE_OWNER])
+    xml = sheet_xml(head, [], XLSX_WIDTHS,
+                    autofilter='A1:%s1' % chr(64 + len(head)), dvs=dvs)
     note = sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 64})
     return make_xlsx([('异常明细', xml), ('填写说明', note)])
 
@@ -480,7 +530,7 @@ INS = ('INSERT INTO exceptions(project,raise_date,raiser,pipe_no,cat1,cat2,descr
 # 留痕字段 = 用户可编辑列; 处理状态/解决天数为日期推导值, 由日期变更隐含, 不单独留痕
 TRACK_FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
                 '主管', '要求完成日期', '实际完成日期', '进展', '备注']
-# 重新导入更新时可覆盖的字段 = 全部可编辑列（含管段号与主管）
+# 重新导入更新时可覆盖的字段 = 全部可编辑列（含管段号与解决人）
 UPSERT_FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
                  '主管', '要求完成日期', '实际完成日期', '进展', '备注']
 
@@ -589,7 +639,7 @@ def close_rows(c, ids, who, done_date='', note='', remark='', owner=''):
     """关闭一批异常，返回实际关闭条数（已有关闭日期的跳过，不覆盖历史）。
 
     单一实现：/api/exc/close 与待办批量完成都走这里，避免两处口径漂移。
-    note 追加到「进展」、remark 追加到「备注」、owner 改「主管」，均用分号续写。
+    note 追加到「进展」、remark 追加到「备注」、owner 改「解决人」，均用分号续写。
     不提交事务，由调用方统一 commit。
     """
     ids = [int(i) for i in ids]
@@ -651,7 +701,7 @@ def revert_batch(c, batch, who):
     return n_rec, n_fld, rbatch
 
 def list_changes(c, limit=200, rec_id=None):
-    """最近变更(新在前), 可按记录过滤。记录标识拼 管段号+主管 便于阅读。"""
+    """最近变更(新在前), 可按记录过滤。记录标识拼 管段号+解决人 便于阅读。"""
     q = ('SELECT ch.id, ch.batch, ch.rec_id, ch.field, ch.old, ch.new, ch.who, ch.created_at, '
          'e.pipe_no, e.solver FROM exc_changes ch LEFT JOIN exceptions e ON e.id=ch.rec_id ')
     args = []
@@ -667,12 +717,13 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
     """批量入库单一实现：校验、推导、写入口径与粘贴导入完全一致。
     返回 (added, updated, failed, updated_rows)。
     - 填写规范：exc_rules 非空时，(异常大类, 异常小类) 必须在规范内；
-    - 防重：(管段号, 主管) 与库中已有记录或本批次内不允许重复；
-    - upsert=True（导出明细→批量改→重新导入场景）：(管段号, 主管) 命中库中
+    - 防重：(管段号, 解决人) 与库中已有记录或本批次内不允许重复；
+    - upsert=True（导出明细→批量改→重新导入场景）：(管段号, 解决人) 命中库中
       已有记录时不报错，改为更新该记录（定位列之外全部字段，非空才覆盖），
       改动大类/小类时同样过填写规范校验，状态与解决天数按日期自动重推；
       全部字段级变更以 batch 留痕，可按批次回退。"""
     rules, rule_on = get_rules(c)
+    proj_rules, proj_on = get_project_rules(c)
     ok, updated, fail = 0, 0, []
     updated_rows = []  # 1-based 行号, 报告中区分「导入更新」
     rbatch = batch or ('import-' + now().replace(' ', '_'))
@@ -682,19 +733,19 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
         key = (norm(rec.get('管段号')), norm(rec.get('主管')))
         rid = None
         if upsert:
-            # 1) 优先按导出表自带的「记录ID」精准定位（支持修改主管、管段号等任意字段）
+            # 1) 优先按导出表自带的「记录ID」精准定位（支持修改解决人、管段号等任意字段）
             raw_id = norm(rec.get('记录ID') or rec.get('_id'))
             if raw_id.isdigit():
                 hit = c.execute('SELECT id FROM exceptions WHERE id=?', (int(raw_id),)).fetchone()
                 if hit:
                     rid = hit[0]
-            # 2) 无记录ID时按 (管段号, 主管) 定位
+            # 2) 无记录ID时按 (管段号, 解决人) 定位
             if rid is None and all(key):
                 hit = c.execute('SELECT id FROM exceptions WHERE pipe_no=? AND solver=?',
                                 key).fetchone()
                 if hit:
                     rid = hit[0]
-            # 3) 兼容旧版导出表（无记录ID列）修改主管后重导：唯一命中 (管段号, 提出日期, 提出人, 异常描述) 时原地更新
+            # 3) 兼容旧版导出表（无记录ID列）修改解决人后重导：唯一命中 (管段号, 提出日期, 提出人, 异常描述) 时原地更新
             if rid is None and key[0]:
                 rd, rs, ds = date10(rec.get('提出日期')), norm(rec.get('提出人')), norm(rec.get('异常描述'))
                 if rd and rs and ds:
@@ -704,7 +755,7 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
                     if len(hits) == 1:
                         rid = hits[0][0]
         if rid is not None:
-            # 更新分支: 全部可编辑字段（含主管/管段号）非空才覆盖; 过规范与唯一性校验
+            # 更新分支: 全部可编辑字段（含解决人/管段号）非空才覆盖; 过规范与唯一性校验
             patch = {k: norm(rec.get(k)) for k in UPSERT_FIELDS if norm(rec.get(k))}
             base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone())
             # 与新增分支同口径：更新前校验日期，杜绝非法值绕过校验原样入库
@@ -714,7 +765,9 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
                 errs.extend(rule_errs(rules, rule_on,
                                       patch.get('异常大类') or base.get('cat1'),
                                       patch.get('异常小类') or base.get('cat2')))
-            # 主管/管段号可被改写，改后组合仍须唯一
+            if '项目' in patch:
+                errs.extend(project_rule_errs(proj_rules, proj_on, patch.get('项目')))
+            # 解决人/管段号可被改写，改后组合仍须唯一
             new_key = (patch.get('管段号') or norm(base.get('pipe_no')),
                        patch.get('主管') or norm(base.get('solver')))
             if not errs and all(new_key):
@@ -740,6 +793,7 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
             continue
         errs = validate(rec, require_all=True)
         errs.extend(rule_errs(rules, rule_on, rec.get('异常大类'), rec.get('异常小类')))
+        errs.extend(project_rule_errs(proj_rules, proj_on, rec.get('项目')))
         if not errs:
             dup = c.execute('SELECT COUNT(*) FROM exceptions WHERE pipe_no=? AND solver=?',
                             key).fetchone()[0]

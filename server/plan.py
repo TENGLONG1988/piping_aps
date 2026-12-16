@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""计划管理模块：日计划看板与计划明细，并与异常管理（server/exc.py）双向自动闭环。
+"""计划管理模块：日计划看板与计划明细，并与异常管理（server/exc.py）单向自动闭环。
 
 表头 8 列：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述。
 - 异常大类 / 异常小类 / 异常描述 复用 server/exc.py 的 CAT1 枚举与 exc_rules 填写规范；
-- 以 (管段号, 主管) 为定位键与同站 exceptions 表双向同步实际完成日期与异常分类/描述。
+- 计划行填齐异常三项后自动转入同站 exceptions 表（幂等：同 plan_id 或同 管段号+解决人 更新而不重复创建）。
 """
 import io, time
 from datetime import date
@@ -121,6 +121,8 @@ def validate(c, rec, partial=False, allow_partial_exc=False, touched=None):
     for k in ('计划完成日期', '实际完成日期'):
         if k in rec and norm(rec.get(k)) and not exc.date10(rec[k]):
             errs.append(k + ' 不是合法日期')
+    if touched is None or '项目号' in touched:
+        errs.extend(exc.project_rule_errs(*exc.get_project_rules(c), rec.get('项目号')))
     cat_touched = touched is None or any(
         k in touched for k in ('异常大类', '异常小类', '异常描述'))
     if not cat_touched:
@@ -327,7 +329,7 @@ def complete_rows(c, ids, who, actual_date=''):
 
 
 def bulk_insert(c, recs, who):
-    """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+主管」同口径）。
+    """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+解决人」同口径）。
     - 库中已存在同键 → 更新该行「其余列」（非空才覆盖，空单元格保留原值），不重复插入；
     - 同批次内 (管段号, 主管) 重复 → 报错，不允许重复导入；
     - 异常三项齐全且合规时自动转入 / 同步同站异常明细。"""
@@ -427,20 +429,26 @@ def build_template_xlsx(c=None):
     head = ['序号'] + FIELDS
     # 序号(A) 项目号(B) 管段号(C) 计划完成日期(D) 实际完成日期(E) 主管(F)
     # 异常大类(G) 异常小类(H) 异常描述(I)
-    xml = exc.sheet_xml(head, [], XLSX_WIDTHS,
-                        autofilter='A1:%s1' % chr(64 + len(head)), dv_col='G', dv_items=exc.CAT1)
+    dvs = [('G', exc.CAT1)]
     notes = [
         ['用法', '在「计划明细」表填数据行；表头 %d 列（含序号），勿增删或改名' % (len(FIELDS) + 1)],
         ['必填列', ' / '.join(REQUIRED)],
-        ['异常联动', '以「管段号 + 主管」为定位键与异常明细双向同步实际完成日期与异常分类/描述；三项填齐自动转入异常明细'],
+        ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
         ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],
         ['唯一键', '同一「管段号 + 主管」只允许一行；重复导入时自动更新该行其他列，空单元格保留原值'],
     ]
     if c is not None:
+        proj_rules, proj_on = exc.get_project_rules(c)
+        if proj_on:
+            dvs.append(('B', proj_rules))
+            notes.append(['规范·项目号', '项目号限：' + ' / '.join(proj_rules)])
         rules, rule_on = exc.get_rules(c)
         if rule_on:
             for a in sorted(rules):
                 notes.append(['规范·%s' % a, '异常小类限：' + ' / '.join(sorted(rules[a]))])
-            notes.append(['规范拦截', '不在上述规范内的组合无法导入；如需新增请联系%s在「异常管理 → 填写设置」中添加' % exc.RULE_OWNER])
+        if proj_on or rule_on:
+            notes.append(['规范拦截', '不在上述规范内的项目号或分类组合无法导入；如需新增请联系%s在「异常管理 → 填写设置」中添加' % exc.RULE_OWNER])
+    xml = exc.sheet_xml(head, [], XLSX_WIDTHS,
+                        autofilter='A1:%s1' % chr(64 + len(head)), dvs=dvs)
     note = exc.sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 66})
     return exc.make_xlsx([('计划明细', xml), ('填写说明', note)])

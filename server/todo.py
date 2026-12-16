@@ -2,7 +2,7 @@
 """个人待办汇总（异常 + 计划 两条来源合一，只读汇总，写入仍走各自模块）。
 
 口径（单一来源，不另设判定）：
-- 异常待办：未完成（实际完成日期为空，状态由 exc.derive_status 派生），且主管 = 当前用户；
+- 异常待办：未完成（实际完成日期为空，状态由 exc.derive_status 派生），且解决人 = 当前用户；
 - 计划待办：未完成（实际完成日期为空），且主管 = 当前用户；
 - 管理员可见全部（scope='all'），用于替他人处理 / 指派；
 - 非管理员恒限定「自己的」，不接受 scope 参数绕过。
@@ -29,7 +29,7 @@ FIELD_MAP = {
     'note':     {'exc': '备注', 'plan': None},
 }
 
-# 定位键＝唯一键的两半（异常与计划均为「管段号+主管」）。
+# 定位键＝唯一键的两半（异常「管段号+解决人」、计划「管段号+主管」）。
 # 改动它等于换一条记录，所以待办页只读；改身份去明细页按新建/删除处理。
 KEY_FIELDS = ['pipe_no', 'owner']
 
@@ -151,16 +151,18 @@ def collect(c, user, scope=None, today=None):
         'overdue': sum(1 for i in items if i.get('due') and i['due'] < today),
     }
     rules, rule_on = exc.get_rules(c)
+    proj_rules, proj_on = exc.get_project_rules(c)
     return {'items': items, 'counts': counts, 'scope': scope, 'me': name,
             'key_fields': KEY_FIELDS,
             'rules': {'cats': exc.CAT1, 'enabled': rule_on,
-                      'map': {a: sorted(bs) for a, bs in rules.items()}}}
+                      'map': {a: sorted(bs) for a, bs in rules.items()},
+                      'project_enabled': proj_on, 'projects': proj_rules}}
 
 
 # ---------------- 批量写 ----------------
 
 def _owners(c, kind, ids):
-    """批量取归属人：异常与计划均看主管。"""
+    """批量取归属人：异常看解决人、计划看主管。"""
     if not ids:
         return {}
     qs = ','.join('?' * len(ids))
@@ -176,7 +178,7 @@ def batch(c, user, action, items, value, today=None):
 
     三层关卡，顺序固定（先权限、再归属、最后写）：
     1. 动作权限：按 ACTION_PERM 取类目，以 auth 下发的 perms 为唯一依据；
-    2. 归属：非管理员只能动自己的（主管 = 本人）；
+    2. 归属：非管理员只能动自己的（异常看解决人、计划看主管）；
     3. 写：复用 exc.close_rows / plan.complete_rows / update_row / update_item，
        不另写一套校验，保证与明细页同口径。
     返回 {'ok': n, 'failed': [{kind,id,pipe_no,owner,error}], 'action': action}。
