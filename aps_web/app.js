@@ -278,7 +278,10 @@ const state = {
   cloudEvents: [],
   freezeCompleted: false,
   reportView: (typeof window !== 'undefined' && window.innerWidth <= 900) ? 'card' : 'table',
-  reportKeyword: ''
+  reportKeyword: '',
+  reportPage: 1,
+  reportPageSize: 100,
+  scanAutoComplete: true
 };
 
 /* ---------- 工具 ---------- */
@@ -889,18 +892,76 @@ function remnantGroups() {
   });
   return Object.keys(m).map(k => ({ ...m[k], key: k }));
 }
+function _handleBarcodeScan(code) {
+  const raw = String(code || '').trim();
+  if (!raw) return;
+  const all = activeSeed()['派工明细'] || [];
+  const low = raw.toLowerCase();
+  const hits = all.filter(r => {
+    const rk = reportKey(r).toLowerCase();
+    return rk === low || String(r['原料编号']).toLowerCase() === low || String(r['图号']).toLowerCase() === low
+      || String(r['原料编号']).toLowerCase().includes(low) || String(r['图号']).toLowerCase().includes(low);
+  });
+  if (!hits.length) {
+    toast('未找到匹配条码：' + raw);
+    return;
+  }
+  if (!state.scanAutoComplete) {
+    state.reportKeyword = raw;
+    state.reportPage = 1;
+    const kwEl = $('#fKeyword');
+    if (kwEl) kwEl.value = raw;
+    renderReportTable();
+    toast('已定位 ' + hits.length + ' 条匹配刀次');
+    return;
+  }
+  const target = hits.find(r => !state.reports[reportKey(r)]) || hits[0];
+  const k = reportKey(target);
+  const d = new Date();
+  const t = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const meName = (CLOUD.me && CLOUD.me.name) || '';
+  const cur = state.reports[k] || {};
+  const rec = {
+    '实际开始': cur['实际开始'] || t,
+    '实际结束': t,
+    '完工签字': cur['完工签字'] || meName,
+    '异常记录': cur['异常记录'] || '',
+    time: nowStr()
+  };
+  saveReport(k, rec).then(() => {
+    renderReportTable();
+    renderDashboard();
+    toast('扫码报工成功：' + target['原料编号'] + ' 第 ' + target['刀次'] + ' 刀 (' + target['图号'] + ')');
+  }).catch(e => toast('扫码报工失败：' + e.message));
+}
+
 function renderReport() {
   const devs = [...new Set((activeSeed()['派工明细'] || []).map(r => r['设备']))];
   $('#reportFilters').innerHTML = `<select id="fDevice"><option value="">全部设备</option>${devs.map(d => `<option ${d === state.reportDevice ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select>
     <input type="text" id="fKeyword" placeholder="按原料编号 / 图号筛选" value="${esc(state.reportKeyword)}">
+    <input type="text" id="fScanInput" placeholder="扫码枪输入（扫原料号/图号回车）" style="min-width:210px;border-color:var(--accent,#2563eb)">
+    <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;white-space:nowrap"><input type="checkbox" id="chkScanAutoDone" ${state.scanAutoComplete ? 'checked' : ''}> 扫码即完工</label>
     <div class="seg-tabs" id="reportViewToggle">
       <button type="button" class="seg-tab ${state.reportView === 'table' ? 'active' : ''}" data-rview="table">表格视图</button>
       <button type="button" class="seg-tab ${state.reportView === 'card' ? 'active' : ''}" data-rview="card">工位卡片</button>
     </div>
     ${cloudAvailable() ? '<button type="button" class="btn" id="btnExportReports">导出报工与余料台账 (.xlsx)</button>' : ''}
     <span class="chip" id="fCount"></span>`;
-  $('#fDevice').addEventListener('change', e => { state.reportDevice = e.target.value; renderReport(); });
-  $('#fKeyword').addEventListener('input', e => { state.reportKeyword = e.target.value; renderReportTable(); });
+  $('#fDevice').addEventListener('change', e => { state.reportDevice = e.target.value; state.reportPage = 1; renderReport(); });
+  $('#fKeyword').addEventListener('input', e => { state.reportKeyword = e.target.value; state.reportPage = 1; renderReportTable(); });
+  const scanInp = $('#fScanInput');
+  if (scanInp) {
+    scanInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const code = scanInp.value;
+        scanInp.value = '';
+        _handleBarcodeScan(code);
+      }
+    });
+  }
+  const chkScan = $('#chkScanAutoDone');
+  if (chkScan) chkScan.addEventListener('change', e => { state.scanAutoComplete = !!e.target.checked; });
   document.querySelectorAll('#reportViewToggle [data-rview]').forEach(btn => btn.addEventListener('click', () => {
     state.reportView = btn.dataset.rview;
     renderReport();
@@ -917,12 +978,49 @@ function reportRows() {
     (!state.reportDevice || r['设备'] === state.reportDevice) &&
     (!kw || String(r['原料编号']).toLowerCase().includes(kw) || String(r['图号']).toLowerCase().includes(kw)));
 }
+function _renderReportPager(total, page, pageSize) {
+  const tbl = $('#reportTable');
+  if (!tbl || !tbl.parentElement || !tbl.parentElement.parentElement) return;
+  let pager = $('#reportPager');
+  if (!pager) {
+    pager = document.createElement('div');
+    pager.id = 'reportPager';
+    pager.style.cssText = 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:12px;color:var(--muted,#64748b)';
+    tbl.parentElement.parentElement.appendChild(pager);
+  }
+  const pages = pageSize > 0 ? Math.max(1, Math.ceil(total / pageSize)) : 1;
+  if (total <= 50 && pageSize > 0) {
+    pager.style.display = 'none';
+    return;
+  }
+  pager.style.display = 'flex';
+  pager.innerHTML = `<span>共 ${total} 条 · 第 ${page} / ${pages} 页</span>
+    <span style="display:inline-flex;align-items:center;gap:6px">
+      每页 <select id="repPageSize" style="padding:2px 6px;font-size:12px">
+        <option value="50" ${pageSize === 50 ? 'selected' : ''}>50</option>
+        <option value="100" ${pageSize === 100 ? 'selected' : ''}>100</option>
+        <option value="200" ${pageSize === 200 ? 'selected' : ''}>200</option>
+        <option value="0" ${pageSize === 0 ? 'selected' : ''}>全部</option>
+      </select>
+      <button type="button" class="btn" id="repPrev" style="padding:2px 8px;font-size:12px" ${page <= 1 ? 'disabled' : ''}>上一页</button>
+      <button type="button" class="btn" id="repNext" style="padding:2px 8px;font-size:12px" ${page >= pages ? 'disabled' : ''}>下一页</button>
+    </span>`;
+  $('#repPageSize').addEventListener('change', e => { state.reportPageSize = Number(e.target.value); state.reportPage = 1; renderReportTable(); });
+  $('#repPrev').addEventListener('click', () => { if (state.reportPage > 1) { state.reportPage--; renderReportTable(); } });
+  $('#repNext').addEventListener('click', () => { if (state.reportPage < pages) { state.reportPage++; renderReportTable(); } });
+}
+
 function renderReportTable() {
   const rows = reportRows();
-  $('#fCount').textContent = '显示 ' + rows.length + ' 刀次';
+  const pageSize = state.reportPageSize;
+  const pages = pageSize > 0 ? Math.max(1, Math.ceil(rows.length / pageSize)) : 1;
+  if (state.reportPage > pages) state.reportPage = pages;
+  const start = pageSize > 0 ? (state.reportPage - 1) * pageSize : 0;
+  const pageRows = pageSize > 0 ? rows.slice(start, start + pageSize) : rows;
+  $('#fCount').textContent = '显示 ' + pageRows.length + ' / ' + rows.length + ' 刀次';
   $('#reportCount').textContent = '共 ' + rows.length + ' 条，已报工 ' + rows.filter(r => state.reports[reportKey(r)]).length + ' 条';
   const headers = ['设备', '原料编号', '刀次', '图号', '下料长度', '左端', '右端', '朝向', '计划开始', '计划结束', '实际开始', '实际结束', '完工签字', '异常记录', '操作'];
-  const body = rows.map(r => {
+  const body = pageRows.map(r => {
     const k = reportKey(r), cur = state.reports[k] || {};
     const done = !!state.reports[k];
     const inp = (f, v, type) => `<input class="report-input" type="${type || 'text'}" data-key="${esc(k)}" data-field="${f}" value="${esc(v || '')}" placeholder="${f === '异常记录' ? '选填' : ''}">`;
@@ -942,7 +1040,8 @@ function renderReportTable() {
     tr.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
     saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); }).catch(e => toast(e.message));
   }));
-  renderReportCards(rows);
+  renderReportCards(pageRows);
+  _renderReportPager(rows.length, state.reportPage, pageSize);
   renderRemnantTable();
 }
 
