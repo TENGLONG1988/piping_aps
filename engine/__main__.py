@@ -104,6 +104,8 @@ def cmd_verify_golden():
         errs.append('总切割次数 %s != %s' % (r3['total_cuts'], g3['total_cuts']))
     if abs(r3['total_calc_din'] - g3['total_calc_din']) > 1e-6:
         errs.append('总计算 DIN %s != %s' % (r3['total_calc_din'], g3['total_calc_din']))
+    if g3.get('weighted_late_all_zero') and r3.get('weighted_late', 0) > 1e-6:
+        errs.append('加权逾期 %.2f != 0' % r3.get('weighted_late', 0))
     if r4['detail_rows'] != rules['golden']['worker_sheet']['detail_rows']:
         errs.append('派工单明细行 %s != %s' % (r4['detail_rows'], rules['golden']['worker_sheet']['detail_rows']))
     if errs:

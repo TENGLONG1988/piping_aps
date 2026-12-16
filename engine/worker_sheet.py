@@ -1,17 +1,17 @@
 # -*- coding: utf-8 -*-
-"""工人版派工单阶段：把 APS 结果排成 J001 式两级表头下发单。
+"""工人版派工单阶段：把 APS 结果（aps_result.json）排成 J001 式两级表头下发单。
 
-口径：每根原料一个原料块，块内按刀次行数逐行写，原料级信息（原料编号、
+口径：每根原料一个原料块，块内按实际优化切割段序逐刀次写，原料级信息（原料编号、
 材质、d、母料长、计划时间、总切割次数、托盘、优先级）只在块首行写全，
-后续刀次行留空。137 行对应 15 个原料块；余料入库编号按原料一根，
-写在原料块首行。刀次行数来自实测派工单种子数据的原料块口径。
+后续刀次行留空。余料入库编号按原料一根，写在原料块首行。
+不再依赖 aps_web/seed.js 或硬编码批次名称。
 """
 import os, sys, json, io
 from collections import defaultdict
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
-from . import load_spec, ROOT
+from . import load_spec
 
 
 def endpoint_action(code, saw, rules):
@@ -21,37 +21,50 @@ def endpoint_action(code, saw, rules):
     return words.get(code, str(code or ''))
 
 
-def seed_cut_counts():
-    """从网页种子数据读取每根原料的刀次行数与原料级字段，作为下发单排版依据。"""
-    s = io.open(os.path.join(ROOT, 'aps_web', 'seed.js'), encoding='utf-8').read()
-    d = json.loads(s[s.find('=') + 1:].strip().rstrip(';'))
-    blocks = {}
-    for r in d['派工明细']:
-        key = (r['设备'], r['原料编号'])
-        blocks.setdefault(key, []).append(r)
-    return blocks
+def _hhmm(minute):
+    m = int(minute or 0)
+    return '%02d:%02d' % (m // 60, m % 60)
+
+
+def _split_ends(h_val, sep, orient):
+    parts = [p.strip() for p in str(h_val or '').split(sep) if p.strip()]
+    if len(parts) >= 2:
+        l_code, r_code = parts[0], parts[1]
+    elif len(parts) == 1:
+        l_code, r_code = parts[0], parts[0]
+    else:
+        l_code, r_code = '-', '-'
+    if orient == '对调':
+        return r_code, l_code
+    return l_code, r_code
 
 
 def main(result_path, out_path, rules=None):
     rules = rules or load_spec()
     ws_rule = rules['worker_sheet']
     cols = ws_rule['columns']
-    blue = ws_rule['colors']['primary'].lstrip('#')
     grid = ws_rule['colors']['grid'].lstrip('#')
+    sep = rules['parse']['spool_separator']
+
     data = json.load(io.open(result_path, encoding='utf-8'))
     assigns = {a['raw']: a for a in data['assigns']}
     raws = {r['no']: r for r in data['raws']}
-    blocks = seed_cut_counts()
+    batch_label = data.get('batch') or os.path.splitext(os.path.basename(result_path))[0]
+    shift_date = rules.get('aps', {}).get('schedule_date') or '排产基准日'
 
-    # 设备名映射：种子数据用简称，APS 结果用全称
-    dev_short = {'无齿锯': '无齿锯', '小相贯线切割': '小相贯线切割机',
-                 '大相贯线切割': '大相贯线切割机', '磁力火焰气割': '磁力火焰气割机'}
+    dev_short = {
+        '无齿锯': '无齿锯',
+        '小相贯线切割机': '小相贯线切割',
+        '大相贯线切割机': '大相贯线切割',
+        '磁力火焰气割机': '磁力火焰气割',
+    }
     by_dev = defaultdict(list)
-    for (short, no), rows in blocks.items():
-        full = dev_short.get(short, short)
-        by_dev[full].append((no, rows))
+    for a in data['assigns']:
+        no = a['raw']
+        if no in raws:
+            by_dev[a['device']].append((no, a, raws[no]))
     for dev in by_dev:
-        by_dev[dev].sort(key=lambda x: (assigns.get(x[0], {}).get('start', 0), x[0]))
+        by_dev[dev].sort(key=lambda x: (x[1].get('start', 0), x[0]))
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
@@ -64,10 +77,11 @@ def main(result_path, out_path, rules=None):
     detail_rows = 0
     for dev in ordered:
         gids = by_dev.get(dev, [])
-        short = next((k for k, v in dev_short.items() if v == dev), dev)
+        short = dev_short.get(dev, dev)
         sh = wb.create_sheet('派工-' + short)
-        sh.append(['切割计划 · %s    工程: 集萃502  班次日: 2026-12-09  开机人数: %d  原料数: %d' %
-                   (dev, max([assigns.get(no, {}).get('crew', 1) for no, _ in gids] or [1]), len(gids))])
+        max_crew = max([a.get('crew', 1) for _, a, _ in gids] or [1])
+        sh.append(['切割计划 · %s    工程: %s  班次日: %s  开机人数: %d  原料数: %d' %
+                   (dev, batch_label, shift_date, max_crew, len(gids))])
         sh.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(cols))
         sh.cell(row=1, column=1).font = Font(bold=True, size=12)
         groups_head = ['序号'] + ['材料'] + [None] * 8 + ['零件'] + [None] * 7 + ['现场签认'] + [None] * 4
@@ -87,31 +101,40 @@ def main(result_path, out_path, rules=None):
             cell.border = border
         r = 4
         saw = dev == '无齿锯'
-        for no, rows in gids:
-            a = assigns.get(no, {})
-            aps_raw = raws.get(no, {})
+        for no, a, raw in gids:
+            rows = raw.get('rows') or []
+            cut_order = raw.get('order') or list(range(len(rows)))
+            flips = raw.get('flips') or ['原向'] * len(rows)
+            rawlen = float(raw.get('rawlen') or 0)
+            cum_len = 0.0
             first = True
-            for idx, z in enumerate(rows):
+            for cut_idx, orig_idx in enumerate(cut_order):
+                z = rows[orig_idx]
+                orient = flips[cut_idx] if cut_idx < len(flips) else '原向'
+                seg_len = float(z.get('len') or 0)
+                cum_len += seg_len
+                rem_len = max(0.0, rawlen - cum_len) if rawlen > 0 else None
+                l_code, r_code = _split_ends(z.get('h'), sep, orient)
                 row = [None] * len(cols)
                 row[0] = detail_rows + 1
                 if first:
-                    row[1] = no
-                    row[2] = z['材质']
-                    row[3] = z['d']
-                    row[4] = z['母料长']
-                    row[5] = z['计划开始']
-                    row[6] = z['计划结束']
-                    row[7] = z['总切割次数']
-                    row[8] = z['托盘']
-                    row[9] = z['优先级']
-                row[10] = z['刀次']
-                row[11] = z['图号']
-                row[12] = z['下料长度']
-                row[13] = endpoint_action(str(z['左端'] or '-'), saw, rules)
-                row[14] = endpoint_action(str(z['右端'] or '-'), saw, rules)
-                row[15] = z['朝向']
-                row[16] = z['累计长度']
-                row[17] = z['剩余长度']
+                    row[1] = raw.get('model') or no
+                    row[2] = raw.get('mat')
+                    row[3] = raw.get('d')
+                    row[4] = raw.get('rawlen')
+                    row[5] = _hhmm(a.get('start', 0))
+                    row[6] = _hhmm(a.get('end', 0))
+                    row[7] = raw.get('cuts')
+                    row[8] = z.get('tray')
+                    row[9] = z.get('seq')
+                row[10] = cut_idx + 1
+                row[11] = z.get('g')
+                row[12] = z.get('len')
+                row[13] = endpoint_action(l_code, saw, rules)
+                row[14] = endpoint_action(r_code, saw, rules)
+                row[15] = orient
+                row[16] = round(cum_len, 2)
+                row[17] = round(rem_len, 2) if rem_len is not None else None
                 sh.append(row)
                 for c in range(1, len(cols) + 1):
                     sh.cell(row=r, column=c).border = border
@@ -128,8 +151,10 @@ def main(result_path, out_path, rules=None):
     for c in range(1, 5):
         sh.cell(row=1, column=c).font = Font(bold=True)
         sh.cell(row=1, column=c).fill = head_fill
+    weights = data.get('tray_weights') or {}
     for t, tm in data.get('tray_kit', {}).items():
-        sh.append([t, tm, 1, None])
+        sh.append([t, tm, weights.get(str(t), 1), None])
+
     sh = wb.create_sheet('使用说明')
     for line in ['每台设备一张下发单，派工与原料切割卡合并。',
                  '材料信息按原料块首行写全，后续刀次行只写刀次级列。',
