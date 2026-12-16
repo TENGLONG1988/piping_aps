@@ -213,7 +213,63 @@ def main():
             zdata = resp.read()
         with zipfile.ZipFile(io.BytesIO(zdata), 'r') as zf:
             names = zf.namelist()
-            assert 'aps_result.json' in names and '工人版派工单.xlsx' in names, names
+            assert 'aps_result.json' in names and '工人版派工单.xlsx' in names and 'APS排程复核底稿.xlsx' in names, names
+            import openpyxl
+            wb_aps = openpyxl.load_workbook(io.BytesIO(zf.read('APS排程复核底稿.xlsx')))
+            assert wb_aps.sheetnames == ['汇总', '排产明细', '设备负荷', '托盘齐套', '约束校验', '原料级排程', '不可行清单'], wb_aps.sheetnames
+            ws_tray = wb_aps['托盘齐套']
+            due_vals = [ws_tray.cell(row=r, column=3).value for r in range(2, ws_tray.max_row + 1)]
+            assert any(str(v).startswith('2026-12-') for v in due_vals), due_vals
+
+        # 9. Verify real 托盘齐套 due dates in /api/dashboard
+        trays_view = d1['view']['托盘齐套']
+        assert any(str(x.get('需求时间', '')).startswith('2026-12-') for x in trays_view), trays_view
+
+        # 10. Verify reports/remnants Excel export (2 sheets)
+        st_r2, cur_rows, _ = _req(port, 'GET', '/api/rows?batch=%s' % batch, cookie=cookie)
+        assert st_r2 == 200 and cur_rows
+        st, jrem, _ = _req(port, 'POST', '/api/remnants', {
+            'batch': batch, 'key': '%s|%s' % (cur_rows[0]['device'], cur_rows[0]['raw_no']),
+            '余料入库编号': 'REM-TEST-001', '余料长度': 1200
+        }, cookie=cookie)
+        assert st == 200 and jrem['ok'], (st, jrem)
+        req_exp = urllib.request.Request(
+            'http://127.0.0.1:%d/api/reports/export?batch=%s' % (port, batch),
+            headers={'Cookie': cookie},
+        )
+        with urllib.request.urlopen(req_exp, timeout=15) as resp:
+            assert resp.status == 200
+            wb_rep = openpyxl.load_workbook(io.BytesIO(resp.read()))
+        assert wb_rep.sheetnames == ['刀次报工明细', '余料入库清单'], wb_rep.sheetnames
+        rem_sheet = wb_rep['余料入库清单']
+        rem_nos = [rem_sheet.cell(row=r, column=8).value for r in range(2, rem_sheet.max_row + 1)]
+        assert 'REM-TEST-001' in rem_nos, rem_nos
+
+        # 11. Duplicate batch returns 409; POST /api/run-all on new batch; archive & delete batch
+        st_dup, j_dup, _ = _req(port, 'POST', '/api/batches', {'name': batch, 'workshop': 'ws_carbon'}, cookie=cookie)
+        assert st_dup == 409, (st_dup, j_dup)
+
+        batch2 = 'CLOS-RUNALL-02'
+        st, jb2, _ = _req(port, 'POST', '/api/batches', {'name': batch2, 'workshop': 'ws_carbon'}, cookie=cookie)
+        assert st == 200 and jb2['id'] == batch2
+        st, _ = _upload(port, batch2, 'nesting', nest_fp, cookie)
+        assert st == 200
+        st, _ = _upload(port, batch2, 'tray', tray_fp, cookie)
+        assert st == 200
+        st, jall, _ = _req(port, 'POST', '/api/run-all', {'batch': batch2}, cookie=cookie)
+        assert st == 200 and jall['ok'] and len(jall['stages']) == 4, (st, jall)
+
+        # Default batch cannot be archived
+        st_f, _, _ = _req(port, 'POST', '/api/batches/archive', {'batch': 'F502-J001', 'action': 'archive'}, cookie=cookie)
+        assert st_f == 400
+        # Archive batch2 -> hidden from default /api/batches
+        st_a, ja, _ = _req(port, 'POST', '/api/batches/archive', {'batch': batch2, 'action': 'archive'}, cookie=cookie)
+        assert st_a == 200 and ja['action'] == 'archive'
+        st_l, blist, _ = _req(port, 'GET', '/api/batches', cookie=cookie)
+        assert st_l == 200 and all(x['id'] != batch2 for x in blist), blist
+        # Delete batch2 permanently
+        st_d, jd, _ = _req(port, 'POST', '/api/batches/archive', {'batch': batch2, 'action': 'delete'}, cookie=cookie)
+        assert st_d == 200 and jd['action'] == 'delete'
 
         httpd.shutdown()
         print('ALL ENGINEERING CLOSURE TESTS PASSED!')

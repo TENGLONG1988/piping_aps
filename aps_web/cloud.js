@@ -82,6 +82,16 @@ function setCloudBatch(batchId) {
   CLOUD.batch = batchId;
   if (batchId) sessionStorage.setItem('aps_active_batch', batchId);
 }
+async function archiveBatchCloud(batchId, action) {
+  if (!cloudAvailable()) throw new Error('当前为本地演示，无法管理云端批次');
+  const res = await api('POST', '/batches/archive', { batch: batchId || CLOUD.batch, action: action || 'archive' });
+  const bs = await api('GET', '/batches').catch(() => []);
+  CLOUD.batches = Array.isArray(bs) ? bs : [];
+  CLOUD.batch = CLOUD.batches.length ? CLOUD.batches[0].id : null;
+  if (CLOUD.batch) sessionStorage.setItem('aps_active_batch', CLOUD.batch);
+  else sessionStorage.removeItem('aps_active_batch');
+  return res;
+}
 
 /* 实时拉取云端排产看板、派工明细、参数与事件 */
 function fetchDashboardCloud(batch) {
@@ -158,6 +168,10 @@ function runStage(stage, opts) {
   if (!cloudAvailable()) return Promise.reject(new Error('当前为本地演示，需部署到带后端的应用才能执行计算'));
   return api('POST', '/run', Object.assign({ batch: CLOUD.batch, stage: stage }, opts || {}));
 }
+function runAllStages(opts) {
+  if (!cloudAvailable()) return Promise.reject(new Error('当前为本地演示，需部署到带后端的应用才能执行计算'));
+  return api('POST', '/run-all', Object.assign({ batch: CLOUD.batch }, opts || {}));
+}
 /* 交付表清单与打包下载 */
 function deliverablesOf(stage) {
   if (!cloudAvailable()) return Promise.resolve(null);
@@ -165,6 +179,9 @@ function deliverablesOf(stage) {
 }
 function deliverablesZipUrl(batch) {
   return CLOUD.base + '/deliverables/zip?batch=' + encodeURIComponent(batch || CLOUD.batch || '');
+}
+function reportsExportUrl(batch) {
+  return CLOUD.base + '/reports/export?batch=' + encodeURIComponent(batch || CLOUD.batch || '');
 }
 /* 事件流水 */
 function addEventCloud(type, text) {

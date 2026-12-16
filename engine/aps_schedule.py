@@ -327,6 +327,7 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
 
     tray_kit = defaultdict(int)
     spool_wait = defaultdict(list)
+    spool_tray = {}
     for no, raw in raws.items():
         for i, z in enumerate(raw['rows']):
             t = str(z['tray'])
@@ -334,6 +335,7 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
             sp = spool_no(z['g'], rules)
             if sp:
                 spool_wait[sp].append(inst_finish[(no, i)])
+                spool_tray.setdefault(sp, t)
 
     demand = tray_demand or {}
     late = {}
@@ -378,8 +380,15 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
 
     obj = (hard_pen, weighted_late, max(late.values() or [0]), total_wait, max_wait,
            overtime_total_min, overtime_max_dev_min, crew_peak, max_finish, load_range, pref_sum, -seq_rate)
+    tray_spool_max_wait = defaultdict(int)
+    for sp, vs in spool_wait.items():
+        if len(vs) > 1:
+            t_sp = spool_tray.get(sp, '')
+            tray_spool_max_wait[t_sp] = max(tray_spool_max_wait[t_sp], max(vs) - min(vs))
     return {'obj': obj, 'assigns': assigns, 'finish': finish, 'inst_finish': inst_finish,
-            'tray_kit': dict(tray_kit), 'tray_weights': weights, 'weighted_late': weighted_late,
+            'tray_kit': dict(tray_kit), 'tray_late': dict(late),
+            'tray_spool_max_wait': dict(tray_spool_max_wait),
+            'tray_weights': weights, 'weighted_late': weighted_late,
             'spool_total_wait': total_wait, 'spool_max_wait': max_wait,
             'overtime_total_min': overtime_total_min, 'overtime_max_dev_min': overtime_max_dev_min,
             'overtime_crew_min': overtime_crew_min, 'days_used': days_used,
@@ -494,6 +503,19 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
         'machine_assign': dict(res['machine_assign']),
         'tray_kit': {t: hhmm(v, daily_win) for t, v in res['tray_kit'].items()},
         'tray_weights': res['tray_weights'],
+        'tray_details': [
+            {
+                'tray': str(t),
+                'weight': int(round(float(res['tray_weights'].get(str(t), 1)))),
+                'due_date': (tray_demand[str(t)].strftime('%Y-%m-%d') if str(t) in tray_demand else '-'),
+                'kit_time': hhmm(res['tray_kit'][t], daily_win),
+                'late_min': int(res['tray_late'].get(t, 0)),
+                'late_hours': round(float(res['tray_late'].get(t, 0)) / 60.0, 2),
+                'weighted_late_min': round(float(res['tray_late'].get(t, 0)) * float(res['tray_weights'].get(str(t), 1)), 1),
+                'over_kit_window': bool(res['tray_spool_max_wait'].get(str(t), 0) > int(round(float(rules.get('aps', {}).get('kit_window_h', 8)) * 60))),
+            }
+            for t in sorted(res['tray_kit'].keys(), key=lambda x: (-float(res['tray_weights'].get(str(x), 0)), str(x)))
+        ],
         'constraints_pass': not fails, 'constraint_fails': fails, 'objective': list(res['obj']),
         'assigns': res['assigns'],
         'raws': [{'no': no, 'model': raw['model'], 'd': raw['d'], 'rawlen': raw['rawlen'], 'mat': raw['mat'],
@@ -514,6 +536,160 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
     print('RESULT', result_path)
     return out
 
+
+
+def write_aps_workbook(data, xlsx_path, rules=None):
+    """生成 7 子表排产工程师复核底稿（汇总/排产明细/设备负荷/托盘齐套/约束校验/原料级排程/不可行清单）。"""
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from engine import worker_sheet
+    rules = rules or load_spec()
+    daily_win = int(rules.get('aps', {}).get('calendar', {}).get('daily_window_min', 660))
+    raws = data.get('raws') or []
+    raw_map = {r['no']: r for r in raws}
+    assigns = data.get('assigns') or []
+    detail_rows = worker_sheet.build_detail_rows(data, rules)
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    hdr_font = Font(name='Microsoft YaHei', size=10, bold=True, color='FFFFFF')
+    hdr_fill = PatternFill('solid', fgColor='1F4E78')
+    body_font = Font(name='Microsoft YaHei', size=10)
+    center = Alignment(horizontal='center', vertical='center')
+
+    def _add_sheet(title, headers, rows):
+        ws = wb.create_sheet(title=title)
+        ws.append(headers)
+        for col_idx in range(1, len(headers) + 1):
+            cell = ws.cell(row=1, column=col_idx)
+            cell.font = hdr_font
+            cell.fill = hdr_fill
+            cell.alignment = center
+        for r in rows:
+            ws.append(r)
+        for row in ws.iter_rows(min_row=2, max_row=ws.max_row):
+            for cell in row:
+                cell.font = body_font
+        ws.freeze_panes = 'A2'
+        for col in ws.columns:
+            w = max(len(str(c.value or '')) for c in col)
+            ws.column_dimensions[col[0].column_letter].width = min(44, max(10, int(w * 1.35) + 3))
+        return ws
+
+    # 1. 汇总
+    seg_cnt = sum(len(r.get('rows') or []) for r in raws)
+    summary_rows = [
+        ['批次', data.get('batch', '')],
+        ['规格版本', data.get('spec_version', '')],
+        ['求解引擎', data.get('engine', '')],
+        ['迭代代数 / 停止条件', '%s / %s' % (data.get('generations', 0), data.get('stop', ''))],
+        ['原料数', len(raws)],
+        ['下料段实例数', seg_cnt],
+        ['总切割次数', int(data.get('total_cuts') or 0)],
+        ['总计算DIN', round(float(data.get('total_calc_din') or 0), 2)],
+        ['总P预估DIN', round(float(data.get('total_p_estimated_din') or 0), 2)],
+        ['计算DIN与P合计差异', round(float(data.get('diff') or 0), 2)],
+        ['总加权逾期分钟', round(float(data.get('weighted_late') or 0), 1)],
+        ['加权逾期托盘数', int(data.get('weighted_late_trays') or 0)],
+        ['人员峰值', int(data.get('crew_peak') or 0)],
+        ['总加班分钟', round(float(data.get('overtime_total_min') or 0), 1)],
+        ['最大完工时间', str(data.get('max_finish') or '')],
+        ['排程天数', int(data.get('days_used') or 1)],
+        ['已冻结完工母料数', int(data.get('frozen_count') or 0)],
+        ['硬约束是否全通过', '通过' if data.get('constraints_pass') else '存在失败'],
+    ]
+    _add_sheet('汇总', ['指标', '数值'], summary_rows)
+
+    # 2. 排产明细
+    _add_sheet('排产明细',
+               ['设备', '原料编号', '刀次', '图号', '材质', 'd', '母料长', '下料长度', '左端', '右端', '朝向', '剩余长度', '计划开始', '计划结束'],
+               [[r['device'], r['raw_no'], r['cut_no'], r['drawing'], r.get('material', ''), r.get('d', ''),
+                 r.get('mother_len', 0), r['seg_len'], r.get('left_end', ''), r.get('right_end', ''),
+                 r['orient'], r.get('remain_len', 0), r['plan_start'], r['plan_end']] for r in detail_rows])
+
+    # 3. 设备负荷
+    by_mach = {}
+    for a in assigns:
+        m = a.get('machine') or a.get('device') or ''
+        st, ed = float(a.get('start') or 0), float(a.get('end') or 0)
+        dur = float(a.get('dur') or max(0.0, ed - st))
+        rec = by_mach.setdefault(m, {'dur': 0.0, 'raws': 0, 'din': 0.0, 'chg': 0, 'min_s': st, 'max_e': ed})
+        rec['dur'] += dur; rec['raws'] += 1
+        rec['min_s'] = min(rec['min_s'], st); rec['max_e'] = max(rec['max_e'], ed)
+        if a.get('changeover'): rec['chg'] += 1
+        r_obj = raw_map.get(a.get('raw'))
+        if r_obj:
+            loads = r_obj.get('loads') or []
+            for idx, z in enumerate(r_obj.get('rows') or []):
+                rec['din'] += float(z.get('d') or 0) * float(loads[idx] if idx < len(loads) else 0)
+    days_used = max(1, int(data.get('days_used') or 1))
+    dev_rows = []
+    for m, rec in sorted(by_mach.items()):
+        avail = max(1, daily_win * days_used)
+        dev_rows.append([m, round(rec['dur'], 1), daily_win, round(rec['dur'] / avail * 100, 1),
+                         rec['raws'], round(rec['din'], 2), rec['chg'],
+                         '%s ~ %s' % (hhmm(rec['min_s'], daily_win), hhmm(rec['max_e'], daily_win))])
+    _add_sheet('设备负荷', ['设备', '计划工时(分钟)', '可用工时(分钟/日)', '利用率(%)', '原料数', '计算DIN合计', '换模次数', '并行时段'], dev_rows)
+
+    # 4. 托盘齐套
+    td_list = data.get('tray_details') or []
+    tray_rows = [[t['tray'], t['weight'], t['due_date'], t['kit_time'], t['late_hours'],
+                  t['weighted_late_min'], '是' if t.get('over_kit_window') else '否'] for t in td_list]
+    _add_sheet('托盘齐套', ['托盘号', '权重', '需求日期', '齐套时间', '延误小时', '加权逾期分钟', '是否超齐套窗'], tray_rows)
+
+    # 5. 约束校验 & 7. 不可行清单
+    c_descs = [
+        ('C0', '切割次数下限与最小端面配对'), ('C1', '母料单机整根加工不拆分'),
+        ('C2', '设备管径能力匹配'), ('C3', '设备适配与开机台数约束'),
+        ('C4', '同台设备作业时段不重叠'), ('C5', '作业窗口与单根不跨日约束'),
+        ('C6', '班组定员人数峰值约束'), ('C7', '成品管段齐套窗口约束'),
+        ('C8', '单根母料工时与产能核算口径'),
+    ]
+    fails = data.get('constraint_fails') or {}
+    fail_map = {}
+    if isinstance(fails, dict):
+        for k, v in fails.items():
+            fail_map[str(k)] = [str(x) for x in (v if isinstance(v, list) else [v])]
+    else:
+        for f in fails:
+            s = str(f)
+            fail_map.setdefault(s.split(':', 1)[0].split(' ', 1)[0].strip(), []).append(s)
+    c_rows, infeas_rows = [], []
+    for code, desc in c_descs:
+        hit = fail_map.get(code)
+        c_rows.append([code, '失败' if hit else '通过', desc, '；'.join(hit) if hit else '无'])
+        if hit:
+            for item in hit:
+                infeas_rows.append([code, desc, item])
+    _add_sheet('约束校验', ['约束', '结果', '内容', '失败位置/说明'], c_rows)
+
+    # 6. 原料级排程
+    sep = rules.get('parse', {}).get('spool_separator', '-')
+    sp_seg = int(rules.get('parse', {}).get('spool_segment', 2))
+    raw_sched_rows = []
+    for a in sorted(assigns, key=lambda x: (float(x.get('start') or 0), str(x.get('raw') or ''))):
+        rno = a.get('raw') or ''
+        r_obj = raw_map.get(rno) or {}
+        r_rows = r_obj.get('rows') or []
+        order = r_obj.get('order') or list(range(len(r_rows)))
+        loads = r_obj.get('loads') or []
+        calc_din = sum(float(z.get('d') or 0) * float(loads[idx] if idx < len(loads) else 0) for idx, z in enumerate(r_rows))
+        trays = list(dict.fromkeys(str(z.get('tray') or '') for z in r_rows if z.get('tray')))
+        spools = list(dict.fromkeys(sep.join(str(z.get('g') or '').split(sep)[:sp_seg]) for z in r_rows if z.get('g')))
+        seq_drawings = [str(r_rows[i].get('g') or '') for i in order if 0 <= i < len(r_rows)]
+        raw_sched_rows.append([
+            rno, a.get('machine') or a.get('device') or '', trays[0] if trays else '',
+            r_obj.get('d', ''), int(r_obj.get('cuts') or len(r_rows)), round(calc_din, 2),
+            hhmm(float(a.get('start') or 0), daily_win), hhmm(float(a.get('end') or 0), daily_win),
+            ' → '.join(seq_drawings), '、'.join(spools),
+        ])
+    _add_sheet('原料级排程', ['原料编号', '设备', '托盘号', 'd', '总切割次数', '总计算DIN', '开始', '结束', '优化后段序', '成品管段号'], raw_sched_rows)
+
+    # 7. 不可行清单
+    _add_sheet('不可行清单', ['约束代码', '约束说明', '冲突明细'], infeas_rows)
+
+    os.makedirs(os.path.dirname(xlsx_path) or '.', exist_ok=True)
+    wb.save(xlsx_path)
+    return xlsx_path
 
 if __name__ == '__main__':
     if len(sys.argv) != 4:
