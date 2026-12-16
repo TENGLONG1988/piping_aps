@@ -47,9 +47,21 @@ function activeRules() {
 }
 function isCarbon() { return state.activeWorkshop === 'ws_carbon'; }
 function workshopName() { return (WORKSHOPS.find(x => x.id === state.activeWorkshop) || WORKSHOPS[0]).name; }
-/* 数据层：当前只有碳钢管车间有真实样本数据 */
-function activeSeed() { return isCarbon() ? SEED : {}; }
-function hasData() { return isCarbon(); }
+/* 数据层：云端部署优先读取后端实时数据库/排产结果；离线静态演示回退 SEED */
+function activeSeed() {
+  if (!isCarbon()) return {};
+  if (cloudAvailable() && state.liveData) {
+    if (state.liveData.source === 'db' || state.liveData.source === 'empty') {
+      return state.liveData;
+    }
+  }
+  return SEED;
+}
+function hasData() {
+  if (!isCarbon()) return false;
+  if (cloudAvailable() && state.liveData && state.liveData.source === 'empty') return false;
+  return true;
+}
 
 /* 设备模板：一台设备的参数集合，按设备分类排序展示 */
 const DEVICE_FIELDS = [
@@ -262,6 +274,9 @@ const state = {
   paramEdit: false,
   activeStage: PIPELINE[0].id,
   reportDevice: '',
+  liveData: null,
+  cloudEvents: [],
+  freezeCompleted: false,
   reportKeyword: ''
 };
 
@@ -298,16 +313,142 @@ function renderAll() {
   renderHistory(); renderParamForm(); renderLockedRules();
 }
 
+function _normCloudRow(r) {
+  if (r && r['设备'] !== undefined) return r;
+  const ep = String(r.endpoint || '');
+  const parts = ep.split('/').map(s => s.trim());
+  return {
+    '设备': r.device || '',
+    '原料编号': r.raw_no || '',
+    '刀次': r.cut_no || 0,
+    '图号': r.drawing || '',
+    '下料长度': r.seg_len || 0,
+    '左端': r.left_end || parts[0] || '',
+    '右端': r.right_end || parts[1] || '',
+    '朝向': r.orient || '',
+    '计划开始': r.plan_start || '',
+    '计划结束': r.plan_end || '',
+    '材质': r.material || '',
+    'd': r.d || '',
+    '母料长': r.mother_len || 0,
+    '剩余长度': r.remain_len !== undefined && r.remain_len !== null ? r.remain_len : 0
+  };
+}
+
+function renderTopBatch() {
+  const wrap = $('#topBatchWrap'), sel = $('#topBatchSelect');
+  if (!wrap || !sel) return;
+  if (!cloudAvailable()) { wrap.style.display = 'none'; return; }
+  wrap.style.display = '';
+  const list = CLOUD.batches || [];
+  sel.innerHTML = list.map(b => `<option value="${esc(b.id)}" ${b.id === CLOUD.batch ? 'selected' : ''}>${esc(b.name || b.id)}</option>`).join('');
+  if (!sel.dataset.bound) {
+    sel.dataset.bound = '1';
+    sel.addEventListener('change', e => {
+      setCloudBatch(e.target.value);
+      syncCloudBatch(CLOUD.batch).then(() => toast('已切换至批次 ' + CLOUD.batch));
+    });
+  }
+  const btn = $('#btnNewBatch');
+  if (btn && !btn.dataset.bound) {
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', () => {
+      const name = (window.prompt('请输入新批次名称（如 F503-J002）：', '') || '').trim();
+      if (!name) return;
+      createBatchCloud(name, state.activeWorkshop)
+        .then(() => syncCloudBatch(CLOUD.batch))
+        .then(() => toast('已创建并切换至批次 ' + CLOUD.batch))
+        .catch(e => toast(e.message));
+    });
+  }
+}
+
+async function syncCloudBatch(batchId) {
+  if (!cloudAvailable()) return;
+  const bid = batchId || CLOUD.batch;
+  if (!bid) return;
+  try {
+    const [dash, rows, params, events] = await Promise.all([
+      fetchDashboardCloud(bid),
+      fetchRowsCloud(bid),
+      fetchParamsCloud(state.activeWorkshop).catch(() => null),
+      fetchEventsCloud(bid).catch(() => [])
+    ]);
+    const normRows = Array.isArray(rows) ? rows.map(_normCloudRow) : [];
+    const view = dash && dash.view ? dash.view : null;
+    if (dash && dash.source === 'db') {
+      const fallbackSummary = {
+        '原料数': (dash.kpi && dash.kpi['原料数']) || 0,
+        '下料段实例数': normRows.length,
+        '总切割次数': (dash.kpi && dash.kpi['刀次数']) || normRows.length,
+        '总计算DIN': 0, '总P预估DIN': 0, '计算DIN与P合计差异': 0,
+        '总加权逾期分钟': 0, '加权逾期托盘数': 0, '人员峰值': 0, '总加班分钟': 0,
+        '最大完工时间': '-', '排程天数': 1
+      };
+      state.liveData = {
+        source: 'db',
+        '汇总': (view && view['汇总']) || fallbackSummary,
+        '设备负荷': (view && view['设备负荷']) || [],
+        '托盘齐套': (view && view['托盘齐套']) || [],
+        '约束校验': (view && view['约束校验']) || [],
+        '派工明细': normRows
+      };
+    } else if (dash && dash.source === 'empty') {
+      state.liveData = {
+        source: 'empty',
+        '汇总': {}, '设备负荷': [], '托盘齐套': [], '约束校验': [], '派工明细': []
+      };
+    } else {
+      state.liveData = { source: 'seed' };
+    }
+    const reps = {};
+    ((dash && dash.reports) || []).forEach(r => {
+      if (!r || !r.rkey) return;
+      reps[r.rkey] = {
+        '实际开始': r.actual_start || '',
+        '实际结束': r.actual_end || '',
+        '完工签字': r.sign || '',
+        '异常记录': r.exception || '',
+        time: r.created_at || ''
+      };
+    });
+    state.reports = reps;
+    const rems = {};
+    ((dash && dash.remnants) || []).forEach(r => {
+      if (!r || !r.rkey) return;
+      rems[r.rkey] = {
+        '余料入库编号': r.remnant_no || '',
+        '余料长度': r.remnant_len || 0,
+        time: r.created_at || ''
+      };
+    });
+    state.remnants = rems;
+    if (params && typeof params === 'object' && Object.keys(params).length) {
+      state.params = Object.assign({}, state.params, params);
+    }
+    state.cloudEvents = Array.isArray(events) ? events : [];
+    renderTopBatch();
+    renderCloudBar();
+    renderAll();
+    const activeNav = document.querySelector('.tree-l2[data-owner="cutting"] .nav-item.active');
+    if (activeNav && activeNav.dataset.view === 'report') renderReport();
+  } catch (e) {
+    toast('同步批次数据失败：' + e.message);
+  }
+}
+
 function renderCloudBar() {
   const el = $('#chipCloud');
   if (!el) return;
   if (cloudAvailable()) {
-    el.textContent = '云端 · ' + ((CLOUD.me && CLOUD.me.name) || '已登录') + ' · 批次 ' + (CLOUD.batch || '未选择');
+    const srcTag = state.liveData && state.liveData.source === 'db' ? '实时' : (state.liveData && state.liveData.source === 'empty' ? '待排产' : '示例');
+    el.textContent = '云端 · ' + ((CLOUD.me && CLOUD.me.name) || '已登录') + ' · 批次 ' + (CLOUD.batch || '未选择') + ' (' + srcTag + ')';
     el.className = 'chip chip-blue';
   } else {
     el.textContent = '本地演示（数据仅存本浏览器）';
     el.className = 'chip';
   }
+  renderTopBatch();
 }
 
 /* ---------- 导航 ---------- */
@@ -334,13 +475,18 @@ function renderDashboard() {
     { label: '总计算 DIN', value: fmt(s['总计算DIN']), sub: 'P 预估 ' + fmt(s['总P预估DIN']) + '，差异 ' + fmt(s['计算DIN与P合计差异']), accent: true },
     { label: '加权逾期', value: fmt(s['总加权逾期分钟']), sub: '分钟，逾期托盘 ' + fmt(s['加权逾期托盘数']) + ' 个' },
     { label: '人员峰值', value: fmt(s['人员峰值']), sub: '定员 7 人，总加班 ' + fmt(s['总加班分钟']) + ' 分钟' },
-    { label: '最大完工', value: (s['最大完工时间'] || '').slice(11) || '-', sub: s['最大完工时间'] || '' },
+    { label: '最大完工', value: ((s['最大完工时间'] || '').length > 11 ? (s['最大完工时间'] || '').slice(11) : (s['最大完工时间'] || '-')), sub: (s['排程天数'] > 1 ? ('跨 ' + s['排程天数'] + ' 天 · ') : '') + (s['最大完工时间'] || '') + (s['已冻结母料数'] > 0 ? (' · 已冻结 ' + s['已冻结母料数'] + ' 根') : '') },
     { label: 'C0-C8 校验', value: (activeSeed()['约束校验'] || []).filter(c => c['结果'] === '通过').length + ' / 9', sub: '九条硬约束' }
   ];
   const dp = paramDiff();
   if (dp.length) kpis.push({ label: '参数偏离默认', value: fmt(dp.length), sub: '项，导入页可设置', custom: true });
   if (!hasData()) {
-    $('#kpis').innerHTML = `<div class="ws-empty"><div class="ws-empty-icon">◌</div>
+    const isEmptyBatch = isCarbon() && cloudAvailable() && state.liveData && state.liveData.source === 'empty';
+    $('#kpis').innerHTML = isEmptyBatch
+      ? `<div class="ws-empty"><div class="ws-empty-icon">◌</div>
+      <div class="ws-empty-title">批次 ${esc(CLOUD.batch || '')} · 尚未执行排程</div>
+      <div class="ws-empty-desc">请在「原始表导入」上传套料清单与托盘需求计划，然后在「交付表输出」依次执行列准备 → DIN 核算 → APS 排程，看板与工人报工将自动展示实时结果。</div></div>`
+      : `<div class="ws-empty"><div class="ws-empty-icon">◌</div>
       <div class="ws-empty-title">${esc(workshopName())} 暂无排产数据</div>
       <div class="ws-empty-desc">该车间为独立作用域，尚未导入原始表或执行 APS 排程；当前不会展示碳钢管车间的数据。</div></div>`;
     $('#deviceLoad').innerHTML = '<div class="empty">暂无设备负荷数据</div>';
@@ -629,25 +775,47 @@ function renderOutput() {
   $('#outputTabs').innerHTML = PIPELINE.map(p => `<div class="stage-tab ${p.id === state.activeStage ? 'active' : ''}" data-stage="${p.id}">${p.order}. ${esc(p.name)}</div>`).join('');
   document.querySelectorAll('.stage-tab').forEach(t => t.addEventListener('click', () => { state.activeStage = t.dataset.stage; renderOutput(); }));
   const p = PIPELINE.find(x => x.id === state.activeStage) || PIPELINE[0];
-  $('#outputCards').innerHTML = `<div class="cards">${p.deliverables.map(d => `<div class="card">
+  const freezeHtml = p.id === 'aps-schedule'
+    ? `<div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;font-size:13px"><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chkFreezeCompleted" ${state.freezeCompleted ? 'checked' : ''}> 班中滚动重排：自动冻结已全部完工报工的母料</label></div>`
+    : '';
+  $('#outputCards').innerHTML = freezeHtml + `<div class="cards">${p.deliverables.map(d => `<div class="card">
     <div class="card-head"><h3>${esc(d.name)}</h3>${tag(d.tag, 'info')}</div>
     <div class="card-desc">${esc(d.desc)}</div>
     <div class="card-actions"><button class="btn btn-primary" data-act="run" data-name="${esc(d.name)}">执行本阶段</button><button class="btn" data-act="preview" data-name="${esc(d.name)}">查看/下载</button></div>
     <div class="ext-line">扩展点：${esc(d.ext)}</div>
   </div>`).join('')}</div>`;
+  const chkFreeze = $('#chkFreezeCompleted');
+  if (chkFreeze) chkFreeze.addEventListener('change', e => { state.freezeCompleted = !!e.target.checked; });
   document.querySelectorAll('[data-act="path"]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText('E:\\AI\\APS\\' + b.dataset.name); toast('已复制路径：' + b.dataset.name); }));
   document.querySelectorAll('[data-act="preview"]').forEach(b => b.addEventListener('click', () => {
     if (cloudAvailable()) {
-      deliverablesOf(p.id).then(list => {
-        const hit = list && list.find(x => x.name === b.dataset.name);
+      const stageFiles = {
+        'column-prep': ['列已准备.xlsx'],
+        'din-calc': ['DIN已计算.xlsx', 'DIN核算清单.xlsx'],
+        'aps-schedule': ['aps_result.json'],
+        'worker-sheet': ['工人版派工单.xlsx']
+      };
+      deliverablesOf('').then(list => {
+        const wanted = [b.dataset.name].concat(stageFiles[p.id] || []);
+        const hit = (list || []).find(x => wanted.includes(x.name)) || (list || []).find(x => x.name.includes(p.id));
         if (hit && hit.url) window.open(hit.url, '_blank');
-        else toast(b.dataset.name + '：尚无云端交付文件');
-      });
+        else toast(b.dataset.name + '：当前批次尚无该阶段交付文件，请先点击「执行本阶段」');
+      }).catch(e => toast(e.message));
     } else toast(b.dataset.name + '：当前为本地演示，需在带后端的应用中查看或下载');
   }));
   document.querySelectorAll('[data-act="run"]').forEach(b => b.addEventListener('click', () => {
-    runStage(p.id).then(r => { addEventCloud('执行', p.name + ' 阶段计算'); toast(p.name + ' 已触发计算'); renderHistory(); })
-      .catch(e => toast(e.message));
+    b.disabled = true;
+    const orig = b.textContent;
+    b.textContent = '计算中...';
+    const opts = p.id === 'aps-schedule' && state.freezeCompleted ? { freeze_completed: true } : {};
+    runStage(p.id, opts)
+      .then(r => {
+        const extra = (r && r.frozen_count) ? ('，已冻结 ' + r.frozen_count + ' 根完工母料') : '';
+        toast(p.name + ' 计算完成（' + ((r && r.duration_ms) || 0) + ' ms' + extra + '）');
+        return syncCloudBatch(CLOUD.batch);
+      })
+      .catch(e => toast(e.message))
+      .finally(() => { b.disabled = false; b.textContent = orig; });
   }));
 }
 
@@ -703,7 +871,7 @@ function renderReportTable() {
     const k = b.dataset.save, tr = document.querySelector(`tr[data-row="${CSS.escape(k)}"]`);
     const rec = { time: nowStr() };
     tr.querySelectorAll('input.report-input').forEach(i => rec[i.dataset.field] = i.value);
-    saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); });
+    saveReport(k, rec).then(() => { renderReportTable(); renderDashboard(); toast('报工已保存'); }).catch(e => toast(e.message));
   }));
   renderRemnantTable();
 }
@@ -730,12 +898,27 @@ function renderRemnantTable() {
     const k = b.dataset.remsave, tr = document.querySelector(`tr[data-rem="${CSS.escape(k)}"]`);
     const val = tr.querySelector('[data-rem-field="余料入库编号"]').value.trim();
     if (!val) { toast('请填写余料入库编号'); return; }
-    saveRemnant(k, val).then(() => { renderRemnantTable(); renderDashboard(); toast('余料入库编号已登记'); });
+    const grp = gs.find(x => x.key === k);
+    saveRemnant(k, val, grp ? grp['余料长度'] : 0)
+      .then(() => { renderRemnantTable(); renderDashboard(); toast('余料入库编号已登记'); })
+      .catch(e => toast(e.message));
   }));
 }
 
 /* ---------- 历史记录 ---------- */
 function renderHistory() {
+  if (cloudAvailable() && Array.isArray(state.cloudEvents) && state.cloudEvents.length) {
+    const all = state.cloudEvents.map(e => ({
+      title: (e.type || '事件') + (e.operator ? ' · ' + e.operator : ''),
+      meta: e.summary || '',
+      time: e.created_at || '',
+      dot: e.type === '执行' || e.type === '报工' || e.type === '余料登记' ? 'g' : (e.type === '参数' ? 'o' : '')
+    }));
+    $('#historyList').innerHTML = `<div class="timeline">${all.map(e => `<div class="tl-item"><div class="tl-dot ${e.dot}"></div>
+      <div class="tl-body"><div class="tl-title">${esc(e.title)}</div><div class="tl-meta">${esc(e.meta)}</div></div>
+      <div class="tl-time">${esc(e.time)}</div></div>`).join('')}</div>`;
+    return;
+  }
   const runs = [
     { title: 'F502 / J001 全流程批次完成', meta: '列准备 → DIN 核算 → APS 排程 → 工人版派工单；遗传算法 48 代，连续 25 代无改进停止', time: '2026-12-09 12:15', dot: 'g' },
     { title: '工人版派工单规范化命名', meta: 'F502-C-J001管道下料派工单.xlsx 另存，原精简版保留', time: '2026-12-09 16:05', dot: '' },
@@ -782,4 +965,12 @@ function renderPipeline() {
 /* ---------- 启动 ---------- */
 document.querySelectorAll('.tree-l2[data-owner="cutting"] .nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));
 renderAll(); renderCloudBar();
-initCloud().then(() => renderCloudBar()).catch(() => {});
+initCloud().then(ok => {
+  renderCloudBar();
+  if (ok) {
+    syncCloudBatch(CLOUD.batch);
+    if (CLOUD.authUser && CLOUD.authUser.using_default_password) {
+      toast('安全提醒：当前管理员仍在使用默认初始密码，请尽快修改密码');
+    }
+  }
+}).catch(() => {});
