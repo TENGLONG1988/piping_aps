@@ -32,7 +32,7 @@ const PLAN = (function () {
 
   const ST = {
     rows: [],
-    meta: { fields: Object.keys(F2K), required: REQUIRED, cats: [], rules_enabled: false, rules_map: {} },
+    meta: { fields: Object.keys(F2K), required: REQUIRED, cats: [], rules_enabled: false, rules_map: {}, project_rules_enabled: false, project_rules: [] },
     sel: new Set(),
     selCell: null,
     view: 'board',
@@ -129,6 +129,11 @@ const PLAN = (function () {
     applyPerm();
     if (ST.view === 'board') renderBoard();
     else renderGrid();
+  }
+
+  async function reloadMeta() {
+    if (!ST.cloud) return;
+    try { ST.meta = await api('meta'); } catch (e) { /* 忽略 */ }
   }
 
   async function loadRows() {
@@ -692,7 +697,11 @@ const PLAN = (function () {
     const id = td.closest('tr').dataset.id;
     const row = ST.rows.find(r => String(r.id) === id);
     const old = td.textContent;
-    if (k === 'cat1') {
+    if (k === 'project_no' && ST.meta.project_rules_enabled && (ST.meta.project_rules || []).length) {
+      const opts = ST.meta.project_rules.slice();
+      if (old && opts.indexOf(old) < 0) opts.push(old);
+      td.innerHTML = '<select>' + opts.map(o => '<option value="' + esc(o) + '"' + (o === old ? ' selected' : '') + '>' + esc(o) + '</option>').join('') + '</select>';
+    } else if (k === 'cat1') {
       const opts = [''].concat(ST.meta.cats || []);
       td.innerHTML = '<select>' + opts.map(o => '<option value="' + esc(o) + '"' + (o === old ? ' selected' : '') + '>' + esc(o || '（无异常）') + '</option>').join('') + '</select>';
     } else if (k === 'cat2' && ST.meta.rules_enabled && row && row.cat1 && (ST.meta.rules_map[row.cat1] || []).length) {
@@ -784,9 +793,19 @@ const PLAN = (function () {
       }
       return '<input data-f="异常小类" id="planFormCat2" value="' + esc(curVal) + '" placeholder="与异常管理小类口径一致">';
     };
-    const curC1 = vOf('异常大类'), curC2 = vOf('异常小类');
+    const curC1 = vOf('异常大类'), curC2 = vOf('异常小类'), curProj = vOf('项目号');
+    const buildProjControl = val => {
+      const allowed = ST.meta.project_rules_enabled ? (ST.meta.project_rules || []) : [];
+      if (allowed.length) {
+        const list = [''].concat(allowed);
+        if (val && list.indexOf(val) < 0) list.push(val);
+        return '<select data-f="项目号">' +
+          list.map(o => '<option value="' + esc(o) + '"' + (o === val ? ' selected' : '') + '>' + esc(o || '（请选择项目号）') + '</option>').join('') + '</select>';
+      }
+      return '<input data-f="项目号" value="' + esc(val) + '" placeholder="如 F502">';
+    };
     $('excModalBody').innerHTML =
-      '<label>项目号 *<input data-f="项目号" value="' + esc(vOf('项目号')) + '" placeholder="如 F502"></label>' +
+      '<label>项目号 *' + buildProjControl(curProj) + '</label>' +
       '<label>管段号 *<input data-f="管段号" value="' + esc(vOf('管段号')) + '" placeholder="如 E201-01"></label>' +
       '<label>计划完成日期 *<input data-f="计划完成日期" type="date" value="' + esc(vOf('计划完成日期')) + '"></label>' +
       '<label>实际完成日期<input data-f="实际完成日期" type="date" value="' + esc(vOf('实际完成日期')) + '"></label>' +
@@ -796,7 +815,7 @@ const PLAN = (function () {
       '</select></label>' +
       '<label>异常小类<span id="planFormCat2Wrap">' + buildCat2Control(curC1, curC2) + '</span></label>' +
       '<label class="full">异常描述<textarea data-f="异常描述" placeholder="填写异常大类、小类、描述后，保存将自动转入同站「异常明细」管理">' + esc(vOf('异常描述')) + '</textarea></label>' +
-      '<div class="exc-form-note">异常大类/小类/描述遵循「异常管理 → 填写设置」的统一约束规则。三项填齐保存后，系统将自动转入（或同步更新）同站「异常明细」中闭环跟踪。</div>';
+      '<div class="exc-form-note">项目号与异常大类/小类/描述遵循「异常管理 → 填写设置」的统一约束规则。三项填齐保存后，系统将自动转入（或同步更新）同站「异常明细」中闭环跟踪。</div>';
 
     const c1El = $('planFormCat1');
     if (c1El) c1El.addEventListener('change', () => {
@@ -946,7 +965,7 @@ const PLAN = (function () {
     }));
   }
 
-  return { bind, init, switchView, applyPerm, renderBoard, renderGrid };
+  return { bind, init, reloadMeta, switchView, applyPerm, renderBoard, renderGrid };
 })();
 
 document.addEventListener('DOMContentLoaded', function () {
