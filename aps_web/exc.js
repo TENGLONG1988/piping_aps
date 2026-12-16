@@ -981,7 +981,7 @@ const EXC = (function () {
   function showImportResult(j) {
     ST.report = j.report || null;
     const fails = j.failed || [];
-    let html = '<div>新增 ' + (j.added || 0) + ' 行；更新 ' + (j.updated || 0) + ' 行；失败 ' + fails.length + ' 行。</div>';
+    let html = '<div>新增 ' + (j.added || 0) + ' 行；更新 ' + (j.updated || 0) + ' 行；' + ((j.skipped || 0) ? ('跳过他人未改动 ' + j.skipped + ' 行；') : '') + '失败 ' + fails.length + ' 行。</div>';
     if ((j.updated || 0) > 0 && j.batch) {
       html += '<div class="exc-report-bar"><button class="btn" id="excRevertBtn">撤销本次导入（回退 ' + j.updated + ' 行更新，可再次撤销）</button></div>';
     }
@@ -1054,7 +1054,7 @@ const EXC = (function () {
   }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+主管组合不允许重复。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，项目号与大类+小类组合须符合规范；非管理员仅可导入/更新主管或提出人为本人的异常（自己提出的异常可修改处理主管，未改动的他人行自动跳过）。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excImportGo">导入</button>';
     $('excImportGo').onclick = async () => {
       const txt = $('excPaste').value.replace(/\r/g,'').trim();
@@ -1073,7 +1073,7 @@ const EXC = (function () {
   }
   function openUpload() {
     $('excModalTitle').textContent = '导入 Excel';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，大类+小类组合须符合规范（在「填写设置」页查看与设置）；管段号+主管组合不允许重复。</div>' +
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，项目号与大类+小类组合须符合规范；非管理员仅可导入/更新主管或提出人为本人的异常（自己提出的异常可修改处理主管，未改动的他人行自动跳过）。</div>' +
       '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
     $('excUploadGo').onclick = async () => {
