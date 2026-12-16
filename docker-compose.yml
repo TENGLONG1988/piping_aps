@@ -9,6 +9,11 @@ services:
       APS_DATA_DIR: /data
       APS_COOKIE_SECURE: "${APS_COOKIE_SECURE:-0}"
       APS_ADMIN_PASSWORD: "${APS_ADMIN_PASSWORD:-}"
+      APS_API_TOKEN: "${APS_API_TOKEN:-}"
+      APS_WEBHOOK_URL: "${APS_WEBHOOK_URL:-}"
+      APS_WEBHOOK_TYPE: "${APS_WEBHOOK_TYPE:-auto}"
+      APS_ALERT_INTERVAL_MIN: "${APS_ALERT_INTERVAL_MIN:-0}"
+      APS_AUTO_BACKUP_HOURS: "${APS_AUTO_BACKUP_HOURS:-0}"
       APS_ACCESS_LOG: stdout
     volumes:
       - ./data:/data
