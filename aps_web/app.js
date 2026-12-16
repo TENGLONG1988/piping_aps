@@ -362,6 +362,25 @@ function renderTopBatch() {
         .catch(e => toast(e.message));
     });
   }
+  let btnArch = $('#btnArchiveBatch');
+  if (!btnArch && btn && btn.parentElement) {
+    btnArch = document.createElement('button');
+    btnArch.id = 'btnArchiveBatch';
+    btnArch.type = 'button';
+    btnArch.className = 'btn';
+    btnArch.style.cssText = 'margin-left:4px;padding:3px 8px;font-size:12px';
+    btnArch.textContent = '归档';
+    btn.parentElement.appendChild(btnArch);
+    btnArch.addEventListener('click', () => {
+      if (!CLOUD.batch || CLOUD.batch === 'F502-J001') return;
+      if (!window.confirm('确认归档批次「' + CLOUD.batch + '」？（归档后将从顶部列表隐藏，数据仍保留在数据库）')) return;
+      archiveBatchCloud(CLOUD.batch, 'archive')
+        .then(() => syncCloudBatch(CLOUD.batch))
+        .then(() => toast('已归档并切换至 ' + (CLOUD.batch || '默认批次')))
+        .catch(e => toast(e.message));
+    });
+  }
+  if (btnArch) btnArch.style.display = (CLOUD.batch && CLOUD.batch !== 'F502-J001') ? '' : 'none';
 }
 
 async function syncCloudBatch(batchId) {
@@ -596,7 +615,7 @@ function renderWorkshopBar() {
 }
 function renderParamForm() {
   renderParamTabs(); renderWorkshopBar();
-  const edit = state.paramEdit, saved = load(LS_PARAMS, {});
+  const edit = state.paramEdit, saved = load(wsParamsKey(), {});
   const gid = state.activeParamGroup;
   let html = '';
   if (gid === 'device') {
@@ -786,7 +805,7 @@ function renderOutput() {
   document.querySelectorAll('.stage-tab').forEach(t => t.addEventListener('click', () => { state.activeStage = t.dataset.stage; renderOutput(); }));
   const p = PIPELINE.find(x => x.id === state.activeStage) || PIPELINE[0];
   const zipBtnHtml = cloudAvailable()
-    ? `<button class="btn" id="btnZipDeliverables" type="button">打包下载本批次全部交付表 (ZIP)</button>`
+    ? `<span style="display:inline-flex;gap:8px;flex-wrap:wrap"><button class="btn btn-primary" id="btnRunAllStages" type="button">一键全流程排产（4 阶段）</button><button class="btn" id="btnZipDeliverables" type="button">打包下载本批次全部交付表 (ZIP)</button></span>`
     : '';
   const freezeHtml = `<div style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:13px">`
     + (p.id === 'aps-schedule'
@@ -801,6 +820,21 @@ function renderOutput() {
   </div>`).join('')}</div>`;
   const chkFreeze = $('#chkFreezeCompleted');
   if (chkFreeze) chkFreeze.addEventListener('change', e => { state.freezeCompleted = !!e.target.checked; });
+  const btnRunAll = $('#btnRunAllStages');
+  if (btnRunAll) btnRunAll.addEventListener('click', () => {
+    btnRunAll.disabled = true;
+    const orig = btnRunAll.textContent;
+    btnRunAll.textContent = '全流程计算中...';
+    const opts = state.freezeCompleted ? { freeze_completed: true } : {};
+    runAllStages(opts)
+      .then(r => {
+        const extra = (r && r.frozen_count) ? ('，冻结 ' + r.frozen_count + ' 根完工母料') : '';
+        toast('四阶段全流程完成（总耗时 ' + ((r && r.total_ms) || 0) + ' ms' + extra + '）');
+        return syncCloudBatch(CLOUD.batch);
+      })
+      .catch(e => toast(e.message))
+      .finally(() => { btnRunAll.disabled = false; btnRunAll.textContent = orig; });
+  });
   const btnZip = $('#btnZipDeliverables');
   if (btnZip) btnZip.addEventListener('click', () => {
     deliverablesOf('').then(list => {
@@ -814,7 +848,7 @@ function renderOutput() {
       const stageFiles = {
         'column-prep': ['列已准备.xlsx'],
         'din-calc': ['DIN已计算.xlsx', 'DIN核算清单.xlsx'],
-        'aps-schedule': ['aps_result.json'],
+        'aps-schedule': ['APS排程复核底稿.xlsx', 'aps_result.json'],
         'worker-sheet': ['工人版派工单.xlsx']
       };
       deliverablesOf('').then(list => {
@@ -863,6 +897,7 @@ function renderReport() {
       <button type="button" class="seg-tab ${state.reportView === 'table' ? 'active' : ''}" data-rview="table">表格视图</button>
       <button type="button" class="seg-tab ${state.reportView === 'card' ? 'active' : ''}" data-rview="card">工位卡片</button>
     </div>
+    ${cloudAvailable() ? '<button type="button" class="btn" id="btnExportReports">导出报工与余料台账 (.xlsx)</button>' : ''}
     <span class="chip" id="fCount"></span>`;
   $('#fDevice').addEventListener('change', e => { state.reportDevice = e.target.value; renderReport(); });
   $('#fKeyword').addEventListener('input', e => { state.reportKeyword = e.target.value; renderReportTable(); });
@@ -870,6 +905,10 @@ function renderReport() {
     state.reportView = btn.dataset.rview;
     renderReport();
   }));
+  const btnExpRep = $('#btnExportReports');
+  if (btnExpRep) btnExpRep.addEventListener('click', () => {
+    window.open(reportsExportUrl(CLOUD.batch), '_blank');
+  });
   renderReportTable();
 }
 function reportRows() {
