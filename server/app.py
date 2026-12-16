@@ -25,7 +25,7 @@ STORAGE = DATA_DIR
 DB_PATH = os.path.join(STORAGE, 'aps.db')
 sys.path.insert(0, ROOT)
 
-from engine import column_prep, din_calc, aps_schedule, worker_sheet, load_spec
+from engine import column_prep, din_calc, aps_schedule, worker_sheet, load_spec, xls_compat
 from engine import __main__ as engine_main
 from server import exc
 from server import auth
@@ -225,13 +225,26 @@ def _batch_lock(batch):
         return lk
 
 
-def _resolve_import_file(c, batch, imp, kind):
+def _maybe_convert_xls(fp, work, is_tray):
+    if not fp.lower().endswith('.xls'):
+        return fp, None
+    label = '托盘需求计划' if is_tray else '套料清单'
+    out_dir = work or os.path.dirname(fp)
+    base = os.path.splitext(os.path.basename(fp))[0]
+    dst = os.path.join(out_dir, '_converted_%s.xlsx' % base)
+    try:
+        return xls_compat.convert_xls_to_xlsx(fp, dst), None
+    except Exception as e:
+        return None, '旧版 .xls 文件（%s）转换失败：%s' % (label, e)
+
+
+def _resolve_import_file(c, batch, imp, kind, work=None):
     """按批次解析最新上传的套料清单(nesting)或托盘需求计划(tray)。
 
     返回 (path, error_msg)：
     - 优先按 SQLite imports 表中本批次最新上传记录匹配 source / 文件名；
     - 其次按 mtime 降序扫描 imports/<batch>/ 目录；
-    - 若最新上传文件为旧版 .xls，返回 400 错误提示；
+    - 若最新上传文件为旧版 .xls，自动通过 xlrd 转为 .xlsx 副本（损坏或不可读时返回 400）；
     - 若本批次未上传过该类文件：仅默认示例批次 F502-J001 允许回退根目录示例文件，
       其他新批次返回明确错误提示，避免静默混用 F502 样本数据。
     """
@@ -257,21 +270,14 @@ def _resolve_import_file(c, batch, imp, kind):
         fp = r['path'] or os.path.join(imp, r['filename'] or '')
         fn = r['filename'] or os.path.basename(fp)
         if _matches(fn, r['source']) and os.path.isfile(fp):
-            if fp.lower().endswith('.xls'):
-                label = '托盘需求计划' if is_tray else '套料清单'
-                return None, '暂不支持旧版 .xls 二进制格式（%s），请先另存为 .xlsx 后再导入运行' % label
-            return fp, None
+            return _maybe_convert_xls(fp, work, is_tray)
 
     # 2) 扫描 imports/<batch>/ 目录（按 mtime 降序）
     if os.path.isdir(imp):
         cands = [os.path.join(imp, fn) for fn in os.listdir(imp) if _matches(fn)]
         cands.sort(key=lambda fp: (os.path.getmtime(fp), os.path.basename(fp)), reverse=True)
         if cands:
-            latest = cands[0]
-            if latest.lower().endswith('.xls'):
-                label = '托盘需求计划' if is_tray else '套料清单'
-                return None, '暂不支持旧版 .xls 二进制格式（%s），请先另存为 .xlsx 后再导入运行' % label
-            return latest, None
+            return _maybe_convert_xls(cands[0], work, is_tray)
 
     # 3) 仅默认示例批次允许回退根目录 F502 样本
     if batch == 'F502-J001':
@@ -280,7 +286,7 @@ def _resolve_import_file(c, batch, imp, kind):
         if os.path.isfile(fp):
             return fp, None
     label = '托盘需求计划' if is_tray else '套料清单'
-    return None, '批次「%s」尚未上传可用的%s .xlsx 文件，请先在「导入」页上传' % (batch, label)
+    return None, '批次「%s」尚未上传可用的%s文件（支持 .xlsx / .xls），请先在「导入」页上传' % (batch, label)
 
 
 def _apply_workshop_params(c, batch, rules, ws_spec):
@@ -402,8 +408,82 @@ def _sync_detail_rows(c, batch, result_path, rules):
     return data, len(rows)
 
 
+_LOG_LOCK = threading.Lock()
+_ACCESS_LOG_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _write_access_log(entry):
+    target = os.environ.get('APS_ACCESS_LOG')
+    if target == 'off':
+        return
+    line = json.dumps(entry, ensure_ascii=False) + '\n'
+    if target == 'stdout':
+        with _LOG_LOCK:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        return
+    log_path = target or os.path.join(STORAGE, 'logs', 'access.log')
+    with _LOG_LOCK:
+        try:
+            os.makedirs(os.path.dirname(log_path) or '.', exist_ok=True)
+            if os.path.isfile(log_path) and os.path.getsize(log_path) >= _ACCESS_LOG_MAX_BYTES:
+                for i in (2, 1):
+                    src_f = '%s.%d' % (log_path, i)
+                    dst_f = '%s.%d' % (log_path, i + 1)
+                    if os.path.isfile(src_f):
+                        os.replace(src_f, dst_f)
+                os.replace(log_path, log_path + '.1')
+            with io.open(log_path, 'a', encoding='utf-8') as f:
+                f.write(line)
+        except Exception:
+            pass
+
+
+def _paginate_rows(rows, q):
+    """可选服务端分页：未传 page/limit 时全量返回（兼容旧前端），传入时按页切片。"""
+    total = len(rows)
+    raw_page = (q.get('page') or [''])[0].strip()
+    raw_limit = (q.get('limit') or [''])[0].strip()
+    if not raw_page and not raw_limit:
+        return {'ok': True, 'rows': rows, 'total': total}
+    try:
+        page = max(1, int(raw_page or '1'))
+        limit = max(1, min(1000, int(raw_limit or '100')))
+    except ValueError:
+        raise ValueError('分页参数 page/limit 必须是正整数')
+    pages = max(1, (total + limit - 1) // limit)
+    start = (page - 1) * limit
+    return {
+        'ok': True,
+        'rows': rows[start:start + limit],
+        'total': total,
+        'page': page,
+        'limit': limit,
+        'pages': pages,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'APSCloud/1.0'
+
+    def handle_one_request(self):
+        self._req_t0 = time.time()
+        return super().handle_one_request()
+
+    def log_request(self, code='-', size='-'):
+        dur_ms = int((time.time() - getattr(self, '_req_t0', time.time())) * 1000)
+        try:
+            status = int(code)
+        except Exception:
+            status = str(code)
+        _write_access_log({
+            'ts': now(),
+            'ip': self.client_address[0] if self.client_address else '',
+            'method': getattr(self, 'command', ''),
+            'path': getattr(self, 'path', ''),
+            'status': status,
+            'ms': dur_ms,
+        })
 
     def log_message(self, *a):
         pass
@@ -806,7 +886,10 @@ class Handler(BaseHTTPRequestHandler):
                 'project_rules_enabled': proj_on, 'project_rules': proj_rules,
             })
         if p == '/api/exc/list':
-            return self.send_json({'ok': True, 'rows': exc.all_rows(c, (q.get('q') or [''])[0])})
+            try:
+                return self.send_json(_paginate_rows(exc.all_rows(c, (q.get('q') or [''])[0]), q))
+            except ValueError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 400)
         if p == '/api/exc/rules':
             rules, rule_on = exc.get_rules(c)
             proj_rules, proj_on = exc.get_project_rules(c)
@@ -995,7 +1078,10 @@ class Handler(BaseHTTPRequestHandler):
                 'project_rules': proj_rules,
             })
         if p == '/api/plan/list':
-            return self.send_json({'ok': True, 'rows': plan.all_rows(c, (q.get('q') or [''])[0])})
+            try:
+                return self.send_json(_paginate_rows(plan.all_rows(c, (q.get('q') or [''])[0]), q))
+            except ValueError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 400)
         if p == '/api/plan/export':
             return self.send_xlsx(plan.build_export_xlsx(plan.all_rows(c)), '计划明细.xlsx')
         if p == '/api/plan/template':
@@ -1307,14 +1393,14 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
         detail_synced = 0
         try:
             if stage in ('column-prep', 'aps-schedule'):
-                tray, tray_err = _resolve_import_file(c, batch, imp, 'tray')
+                tray, tray_err = _resolve_import_file(c, batch, imp, 'tray', work=work)
                 if tray_err:
                     return self.send_json({'error': tray_err}, 400)
             else:
                 tray = None
 
             if stage == 'column-prep':
-                src, src_err = _resolve_import_file(c, batch, imp, 'nesting')
+                src, src_err = _resolve_import_file(c, batch, imp, 'nesting', work=work)
                 if src_err:
                     return self.send_json({'error': src_err}, 400)
                 dst = os.path.join(work, '列已准备.xlsx')
