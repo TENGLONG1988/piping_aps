@@ -675,16 +675,36 @@ const EXC = (function () {
       f.map(k => '<tr><td>' + esc(k) + '</td><td>' + (['处理状态','解决天数'].indexOf(k)>=0 ? '自动推导 / 计算，只读' : (k === '异常大类' ? '枚举：' + esc((ST.meta.cats||[]).join(' / ')) : (REQUIRED.indexOf(k)>=0 ? '导入必填' : '可编辑'))) + '</td></tr>').join('') +
       '</tbody></table></div>';
     if (ST.cloud) {
-      let cur = {rules: [], enabled: false};
+      let cur = {rules: [], enabled: false, projects: [], project_enabled: false};
       try { const r = await fetch('/api/exc/rules'); if (r.ok) cur = await r.json(); } catch (e) { /* 读不到按未设置处理 */ }
+      const projList = cur.projects || [];
+      const projText = projList.join('\n');
+      const projTagsHtml = projList.length
+        ? '<div class="rule-proj-tags">' + projList.map(x => '<span class="rule-proj-tag">' + esc(x) + '</span>').join('') + '</div>'
+        : '<div class="rule-proj-empty">未设置项目号规范，两个明细均不限制项目号。</div>';
+      html += '<h3 style="margin:20px 0 8px">项目号填写规范（计划明细与异常明细共用）</h3>' +
+        '<div class="lead" style="margin-bottom:8px">' +
+        (cur.project_enabled
+          ? '<b style="color:var(--red,#f53f3f)">已启用（' + projList.length + ' 个）</b>：计划明细与异常明细的新增、编辑、导入均须在以下项目号范围内，不在规范内将拦截并提示联系余振华添加。'
+          : '未设置：计划明细与异常明细均不限制项目号。设置后立即对双明细及导入模板生效。') + '</div>' +
+        projTagsHtml;
+      if (perm('rules')) {
+        html += '<div class="lead" style="margin:10px 0 6px">每行填写一个项目号（也可从 Excel 粘贴一列，或用逗号/空格分隔），保存后全量替换：</div>' +
+          '<textarea id="projRuleTsv" placeholder="如：\nF502\nF503\nE201" style="width:100%;min-height:92px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(projText) + '</textarea>' +
+          '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
+          '<button class="btn btn-primary" id="projRuleSave">保存项目号规范</button>' +
+          '<button class="btn" id="projRuleClear">清空项目号规范（关闭校验）</button>' +
+          '<span id="projRuleMsg" style="font-size:12px;color:var(--ink-2)"></span></div>';
+      }
+
       const tsv = (cur.rules || []).map(p => p[0] + '\t' + p[1]).join('\n');
       const rowsHtml = (cur.rules || []).map(p =>
         '<tr><td>' + esc(p[0]) + '</td><td>' + esc(p[1]) + '</td></tr>').join('') ||
         '<tr><td colspan="2" style="color:var(--ink-3)">未设置规范，导入不限制小类</td></tr>';
-      html += '<h3 style="margin:20px 0 8px">填写规范（异常大类 → 允许的异常小类）</h3>' +
+      html += '<h3 style="margin:24px 0 8px">分类填写规范（异常大类 → 允许的异常小类）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+主管组合不允许重复导入。'
+          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+主管组合不允许重复导入。'
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
         rowsHtml + '</tbody></table></div>';
@@ -692,8 +712,8 @@ const EXC = (function () {
         html += '<div class="lead" style="margin:12px 0 6px">直接在下方编辑或从 Excel 粘贴两列（每行：大类 + Tab + 小类），保存后全量替换：</div>' +
           '<textarea id="ruleTsv" style="width:100%;min-height:130px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(tsv) + '</textarea>' +
           '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
-          '<button class="btn btn-primary" id="ruleSave">保存规范</button>' +
-          '<button class="btn" id="ruleClear">清空规范（关闭校验）</button>' +
+          '<button class="btn btn-primary" id="ruleSave">保存分类规范</button>' +
+          '<button class="btn" id="ruleClear">清空分类规范（关闭校验）</button>' +
           '<span id="ruleMsg" style="font-size:12px;color:var(--ink-2)"></span></div>';
       } else {
         html += '<div class="lead" style="margin-top:8px">当前为只读身份，规范由编辑或管理员账号修改。</div>';
@@ -701,6 +721,40 @@ const EXC = (function () {
     }
     el.innerHTML = html;
     if (!ST.cloud || !perm('rules')) return;
+    const syncMeta = async () => {
+      try { ST.meta = await api('meta'); } catch (e) { /* 忽略 */ }
+      if (typeof PLAN !== 'undefined' && PLAN.reloadMeta) {
+        try { await PLAN.reloadMeta(); } catch (e) { /* 忽略 */ }
+      }
+    };
+    const parseProjects = t => {
+      const raw = t.split(/[\r\n\t,，;；\s]+/).map(x => x.trim()).filter(Boolean);
+      return raw.filter(x => x !== '项目号' && x !== '项目');
+    };
+    $('projRuleSave').onclick = async () => {
+      const projects = parseProjects($('projRuleTsv').value);
+      if (!projects.length) { $('projRuleMsg').textContent = '没有可保存的项目号（每行填写一个）'; return; }
+      try {
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({projects})});
+        const j = await r.json();
+        if (!r.ok) throw new Error((j.errs || [j.error || 'HTTP ' + r.status]).join('、'));
+        await syncMeta();
+        toast('项目号规范已保存');
+        await renderRules();
+        if ($('projRuleMsg')) $('projRuleMsg').textContent = j.note || '已保存';
+      } catch (e) { $('projRuleMsg').textContent = '保存失败：' + e.message; toast('保存失败', true); }
+    };
+    $('projRuleClear').onclick = async () => {
+      $('projRuleTsv').value = '';
+      try {
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({projects: []})});
+        const j = await r.json();
+        await syncMeta();
+        toast('项目号规范已清空');
+        await renderRules();
+        if ($('projRuleMsg')) $('projRuleMsg').textContent = j.note || '已清空';
+      } catch (e) { $('projRuleMsg').textContent = '清空失败：' + e.message; }
+    };
     const parseTsv = t => t.split('\n').map(l => l.replace(/\r/g, '').trim()).filter(Boolean).map(l => {
       const seg = l.split('\t').map(x => x.trim()).filter(Boolean);
       if (seg.length >= 2) return [seg[0], seg.slice(1).join(' ')];
@@ -714,9 +768,10 @@ const EXC = (function () {
         const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({rules})});
         const j = await r.json();
         if (!r.ok) throw new Error((j.errs || [j.error || 'HTTP ' + r.status]).join('、'));
-        $('ruleMsg').textContent = j.note || '已保存';
-        toast('填写规范已保存');
-        renderRules();
+        await syncMeta();
+        toast('分类规范已保存');
+        await renderRules();
+        if ($('ruleMsg')) $('ruleMsg').textContent = j.note || '已保存';
       } catch (e) { $('ruleMsg').textContent = '保存失败：' + e.message; toast('保存失败', true); }
     };
     $('ruleClear').onclick = async () => {
@@ -724,8 +779,10 @@ const EXC = (function () {
       try {
         const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({rules: []})});
         const j = await r.json();
-        $('ruleMsg').textContent = j.note || '已清空';
-        renderRules();
+        await syncMeta();
+        toast('分类规范已清空');
+        await renderRules();
+        if ($('ruleMsg')) $('ruleMsg').textContent = j.note || '已清空';
       } catch (e) { $('ruleMsg').textContent = '清空失败：' + e.message; }
     };
   }
@@ -857,10 +914,23 @@ const EXC = (function () {
     if (!perm('edit')) return;
     const f = td.dataset.f, k = td.dataset.k;
     const old = td.textContent;
+    const row = ST.rows.find(r => String(r.id) === td.closest('tr').dataset.id);
     const opts = ST.meta.cats || [];
-    td.innerHTML = f === '异常大类'
-      ? '<select>' + opts.map(o => '<option' + (o===old?' selected':'') + '>' + esc(o) + '</option>').join('') + '</select>'
-      : '<input value="' + esc(old) + '">';
+    const projs = ST.meta.project_rules_enabled ? (ST.meta.project_rules || []) : [];
+    const cat2Opts = (ST.meta.rules_enabled && row && row.cat1 && ST.meta.rules_map) ? (ST.meta.rules_map[row.cat1] || []) : [];
+    if (f === '异常大类') {
+      td.innerHTML = '<select>' + opts.map(o => '<option' + (o===old?' selected':'') + '>' + esc(o) + '</option>').join('') + '</select>';
+    } else if (f === '异常小类' && cat2Opts.length) {
+      const list = [''].concat(cat2Opts);
+      if (old && list.indexOf(old) < 0) list.push(old);
+      td.innerHTML = '<select>' + list.map(o => '<option value="' + esc(o) + '"' + (o===old?' selected':'') + '>' + esc(o || '（空）') + '</option>').join('') + '</select>';
+    } else if (f === '项目' && projs.length) {
+      const list = [''].concat(projs);
+      if (old && list.indexOf(old) < 0) list.push(old);
+      td.innerHTML = '<select>' + list.map(o => '<option value="' + esc(o) + '"' + (o===old?' selected':'') + '>' + esc(o || '（空）') + '</option>').join('') + '</select>';
+    } else {
+      td.innerHTML = '<input value="' + esc(old) + '">';
+    }
     const inp = td.firstChild; inp.focus();
     const done = async () => {
       const v = inp.value;
@@ -886,6 +956,11 @@ const EXC = (function () {
       const v = rec ? (rec[F2K[k]] || '') : (k === '提出日期' ? new Date().toISOString().slice(0,10) : (k === '提出人' ? who() : ''));
       const req = REQUIRED.indexOf(k) >= 0;
       const lab = k + (req ? ' *' : '');
+      if (k === '项目' && ST.meta.project_rules_enabled && (ST.meta.project_rules || []).length) {
+        const list = [''].concat(ST.meta.project_rules);
+        if (v && list.indexOf(v) < 0) list.push(v);
+        return '<label>' + lab + '<select data-f="' + esc(k) + '">' + list.map(o => '<option value="' + esc(o) + '"' + (o===v?' selected':'') + '>' + esc(o || '（请选择项目号）') + '</option>').join('') + '</select></label>';
+      }
       if (k === '异常大类') return '<label>' + lab + '<select data-f="' + esc(k) + '">' + (ST.meta.cats||[]).map(o => '<option' + (o===v?' selected':'') + '>' + esc(o) + '</option>').join('') + '</select></label>';
       if (k === '异常描述' || k === '进展' || k === '备注') return '<label class="full">' + lab + '<textarea data-f="' + esc(k) + '">' + esc(v) + '</textarea></label>';
       return '<label>' + lab + '<input data-f="' + esc(k) + '" value="' + esc(v) + '"' + (k === '提出日期' || k === '要求完成日期' || k === '实际完成日期' ? ' type="date"' : '') + '></label>';
