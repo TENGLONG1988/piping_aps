@@ -7,7 +7,7 @@
 启动: python -m server --port 8787
 网页 aps_web/index.html 由本服务同源托管，/api 与前端同域，无需跨域配置。
 """
-import os, re, sys, json, io, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes
+import os, re, sys, json, io, copy, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 from email.parser import BytesParser
@@ -206,10 +206,200 @@ def log_event(c, batch, typ, text, who='当前登录用户'):
 
 
 def seed_rows():
-    """从 seed.js 载入派工明细，用于报工表与看板。"""
+    """从 seed.js 载入默认示例 F502 派工明细，仅用于默认示例批次尚未落库时的回退。"""
     s = io.open(os.path.join(WEB, 'seed.js'), encoding='utf-8').read()
     d = json.loads(s[s.find('=') + 1:].strip().rstrip(';'))
     return d['派工明细']
+
+
+_BATCH_LOCKS_GUARD = threading.Lock()
+_BATCH_LOCKS = {}
+
+
+def _batch_lock(batch):
+    with _BATCH_LOCKS_GUARD:
+        lk = _BATCH_LOCKS.get(batch)
+        if lk is None:
+            lk = threading.Lock()
+            _BATCH_LOCKS[batch] = lk
+        return lk
+
+
+def _resolve_import_file(c, batch, imp, kind):
+    """按批次解析最新上传的套料清单(nesting)或托盘需求计划(tray)。
+
+    返回 (path, error_msg)：
+    - 优先按 SQLite imports 表中本批次最新上传记录匹配 source / 文件名；
+    - 其次按 mtime 降序扫描 imports/<batch>/ 目录；
+    - 若最新上传文件为旧版 .xls，返回 400 错误提示；
+    - 若本批次未上传过该类文件：仅默认示例批次 F502-J001 允许回退根目录示例文件，
+      其他新批次返回明确错误提示，避免静默混用 F502 样本数据。
+    """
+    is_tray = (kind == 'tray')
+    tray_sources = {'tray', 'tray_demand', 'demand', '托盘需求计划'}
+    nesting_sources = {'nesting', 'cutting', '套料清单', '切割计划'}
+
+    def _matches(fn, src_tag=''):
+        low = (fn or '').lower()
+        if not (low.endswith('.xlsx') or low.endswith('.xls')):
+            return False
+        tag = (src_tag or '').strip().lower()
+        if is_tray:
+            return (tag in tray_sources) or ('托盘' in fn)
+        return (tag in nesting_sources) or ('托盘' not in fn)
+
+    # 1) 查本批次 imports 表最新记录
+    imp_rows = c.execute(
+        'SELECT source, filename, path FROM imports WHERE batch=? ORDER BY id DESC',
+        (batch,),
+    ).fetchall()
+    for r in imp_rows:
+        fp = r['path'] or os.path.join(imp, r['filename'] or '')
+        fn = r['filename'] or os.path.basename(fp)
+        if _matches(fn, r['source']) and os.path.isfile(fp):
+            if fp.lower().endswith('.xls'):
+                label = '托盘需求计划' if is_tray else '套料清单'
+                return None, '暂不支持旧版 .xls 二进制格式（%s），请先另存为 .xlsx 后再导入运行' % label
+            return fp, None
+
+    # 2) 扫描 imports/<batch>/ 目录（按 mtime 降序）
+    if os.path.isdir(imp):
+        cands = [os.path.join(imp, fn) for fn in os.listdir(imp) if _matches(fn)]
+        cands.sort(key=lambda fp: (os.path.getmtime(fp), os.path.basename(fp)), reverse=True)
+        if cands:
+            latest = cands[0]
+            if latest.lower().endswith('.xls'):
+                label = '托盘需求计划' if is_tray else '套料清单'
+                return None, '暂不支持旧版 .xls 二进制格式（%s），请先另存为 .xlsx 后再导入运行' % label
+            return latest, None
+
+    # 3) 仅默认示例批次允许回退根目录 F502 样本
+    if batch == 'F502-J001':
+        default_name = 'F502托盘需求计划.xlsx' if is_tray else 'F502套料清单J001_列已准备.xlsx'
+        fp = os.path.join(ROOT, default_name)
+        if os.path.isfile(fp):
+            return fp, None
+    label = '托盘需求计划' if is_tray else '套料清单'
+    return None, '批次「%s」尚未上传可用的%s .xlsx 文件，请先在「导入」页上传' % (batch, label)
+
+
+def _apply_workshop_params(c, batch, rules, ws_spec):
+    """读取本批次所属车间在 SQLite params 表中保存的参数，覆盖 rules 与 ws_spec 副本并返回快照。"""
+    row = c.execute('SELECT workshop FROM batches WHERE id=?', (batch,)).fetchone()
+    ws_id = (row['workshop'] if row and row['workshop'] else 'ws_carbon')
+    rows = c.execute('SELECT pkey, pvalue FROM params WHERE workshop=?', (ws_id,)).fetchall()
+    saved = {}
+    for r in rows:
+        try:
+            saved[r['pkey']] = json.loads(r['pvalue'])
+        except Exception:
+            saved[r['pkey']] = r['pvalue']
+
+    eff_rules = copy.deepcopy(rules)
+    eff_ws_spec = copy.deepcopy(ws_spec)
+    ws_obj = next((w for w in eff_ws_spec.get('workshops', []) if w.get('id') == ws_id),
+                  eff_ws_spec['workshops'][0])
+
+    if not saved:
+        return eff_rules, eff_ws_spec, ws_obj, {'workshop': ws_id, 'overrides': {}}
+
+    applied = {}
+    cal = eff_rules['aps']['calendar']
+    solver = eff_rules['aps']['solver']
+    cols = eff_rules['columns']
+    parse = eff_rules['parse']
+
+    def _num(v, cast=float):
+        try:
+            return cast(v)
+        except Exception:
+            return None
+
+    if 'shift_hours' in saved:
+        v = _num(saved['shift_hours'], float)
+        if v is not None and v > 0:
+            cal['shift_hours'] = v
+            applied['shift_hours'] = v
+    if 'shift_overtime' in saved:
+        v = _num(saved['shift_overtime'], float)
+        if v is not None and v >= 0:
+            cal['overtime_hours'] = v
+            applied['shift_overtime'] = v
+    if 'shift_hours' in applied or 'shift_overtime' in applied:
+        cal['daily_window_min'] = int(round((float(cal['shift_hours']) + float(cal['overtime_hours'])) * 60))
+        applied['daily_window_min'] = cal['daily_window_min']
+    if 'crew_total' in saved:
+        v = _num(saved['crew_total'], int)
+        if v is not None and v >= 1:
+            eff_rules['aps']['crew_total'] = v
+            applied['crew_total'] = v
+    if 'time_granularity' in saved:
+        v = _num(saved['time_granularity'], int)
+        if v is not None and v >= 1:
+            cal['time_granularity_min'] = v
+            applied['time_granularity'] = v
+    if 'kit_window_h' in saved:
+        v = _num(saved['kit_window_h'], float)
+        if v is not None and v > 0:
+            eff_rules['aps']['kit_window_h'] = v
+            applied['kit_window_h'] = v
+    if 'schedule_date' in saved and str(saved['schedule_date'] or '').strip():
+        eff_rules['aps']['schedule_date'] = str(saved['schedule_date']).strip()[:10]
+        applied['schedule_date'] = eff_rules['aps']['schedule_date']
+    if 'ga_generations' in saved:
+        v = _num(saved['ga_generations'], int)
+        if v is not None and v >= 1:
+            solver['max_generations'] = v
+            applied['ga_generations'] = v
+    if 'ga_patience' in saved:
+        v = _num(saved['ga_patience'], int)
+        if v is not None and v >= 1:
+            solver['patience'] = v
+            applied['ga_patience'] = v
+    if 'ga_population' in saved:
+        v = _num(saved['ga_population'], int)
+        if v is not None and v >= 4:
+            solver['population'] = v
+            applied['ga_population'] = v
+
+    for k, target, cast in (
+        ('sheet_cutting', cols, str), ('sheet_tray', cols, str),
+        ('header_row', cols, int), ('data_row', cols, int),
+        ('tray_prefix_len', parse, int), ('spool_separator', parse, str),
+        ('spool_segment', parse, int), ('excel_epoch', parse, str),
+    ):
+        if k in saved and saved[k] not in (None, ''):
+            v = _num(saved[k], cast) if cast is int else str(saved[k])
+            if v is not None:
+                target[k] = v
+                applied[k] = v
+
+    # 设备级覆盖：支持 key 形如 dev_saw.rate / dev_small.crew 等
+    dev_map = {d.get('id'): d for d in ws_obj.get('devices', []) if d.get('id')}
+    for k, val in saved.items():
+        if '.' in k:
+            did, fld = k.split('.', 1)
+            if did in dev_map and fld in dev_map[did].get('vals', {}):
+                v = _num(val, float if fld in ('dmin', 'dmax') else int)
+                if v is not None:
+                    dev_map[did]['vals'][fld] = v
+                    applied[k] = v
+
+    return eff_rules, eff_ws_spec, ws_obj, {'workshop': ws_id, 'overrides': applied}
+
+
+def _sync_detail_rows(c, batch, result_path, rules):
+    """将 aps_result.json 中的排程结果落库到 detail_rows（按 batch 原子替换）。"""
+    data = json.load(io.open(result_path, encoding='utf-8'))
+    rows = worker_sheet.build_detail_rows(data, rules)
+    c.execute('DELETE FROM detail_rows WHERE batch=?', (batch,))
+    c.executemany(
+        'INSERT INTO detail_rows(batch,device,raw_no,cut_no,drawing,seg_len,endpoint,orient,plan_start,plan_end) '
+        'VALUES(?,?,?,?,?,?,?,?,?,?)',
+        [(batch, r['device'], r['raw_no'], r['cut_no'], r['drawing'], r['seg_len'],
+          r['endpoint'], r['orient'], r['plan_start'], r['plan_end']) for r in rows],
+    )
+    return data, len(rows)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -880,6 +1070,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             batch = _safe_batch((q.get('batch') or [''])[0])
             who = self.who()
+            if p == '/api/health':
+                c.execute('SELECT 1').fetchone()
+                return self.send_json({'ok': True, 'db': 'ok', 'spec_version': load_spec()['spec_version']})
             if p == '/api/me':
                 return self.send_json({'name': who, 'role': 'planner', 'workshop': 'ws_carbon'})
             if p == '/api/layout':
@@ -899,8 +1092,10 @@ class Handler(BaseHTTPRequestHandler):
                 if device:
                     sql += ' AND device=?'; a.append(device)
                 rs = rows_of(c, sql + ' ORDER BY device,raw_no,cut_no', a)
-                if not rs:
+                if not rs and batch == 'F502-J001':
                     rs = seed_rows()
+                    if device:
+                        rs = [r for r in rs if r.get('设备') == device]
                 return self.send_json(rs)
             if p == '/api/params':
                 ws = (q.get('workshop') or ['ws_carbon'])[0]
@@ -927,18 +1122,35 @@ class Handler(BaseHTTPRequestHandler):
             c.close()
 
     def dashboard(self, c, batch):
-        seed = seed_rows()
+        db_rows = rows_of(c, 'SELECT device, raw_no FROM detail_rows WHERE batch=?', (batch,))
         reps = rows_of(c, 'SELECT * FROM reports WHERE batch=?', (batch,))
         rems = rows_of(c, 'SELECT * FROM remnants WHERE batch=?', (batch,))
         devload = {}
-        for r in seed:
-            d = r['设备']
-            devload[d] = devload.get(d, 0) + 1
-        return {'kpi': {'原料数': len(set(r['原料编号'] for r in seed)),
-                        '刀次数': len(seed), '设备数': len(devload),
+        if db_rows:
+            source = 'db'
+            for r in db_rows:
+                d = r['device']
+                devload[d] = devload.get(d, 0) + 1
+            raw_cnt = len(set(r['raw_no'] for r in db_rows))
+            cut_cnt = len(db_rows)
+        elif batch == 'F502-J001':
+            source = 'seed'
+            seed = seed_rows()
+            for r in seed:
+                d = r['设备']
+                devload[d] = devload.get(d, 0) + 1
+            raw_cnt = len(set(r['原料编号'] for r in seed))
+            cut_cnt = len(seed)
+        else:
+            source = 'empty'
+            raw_cnt = 0
+            cut_cnt = 0
+        return {'kpi': {'原料数': raw_cnt,
+                        '刀次数': cut_cnt, '设备数': len(devload),
                         '已报工': len(reps), '已登记余料': len(rems)},
                 'device_load': [{'设备': k, '刀次': v} for k, v in devload.items()],
                 'reports': reps, 'remnants': rems,
+                'source': source,
                 'batch': batch, 'spec_version': load_spec()['spec_version']}
 
     def deliverables(self, batch, stage):
@@ -1074,50 +1286,65 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
     def run_stage(self, c, batch, stage, who):
         if stage not in STAGES:
             return self.send_json({'error': '未知阶段 ' + str(stage)}, 400)
+        lk = _batch_lock(batch)
+        if not lk.acquire(blocking=False):
+            return self.send_json({'error': '批次「%s」正在执行计算，请稍后重试' % batch}, 409)
         t0 = time.time()
-        rules = load_spec()
+        base_rules = load_spec()
+        base_ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
+        rules, ws_spec, ws_obj, params_snap = _apply_workshop_params(c, batch, base_rules, base_ws_spec)
         imp = os.path.join(STORAGE, 'imports', batch)
         work = os.path.join(STORAGE, 'work', batch)
         out = os.path.join(STORAGE, 'deliverables', batch)
         for d in (work, out): os.makedirs(d, exist_ok=True)
-        tray = os.path.join(imp, 'F502托盘需求计划.xlsx')
-        if not os.path.isfile(tray):
-            tray = os.path.join(ROOT, 'F502托盘需求计划.xlsx')
 
         def default_of(name):
             local = os.path.join(imp, name)
             return local if os.path.isfile(local) else os.path.join(ROOT, name)
 
+        gens = 0
+        stop_cond = ''
+        detail_synced = 0
         try:
+            if stage in ('column-prep', 'aps-schedule'):
+                tray, tray_err = _resolve_import_file(c, batch, imp, 'tray')
+                if tray_err:
+                    return self.send_json({'error': tray_err}, 400)
+            else:
+                tray = None
+
             if stage == 'column-prep':
-                uploads = [os.path.join(imp, fn) for fn in os.listdir(imp)
-                           if (fn.lower().endswith('.xlsx') or fn.lower().endswith('.xls')) and '托盘' not in fn] if os.path.isdir(imp) else []
-                uploads.sort(key=lambda fp: (os.path.getmtime(fp), os.path.basename(fp)), reverse=True)
-                if uploads:
-                    latest = uploads[0]
-                    if latest.lower().endswith('.xls'):
-                        return self.send_json({'error': '暂不支持旧版 .xls 二进制格式，请先另存为 .xlsx 后再导入运行'}, 400)
-                    src = latest
-                else:
-                    src = default_of('F502套料清单J001_列已准备.xlsx')
-                if not os.path.isfile(src):
-                    return self.send_json({'error': '未找到可用的套料清单 .xlsx 文件'}, 400)
+                src, src_err = _resolve_import_file(c, batch, imp, 'nesting')
+                if src_err:
+                    return self.send_json({'error': src_err}, 400)
                 dst = os.path.join(work, '列已准备.xlsx')
                 shutil.copyfile(src, dst)
                 column_prep.prepare(dst, tray, dst, rules)
                 files = [dst]
             elif stage == 'din-calc':
                 src = os.path.join(work, '列已准备.xlsx')
-                if not os.path.isfile(src): src = default_of('F502套料清单J001_列已准备.xlsx')
+                if not os.path.isfile(src):
+                    if batch == 'F502-J001':
+                        src = default_of('F502套料清单J001_列已准备.xlsx')
+                    else:
+                        return self.send_json({'error': '请先执行列准备（column-prep）阶段'}, 400)
                 dst = os.path.join(work, 'DIN已计算.xlsx')
                 led = os.path.join(work, 'DIN核算清单.xlsx')
                 din_calc.main(src, dst, led, rules)
                 files = [dst, led]
             elif stage == 'aps-schedule':
                 src = os.path.join(work, 'DIN已计算.xlsx')
-                if not os.path.isfile(src): src = default_of('F502套料清单J001_DIN已计算_直切口径.xlsx')
+                if not os.path.isfile(src):
+                    if batch == 'F502-J001':
+                        src = default_of('F502套料清单J001_DIN已计算_直切口径.xlsx')
+                    else:
+                        return self.send_json({'error': '请先执行 DIN 核算（din-calc）阶段'}, 400)
                 dst = os.path.join(work, 'aps_result.json')
-                aps_schedule.main(src, tray, dst, rules=rules, batch_name=batch)
+                aps_out = aps_schedule.main(src, tray, dst, rules=rules, ws_spec=ws_spec,
+                                            workshop=ws_obj, batch_name=batch)
+                gens = int(aps_out.get('generations') or 0)
+                stop_cond = str(aps_out.get('stop') or '')
+                _, detail_synced = _sync_detail_rows(c, batch, dst, rules)
                 files = [dst]
             else:
                 src = os.path.join(work, 'aps_result.json')
@@ -1125,6 +1352,7 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                     return self.send_json({'error': '请先执行 APS 排程阶段'}, 400)
                 dst = os.path.join(work, '工人版派工单.xlsx')
                 worker_sheet.main(src, dst, rules)
+                _, detail_synced = _sync_detail_rows(c, batch, src, rules)
                 files = [dst]
             for f in files:
                 shutil.copyfile(f, os.path.join(out, os.path.basename(f)))
@@ -1132,25 +1360,31 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
             input_sha = sha(io.open(files[0], 'rb').read())
             summary = {'stage': stage, 'files': [os.path.basename(f) for f in files],
                        'batch': batch, 'duration_ms': dur}
+            if detail_synced:
+                summary['detail_rows'] = detail_synced
             c.execute('''INSERT INTO stage_runs(batch,stage,engine,input_sha,spec_version,params_snapshot,
 seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                       (batch, stage, 'python -m engine', input_sha, rules['spec_version'],
-                       json.dumps({}, ensure_ascii=False), '20261209', 0, '',
+                       json.dumps(params_snap, ensure_ascii=False), '20261209', gens, stop_cond,
                        json.dumps(summary, ensure_ascii=False), 'success', dur, now()))
             log_event(c, batch, '执行', stage + ' 阶段计算完成，耗时 ' + str(dur) + ' ms', who)
             c.commit()
             return self.send_json({'ok': True, 'stage': stage, 'batch': batch,
-                                   'files': summary['files'], 'duration_ms': dur})
+                                   'files': summary['files'], 'duration_ms': dur,
+                                   'detail_rows': detail_synced})
         except Exception as e:
             traceback.print_exc()
             dur = int((time.time() - t0) * 1000)
             c.execute('''INSERT INTO stage_runs(batch,stage,engine,input_sha,spec_version,params_snapshot,
 seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                      (batch, stage, 'python -m engine', '', rules['spec_version'], '{}', '', 0, '',
+                      (batch, stage, 'python -m engine', '', rules['spec_version'],
+                       json.dumps(params_snap, ensure_ascii=False), '', 0, '',
                        json.dumps({'error': str(e)}, ensure_ascii=False), 'failed', dur, now()))
             log_event(c, batch, '执行', stage + ' 阶段失败：' + str(e), who)
             c.commit()
             return self.send_json({'error': str(e)}, 500)
+        finally:
+            lk.release()
 
 
 def main():
