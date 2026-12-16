@@ -31,6 +31,7 @@ from server import exc
 from server import auth
 from server import plan
 from server import todo
+from server import integrations
 
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
@@ -141,6 +142,9 @@ def db():
     c = sqlite3.connect(DB_PATH, timeout=30)
     c.row_factory = sqlite3.Row
     c.execute('PRAGMA journal_mode=WAL')
+    c.execute('PRAGMA synchronous=NORMAL')
+    c.execute('PRAGMA busy_timeout=30000')
+    c.execute('PRAGMA cache_size=-32000')
     return c
 
 
@@ -193,6 +197,15 @@ CREATE TABLE IF NOT EXISTS app_layout(
     plan.init_plan_db(c)
     auth.init_auth_db(c)
     exc.migrate_legacy(c, os.path.join(ROOT, 'APS异常看板', 'data', 'exceptions.db'))
+    c.executescript('''
+CREATE INDEX IF NOT EXISTS idx_detail_rows_batch_dev ON detail_rows(batch, device, raw_no, cut_no);
+CREATE INDEX IF NOT EXISTS idx_reports_batch ON reports(batch);
+CREATE INDEX IF NOT EXISTS idx_remnants_batch ON remnants(batch);
+CREATE INDEX IF NOT EXISTS idx_events_batch_id ON events(batch, id);
+CREATE INDEX IF NOT EXISTS idx_stage_runs_batch_id ON stage_runs(batch, id);
+CREATE INDEX IF NOT EXISTS idx_exceptions_solver_status ON exceptions(solver, status);
+CREATE INDEX IF NOT EXISTS idx_plan_items_sup_date ON plan_items(supervisor, plan_date);
+''')
     c.commit()
     c.close()
 
@@ -864,6 +877,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'error': '未知接口 ' + p}, 404)
             finally:
                 c.close()
+        if p.startswith('/api/open/'):
+            return self.open_get(p, q)
+        if p == '/api/alerts':
+            c = db()
+            try:
+                user = self.sess_user(c)
+                if not user:
+                    return self.send_json({'ok': False, 'error': '请先登录后查看预警'}, 401)
+                raw_b = (q.get('batch') or [''])[0].strip()
+                bid = _safe_batch(raw_b) if raw_b else None
+                today_q = (q.get('today') or [''])[0].strip() or None
+                data = integrations.collect_alerts(c, STORAGE, batch=bid, today=today_q)
+                return self.send_json({'ok': True, **data})
+            except ValueError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 400)
+            finally:
+                c.close()
         if p.startswith('/api/'):
             return self.api_get(p, q)
         if p == '/': p = '/index.html'
@@ -882,9 +912,16 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_file(fp)
 
     def do_POST(self):
+        u = urlparse(self.path)
+        if u.path.startswith('/api/open/'):
+            try:
+                return self.open_post(u.path)
+            except _PayloadTooLarge as e:
+                return self.send_json({'error': str(e)}, 413)
+            except (ValueError, json.JSONDecodeError) as e:
+                return self.send_json({'error': str(e)}, 400)
         if not self._same_origin_ok():
             return self.send_json({'error': '跨站请求被拒绝'}, 403)
-        u = urlparse(self.path)
         try:
             if u.path == '/api/import':
                 return self.api_import()
@@ -957,6 +994,32 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     traceback.print_exc()
                     return self.send_json({'ok': False, 'error': str(e)}, 500)
+                finally:
+                    c.close()
+            if u.path == '/api/alerts/push':
+                c = db()
+                try:
+                    user = self.sess_user(c)
+                    if not self.user_can(user, 'users'):
+                        return self.send_json({'ok': False, 'error': '仅管理员可触发预警推送'}, 403)
+                    b = self.body_json()
+                    raw_b = (b.get('batch') or '').strip()
+                    bid = _safe_batch(raw_b) if raw_b else None
+                    alerts = integrations.collect_alerts(c, STORAGE, batch=bid, today=b.get('today'))
+                    if b.get('dry_run'):
+                        return self.send_json({'ok': True, 'dry_run': True, 'alerts': alerts})
+                    url = (b.get('webhook_url') or os.environ.get('APS_WEBHOOK_URL') or '').strip()
+                    kind = b.get('webhook_type') or os.environ.get('APS_WEBHOOK_TYPE') or 'auto'
+                    res = integrations.dispatch_webhook(url, alerts, kind=kind)
+                    log_event(c, bid or '', '预警推送', '推送 %d 条预警 (%s)' % (alerts['total_alerts'], res['kind']),
+                              user['name'] if user else self.who())
+                    c.commit()
+                    return self.send_json({'ok': True, 'dispatch': res, 'alerts': alerts})
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'error': str(e)}, 400)
+                except Exception as e:
+                    traceback.print_exc()
+                    return self.send_json({'ok': False, 'error': '推送失败：' + str(e)}, 502)
                 finally:
                     c.close()
             return self.api_post(u.path)
@@ -1853,6 +1916,85 @@ seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,
             lk.release()
 
 
+    def open_get(self, p, q):
+        ok, code, err = integrations.verify_api_token(self.headers)
+        if not ok:
+            return self.send_json({'ok': False, 'error': err}, code)
+        c = db()
+        try:
+            if p == '/api/open/batches':
+                inc = (q.get('include_archived') or [''])[0] == '1'
+                sql = 'SELECT * FROM batches ORDER BY created_at DESC' if inc else "SELECT * FROM batches WHERE COALESCE(status,'active')!='archived' ORDER BY created_at DESC"
+                return self.send_json({'ok': True, 'batches': rows_of(c, sql)})
+            batch = _safe_batch((q.get('batch') or [''])[0])
+            if p == '/api/open/schedule':
+                rules = load_spec()
+                view = _build_dashboard_view(batch, rules)
+                drows = rows_of(c, 'SELECT * FROM detail_rows WHERE batch=? ORDER BY device,raw_no,cut_no', (batch,))
+                return self.send_json({'ok': True, 'batch': batch, 'view': view, 'detail_rows': drows})
+            if p == '/api/open/reports':
+                drows = rows_of(c, 'SELECT * FROM detail_rows WHERE batch=? ORDER BY device,raw_no,cut_no', (batch,))
+                reps = rows_of(c, 'SELECT * FROM reports WHERE batch=? ORDER BY id DESC', (batch,))
+                rems = rows_of(c, 'SELECT * FROM remnants WHERE batch=? ORDER BY id DESC', (batch,))
+                return self.send_json({
+                    'ok': True, 'batch': batch,
+                    'total_cuts': len(drows), 'reported_cuts': len(reps),
+                    'reports': reps, 'remnants': rems,
+                })
+            return self.send_json({'ok': False, 'error': '未知开放接口 ' + p}, 404)
+        except ValueError as e:
+            return self.send_json({'ok': False, 'error': str(e)}, 400)
+        finally:
+            c.close()
+
+    def open_post(self, p):
+        ok, code, err = integrations.verify_api_token(self.headers)
+        if not ok:
+            return self.send_json({'ok': False, 'error': err}, code)
+        if p != '/api/open/reports':
+            return self.send_json({'ok': False, 'error': '未知开放接口 ' + p}, 404)
+        b = self.body_json()
+        batch = _safe_batch(b.get('batch'))
+        who = str(b.get('operator') or b.get('sign') or 'MES_API').strip() or 'MES_API'
+        kind = (b.get('kind') or 'cut').strip().lower()
+        c = db()
+        try:
+            if kind == 'remnant':
+                rkey = (b.get('key') or '').strip()
+                if not rkey and b.get('device') and b.get('raw_no'):
+                    rkey = '%s|%s' % (b['device'], b['raw_no'])
+                rem_no = str(b.get('remnant_no') or b.get('余料入库编号') or '').strip()
+                if not rkey or not rem_no:
+                    return self.send_json({'ok': False, 'error': '缺少 key(或 device+raw_no) 或 remnant_no'}, 400)
+                rem_len = float(b.get('remnant_len') if b.get('remnant_len') is not None else (b.get('余料长度') or 0))
+                c.execute('''INSERT INTO remnants(batch,rkey,remnant_len,remnant_no,operator,created_at)
+VALUES(?,?,?,?,?,?) ON CONFLICT(batch,rkey) DO UPDATE SET
+remnant_no=excluded.remnant_no,operator=excluded.operator,created_at=excluded.created_at''',
+                          (batch, rkey, rem_len, rem_no, who, now()))
+                log_event(c, batch, '余料登记', '[API] %s：%s' % (rkey, rem_no), who)
+                c.commit()
+                return self.send_json({'ok': True, 'kind': 'remnant', 'batch': batch, 'key': rkey})
+            rkey = (b.get('key') or '').strip()
+            if not rkey and b.get('device') and b.get('raw_no') and b.get('cut_no') is not None:
+                rkey = '%s|%s|%s' % (b['device'], b['raw_no'], b['cut_no'])
+            if not rkey:
+                return self.send_json({'ok': False, 'error': '缺少 key 或 (device, raw_no, cut_no)'}, 400)
+            a_start = str(b.get('actual_start') or b.get('实际开始') or '').strip()
+            a_end = str(b.get('actual_end') or b.get('实际结束') or '').strip()
+            sign = str(b.get('sign') or b.get('完工签字') or who).strip()
+            exc_txt = str(b.get('exception') or b.get('异常记录') or '').strip()
+            c.execute('''INSERT INTO reports(batch,rkey,actual_start,actual_end,sign,exception,operator,created_at)
+VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(batch,rkey) DO UPDATE SET
+actual_start=excluded.actual_start,actual_end=excluded.actual_end,sign=excluded.sign,
+exception=excluded.exception,operator=excluded.operator,created_at=excluded.created_at''',
+                      (batch, rkey, a_start, a_end, sign, exc_txt, who, now()))
+            log_event(c, batch, '报工', '[API] 刀次 ' + rkey, who)
+            c.commit()
+            return self.send_json({'ok': True, 'kind': 'cut', 'batch': batch, 'key': rkey})
+        finally:
+            c.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8787')))
@@ -1860,8 +2002,12 @@ def main():
     init_db()
     srv = ThreadingHTTPServer(('0.0.0.0', a.port), Handler)
 
+    stop_evt = threading.Event()
+    integrations.start_background_scheduler(db, lambda: STORAGE, lambda: DB_PATH, stop_evt)
+
     def _graceful_stop(signum, _frame):
         print('收到退出信号 (%s)，等待在途计算完成后优雅停机...' % signum, flush=True)
+        stop_evt.set()
         threading.Thread(target=srv.shutdown, daemon=True).start()
 
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1875,6 +2021,7 @@ def main():
     try:
         srv.serve_forever()
     finally:
+        stop_evt.set()
         with _BATCH_LOCKS_GUARD:
             active_locks = list(_BATCH_LOCKS.values())
         for lk in active_locks:
