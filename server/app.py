@@ -595,11 +595,14 @@ class Handler(BaseHTTPRequestHandler):
         c = db()
         try:
             rbatch = 'import-' + exc.now().replace(' ', '_')
-            ok, updated, fail, upd_rows = exc.bulk_insert(c, recs, user['name'], upsert=True, batch=rbatch)
-            log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（新增 %d / 更新 %d / 失败 %d）' % (ok, updated, len(fail)), user['name'])
+            skipped_rows = []
+            ok, updated, fail, upd_rows = exc.bulk_insert(
+                c, recs, user['name'], upsert=True, batch=rbatch, actor=user, skipped_rows=skipped_rows)
+            log_event(c, '', '导入', '异常明细 xlsx：' + os.path.basename(fn) + '（新增 %d / 更新 %d / 跳过 %d / 失败 %d）' % (
+                ok, updated, len(skipped_rows), len(fail)), user['name'])
             return self.send_json({'ok': True, 'total': len(recs), 'added': ok, 'updated': updated,
-                                   'failed': fail,
-                                   'report': exc.build_report(head, rows, fail, upd_rows), 'batch': rbatch})
+                                   'skipped': len(skipped_rows), 'failed': fail,
+                                   'report': exc.build_report(head, rows, fail, upd_rows, skipped_rows), 'batch': rbatch})
         finally:
             c.close()
 
@@ -655,6 +658,9 @@ class Handler(BaseHTTPRequestHandler):
             })
         if p == '/api/exc/create':
             rec = exc.canon_rec(b.get('rec', {}))
+            deny = exc.exc_create_guard(user, rec)
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
             errs = exc.validate(rec, require_all=True)
             # 登记与导入同口径过填写规范（原先只有导入校验，手工建能绕过）
             errs.extend(exc.rule_errs(*exc.get_rules(c),
@@ -671,9 +677,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'ok': True})
         if p == '/api/exc/import':
             rbatch = 'import-' + exc.now().replace(' ', '_')
-            ok, updated, fail, upd_rows = exc.bulk_insert(c, b.get('recs', []), who, upsert=True, batch=rbatch)
-            return self.send_json({'ok': True, 'added': ok, 'updated': updated, 'failed': fail,
-                                   'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows),
+            skipped_rows = []
+            ok, updated, fail, upd_rows = exc.bulk_insert(
+                c, b.get('recs', []), who, upsert=True, batch=rbatch, actor=user, skipped_rows=skipped_rows)
+            return self.send_json({'ok': True, 'added': ok, 'updated': updated, 'skipped': len(skipped_rows), 'failed': fail,
+                                   'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows, skipped_rows),
                                    'batch': rbatch})
         if p == '/api/exc/revert':
             rbatch = exc.norm(b.get('batch'))
@@ -696,6 +704,9 @@ class Handler(BaseHTTPRequestHandler):
             if not r:
                 return self.send_json({'ok': False, 'errs': ['记录不存在']}, 404)
             base = exc.row_to_dict(r)
+            deny = exc.exc_update_guard(user, base, patch)
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
             merged = {k: base.get(exc.F2K[k], '') for k in exc.FIELDS}
             merged.update(patch)
             merged['creator'] = base.get('creator', '')
@@ -734,6 +745,10 @@ class Handler(BaseHTTPRequestHandler):
                 ids = _safe_int_ids(b.get('ids', []))
             except ValueError as e:
                 return self.send_json({'ok': False, 'errs': [str(e)]}, 400)
+            owners = c.execute('SELECT solver, raiser FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids).fetchall()
+            deny = exc.exc_delete_guard(user, owners)
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
             c.execute('DELETE FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
             return self.send_json({'ok': True, 'deleted': len(ids)})
@@ -762,13 +777,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'ok': False, 'error': 'xlsx 解析失败：' + str(e)}, 400)
         c = db()
         try:
-            ok, updated, synced, fail, upd_rows = plan.bulk_insert(c, recs, user['name'])
+            skipped_rows = []
+            ok, updated, synced, fail, upd_rows = plan.bulk_insert(
+                c, recs, user['name'], actor=user, skipped_rows=skipped_rows)
             log_event(c, '', '导入', '计划明细 xlsx：' + os.path.basename(fn) +
-                      '（新增 %d / 更新 %d / 转异常 %d / 失败 %d）' % (ok, updated, synced, len(fail)), user['name'])
+                      '（新增 %d / 更新 %d / 跳过 %d / 转异常 %d / 失败 %d）' % (
+                          ok, updated, len(skipped_rows), synced, len(fail)), user['name'])
             return self.send_json({
                 'ok': True, 'total': len(recs), 'added': ok, 'updated': updated,
-                'synced_exc': synced, 'failed': fail,
-                'report': exc.build_report(head, rows, fail, upd_rows),
+                'skipped': len(skipped_rows), 'synced_exc': synced, 'failed': fail,
+                'report': exc.build_report(head, rows, fail, upd_rows, skipped_rows),
             })
         finally:
             c.close()
@@ -796,7 +814,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def plan_post(self, p, b, c, who, user=None):
         if p == '/api/plan/create':
-            row, errs, act = plan.create_item(c, b.get('rec') or {}, who)
+            rec = b.get('rec') or {}
+            deny = plan.plan_create_guard(user, rec)
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
+            row, errs, act = plan.create_item(c, rec, who)
             if errs:
                 return self.send_json({'ok': False, 'errs': errs, 'error': '、'.join(errs)}, 400)
             return self.send_json({'ok': True, 'row': row, 'exc_sync': act})
@@ -804,6 +826,12 @@ class Handler(BaseHTTPRequestHandler):
             pid = b.get('id')
             if isinstance(pid, bool) or not str(pid or '').isdigit():
                 return self.send_json({'ok': False, 'error': '计划记录 ID 无效'}, 400)
+            r0 = c.execute('SELECT ' + plan.SEL + ' FROM plan_items WHERE id=?', (int(pid),)).fetchone()
+            if not r0:
+                return self.send_json({'ok': False, 'errs': ['计划记录不存在'], 'error': '计划记录不存在'}, 404)
+            deny = plan.plan_update_guard(user, plan.row_to_dict(r0), b.get('patch') or {})
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
             row, errs, act = plan.update_item(
                 c, int(pid), b.get('patch') or {}, who,
                 allow_partial_exc=bool(b.get('inline', False)),
@@ -824,11 +852,13 @@ class Handler(BaseHTTPRequestHandler):
             n = plan.complete_rows(c, ids, who, adate)
             return self.send_json({'ok': True, 'completed': n, 'actual_date': adate})
         if p == '/api/plan/import':
-            ok, updated, synced, fail, upd_rows = plan.bulk_insert(c, b.get('recs') or [], who)
+            skipped_rows = []
+            ok, updated, synced, fail, upd_rows = plan.bulk_insert(
+                c, b.get('recs') or [], who, actor=user, skipped_rows=skipped_rows)
             return self.send_json({
-                'ok': True, 'added': ok, 'updated': updated, 'synced_exc': synced,
-                'failed': fail,
-                'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows),
+                'ok': True, 'added': ok, 'updated': updated, 'skipped': len(skipped_rows),
+                'synced_exc': synced, 'failed': fail,
+                'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows, skipped_rows),
             })
         if p == '/api/plan/report_xlsx':
             return self.send_xlsx(exc.build_report_xlsx(b.get('report') or {}), '计划导入报错详表.xlsx')
@@ -837,6 +867,9 @@ class Handler(BaseHTTPRequestHandler):
                 ids = _safe_int_ids(b.get('ids', []))
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
+            deny = self.owner_guard(user, self.plan_owners(c, ids), 'plan')
+            if deny:
+                return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
             c.execute('DELETE FROM plan_items WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
             return self.send_json({'ok': True, 'deleted': len(ids)})
