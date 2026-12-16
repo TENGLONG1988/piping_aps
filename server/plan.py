@@ -328,29 +328,88 @@ def complete_rows(c, ids, who, actual_date=''):
     return n
 
 
-def bulk_insert(c, recs, who):
+def plan_create_guard(actor, rec):
+    """非管理员新增/导入计划：主管须为本人。"""
+    restricted, me = exc._actor_info(actor)
+    if not restricted:
+        return None
+    if not me:
+        return '账号未填写姓名，无法校验归属，请联系管理员补全姓名'
+    sup = norm(rec.get('主管'))
+    if sup == me:
+        return None
+    return '仅允许新增或导入主管为本人的计划（当前主管「%s」）' % (sup or '（空）')
+
+
+def plan_update_guard(actor, base, patch):
+    """非管理员修改/覆盖已有计划：原主管须为本人，且不可将主管改派给他人。"""
+    restricted, me = exc._actor_info(actor)
+    if not restricted:
+        return None
+    if not me:
+        return '账号未填写姓名，无法校验归属，请联系管理员补全姓名'
+    base_sup = norm(base.get('supervisor'))
+    if base_sup != me:
+        return '无权修改他人计划：该记录主管为「%s」' % (base_sup or '（空）')
+    if '主管' in patch and norm(patch.get('主管')) != base_sup:
+        return '非管理员不可将计划主管改派给他人，请联系管理员处理'
+    return None
+
+
+def _plan_patch_has_diff(base, patch):
+    """判断非空 patch 相对库中原计划是否确有字段变化（用于导入时智能跳过未改动的他人行）。"""
+    for f, v in patch.items():
+        if f not in F2K:
+            continue
+        k = F2K[f]
+        nv = exc.date10(v) if f in ('计划完成日期', '实际完成日期') else norm(v)
+        ov = norm(base.get(k))
+        if nv != ov:
+            return True
+    return False
+
+
+def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
     """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+解决人」同口径）。
     - 库中已存在同键 → 更新该行「其余列」（非空才覆盖，空单元格保留原值），不重复插入；
+    - 非管理员仅允许新增/更新主管为本人的计划；导出全表重导时未改动的他人行智能跳过；
     - 同批次内 (管段号, 主管) 重复 → 报错，不允许重复导入；
     - 异常三项齐全且合规时自动转入 / 同步同站异常明细。"""
     ok, updated, synced, fail, upd_rows = 0, 0, 0, [], []
     seen = {}  # (pipe_no, supervisor) -> 本批次首次出现行号
     for i, rec in enumerate(recs, start=1):
-        errs = validate(c, rec, partial=False, allow_partial_exc=False)
-        if errs:
-            fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')), 'errs': errs})
-            continue
         pipe_no = norm(rec.get('管段号'))
         sup = norm(rec.get('主管'))
         key = (pipe_no, sup)
+        hit = c.execute(
+            'SELECT ' + SEL + ' FROM plan_items WHERE pipe_no=? AND supervisor=?',
+            key).fetchone() if all(key) else None
+        if hit:
+            base = row_to_dict(hit)
+            patch = {k: norm(rec.get(k)) for k in FIELDS if norm(rec.get(k))}
+            deny = plan_update_guard(actor, base, patch)
+            if deny:
+                if not _plan_patch_has_diff(base, patch):
+                    if skipped_rows is not None:
+                        skipped_rows.append(i)
+                    continue
+                fail.append({'row': i, 'pipe_no': pipe_no, 'errs': [deny]})
+                continue
+        else:
+            deny = plan_create_guard(actor, rec)
+            if deny:
+                fail.append({'row': i, 'pipe_no': pipe_no, 'errs': [deny]})
+                continue
+        errs = validate(c, rec, partial=False, allow_partial_exc=False)
+        if errs:
+            fail.append({'row': i, 'pipe_no': pipe_no, 'errs': errs})
+            continue
         if key in seen:
             fail.append({'row': i, 'pipe_no': pipe_no,
                          'errs': ['管段号「%s」+主管「%s」与本次导入第 %d 行重复，不能重复导入'
                                   % (pipe_no, sup, seen[key])]})
             continue
         seen[key] = i
-        hit = c.execute(
-            'SELECT id FROM plan_items WHERE pipe_no=? AND supervisor=?', key).fetchone()
         if hit:
             # 非空才覆盖：空单元格保留库中原值（与异常明细 upsert 同口径）
             patch = {k: norm(rec.get(k)) for k in FIELDS if norm(rec.get(k))}

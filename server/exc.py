@@ -713,7 +713,80 @@ def list_changes(c, limit=200, rec_id=None):
     return [dict(zip(['id', 'batch', 'rec_id', 'field', 'old', 'new', 'who', 'created_at',
                       'pipe_no', 'solver'], r)) for r in c.execute(q, args).fetchall()]
 
-def bulk_insert(c, recs, creator, upsert=False, batch=None):
+
+def _actor_info(actor):
+    """返回 (is_restricted, me)。actor 为 None 或管理员时不限制归属。"""
+    if not actor or actor.get('role') == 'admin':
+        return False, ''
+    return True, norm(actor.get('name'))
+
+
+def exc_create_guard(actor, rec):
+    """非管理员登记/导入新增异常：主管或提出人至少其一须为本人（允许本人提出并任命任意主管）。"""
+    restricted, me = _actor_info(actor)
+    if not restricted:
+        return None
+    if not me:
+        return '账号未填写姓名，无法校验归属，请联系管理员补全姓名'
+    rec = canon_rec(rec)
+    if norm(rec.get('主管')) == me or norm(rec.get('提出人')) == me:
+        return None
+    return '仅允许登记或导入「主管」或「提出人」为本人的异常（当前主管「%s」、提出人「%s」）' % (
+        norm(rec.get('主管')) or '（空）', norm(rec.get('提出人')) or '（空）')
+
+
+def exc_update_guard(actor, base, patch):
+    """非管理员修改/覆盖已有异常：
+    - 库中原记录提出人 == 本人：可修改任意字段，包括任命/修改处理主管；
+    - 库中原记录主管 == 本人：可修改业务字段，但不可擅自把主管改派给他人；
+    - 两者皆非本人：禁止修改。"""
+    restricted, me = _actor_info(actor)
+    if not restricted:
+        return None
+    if not me:
+        return '账号未填写姓名，无法校验归属，请联系管理员补全姓名'
+    base_solver = norm(base.get('solver'))
+    base_raiser = norm(base.get('raiser'))
+    is_raiser = (base_raiser == me)
+    is_solver = (base_solver == me)
+    if not is_raiser and not is_solver:
+        return '无权修改他人异常：该记录主管为「%s」、提出人为「%s」' % (
+            base_solver or '（空）', base_raiser or '（空）')
+    if '主管' in patch:
+        new_solver = norm(patch.get('主管'))
+        if new_solver != base_solver and not is_raiser:
+            return '仅提出人或管理员可修改处理主管（该异常提出人为「%s」）' % (base_raiser or '（空）')
+    return None
+
+
+def exc_delete_guard(actor, rows):
+    """非管理员删除异常：每条记录的主管或提出人须为本人。"""
+    restricted, me = _actor_info(actor)
+    if not restricted:
+        return None
+    if not me:
+        return '账号未填写姓名，无法校验归属，请联系管理员补全姓名'
+    for solver, raiser in rows:
+        if norm(solver) != me and norm(raiser) != me:
+            return '仅允许删除主管或提出人为本人的异常（存在他人记录：主管「%s」、提出人「%s」）' % (
+                norm(solver) or '（空）', norm(raiser) or '（空）')
+    return None
+
+
+def _exc_patch_has_diff(base, patch):
+    """判断非空 patch 相对库中原记录是否确有字段变化（用于导出全表重导时智能跳过他人未改动行）。"""
+    for f, v in patch.items():
+        if f not in F2K:
+            continue
+        k = F2K[f]
+        nv = date10(v) if f in ('提出日期', '要求完成日期', '实际完成日期') else norm(v)
+        ov = norm(base.get(k))
+        if nv != ov:
+            return True
+    return False
+
+
+def bulk_insert(c, recs, creator, upsert=False, batch=None, actor=None, skipped_rows=None):
     """批量入库单一实现：校验、推导、写入口径与粘贴导入完全一致。
     返回 (added, updated, failed, updated_rows)。
     - 填写规范：exc_rules 非空时，(异常大类, 异常小类) 必须在规范内；
@@ -755,9 +828,18 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
                     if len(hits) == 1:
                         rid = hits[0][0]
         if rid is not None:
-            # 更新分支: 全部可编辑字段（含解决人/管段号）非空才覆盖; 过规范与唯一性校验
+            # 更新分支: 全部可编辑字段（含解决人/管段号）非空才覆盖; 过归属、规范与唯一性校验
             patch = {k: norm(rec.get(k)) for k in UPSERT_FIELDS if norm(rec.get(k))}
             base = row_to_dict(c.execute('SELECT * FROM exceptions WHERE id=?', (rid,)).fetchone())
+            deny = exc_update_guard(actor, base, patch)
+            if deny:
+                if not _exc_patch_has_diff(base, patch):
+                    if skipped_rows is not None:
+                        skipped_rows.append(i)
+                    continue
+                fail.append({'row': i, 'pipe_no': norm(base.get('pipe_no')) or key[0],
+                             'raise_date': date10(rec.get('提出日期')), 'errs': [deny]})
+                continue
             # 与新增分支同口径：更新前校验日期，杜绝非法值绕过校验原样入库
             errs = validate({k: v for k, v in patch.items()
                              if k in ('提出日期', '要求完成日期', '实际完成日期')}, partial=True)
@@ -791,6 +873,11 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
             else:
                 fail.append({'row': i, 'pipe_no': key[0], 'errs': ['记录不存在']})
             continue
+        deny = exc_create_guard(actor, rec)
+        if deny:
+            fail.append({'row': i, 'pipe_no': norm(rec.get('管段号')),
+                         'raise_date': date10(rec.get('提出日期')), 'errs': [deny]})
+            continue
         errs = validate(rec, require_all=True)
         errs.extend(rule_errs(rules, rule_on, rec.get('异常大类'), rec.get('异常小类')))
         errs.extend(project_rule_errs(proj_rules, proj_on, rec.get('项目')))
@@ -818,20 +905,29 @@ def bulk_insert(c, recs, creator, upsert=False, batch=None):
     return ok, updated, fail, updated_rows
 
 
-def build_report(head, rows, fail, updated_rows=None):
+def build_report(head, rows, fail, updated_rows=None, skipped_rows=None):
     """构造报错详表数据：导入原表头 + 「导入结果」列。
-    失败行填校验原因；其余行按 updated_rows（1-based，bulk_insert 返回）区分
-    「导入更新」与「导入成功」。"""
+    失败行填校验原因；其余行按 updated_rows / skipped_rows（1-based）区分
+    「导入更新」「跳过（他人记录未改动）」「导入成功」。"""
     reasons = {f['row']: '、'.join(f.get('errs', [])) for f in fail}
     upd = set(updated_rows or [])
+    skip = set(skipped_rows or [])
     out_head = list(head) + ['导入结果']
     out_rows = []
     for i, cells in enumerate(rows, start=1):
         reason = reasons.get(i)
-        result = ('失败：' + reason) if reason else ('导入更新' if i in upd else '导入成功')
+        if reason:
+            result = '失败：' + reason
+        elif i in upd:
+            result = '导入更新'
+        elif i in skip:
+            result = '跳过（他人记录未改动）'
+        else:
+            result = '导入成功'
         out_rows.append(list(cells) + [result])
     fail_idx = [i - 1 for i in sorted(reasons)]  # 0-based 数据行索引
-    return {'head': out_head, 'rows': out_rows, 'fail_idx': fail_idx}
+    skip_idx = [i - 1 for i in sorted(skip)]
+    return {'head': out_head, 'rows': out_rows, 'fail_idx': fail_idx, 'skip_idx': skip_idx}
 
 
 def build_report_xlsx(report):
@@ -844,13 +940,19 @@ def build_report_xlsx(report):
     head = report.get('head') or []
     ws.append(head)
     fail_idx = set(report.get('fail_idx') or [])
+    skip_idx = set(report.get('skip_idx') or [])
     for c in ws[1]:
         c.font = Font(bold=True, color='FFFFFFFF')
         c.fill = PatternFill('solid', fgColor='FF2B7FFF')
     for i, row in enumerate(report.get('rows') or []):
         ws.append(row)
         cell = ws.cell(row=i + 2, column=len(head))
-        cell.font = Font(color='FFF53F3F', bold=True) if i in fail_idx else Font(color='FF00B42A')
+        if i in fail_idx:
+            cell.font = Font(color='FFF53F3F', bold=True)
+        elif i in skip_idx:
+            cell.font = Font(color='FF86909C')
+        else:
+            cell.font = Font(color='FF00B42A')
         cell.alignment = Alignment(wrap_text=True, vertical='top')
     for j, h in enumerate(head, start=1):
         ws.column_dimensions[col_letter(j)].width = XLSX_WIDTHS.get(h, 20)
