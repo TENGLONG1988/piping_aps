@@ -1,0 +1,20 @@
+[Unit]
+Description=Piping APS Workbench Server
+After=network.target
+
+[Service]
+Type=simple
+User=aps
+Group=aps
+WorkingDirectory=/opt/piping_aps
+Environment=PORT=8787
+Environment=APS_DATA_DIR=/var/lib/piping_aps
+Environment=APS_ACCESS_LOG=/var/lib/piping_aps/logs/access.log
+ExecStart=/usr/bin/python3 -m server --port 8787
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

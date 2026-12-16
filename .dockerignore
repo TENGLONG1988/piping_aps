@@ -1,0 +1,9 @@
+.git
+__pycache__
+*.pyc
+*.pyo
+*.db
+*.db-wal
+*.db-shm
+engine/_run
+.aps_workbench_data

@@ -4,7 +4,7 @@
 口径：每根原料一个原料块，块内按实际优化切割段序逐刀次写，原料级信息（原料编号、
 材质、d、母料长、计划时间、总切割次数、托盘、优先级）只在块首行写全，
 后续刀次行留空。余料入库编号按原料一根，写在原料块首行。
-不再依赖 aps_web/seed.js 或硬编码批次名称。
+不再依赖 aps_web/seed.js 或硬编码批次名称；支持跨日时间格式（D2 01:30）与同型多机标识（#1/#2）。
 """
 import os, sys, json, io
 from collections import defaultdict
@@ -21,8 +21,13 @@ def endpoint_action(code, saw, rules):
     return words.get(code, str(code or ''))
 
 
-def _hhmm(minute):
+def _hhmm(minute, daily_win=660):
     m = int(minute or 0)
+    dw = int(daily_win or 0)
+    if dw > 0 and m >= dw:
+        day = m // dw
+        tod = m % dw
+        return 'D%d %02d:%02d' % (day + 1, tod // 60, tod % 60)
     return '%02d:%02d' % (m // 60, m % 60)
 
 
@@ -39,29 +44,39 @@ def _split_ends(h_val, sep, orient):
     return l_code, r_code
 
 
+def _order_devices(keys):
+    dev_order = ['无齿锯', '小相贯线切割机', '大相贯线切割机', '磁力火焰气割机']
+    def _rank(name):
+        base = name.split('#', 1)[0]
+        idx = dev_order.index(base) if base in dev_order else len(dev_order)
+        return (idx, name)
+    return sorted(keys, key=_rank)
+
+
 def build_detail_rows(data, rules=None):
     """从 aps_result.json 字典构建标准派工刀次行列表，供后端落库 detail_rows 与派工单复用。"""
     rules = rules or load_spec()
     sep = rules['parse']['spool_separator']
+    daily_win = int(rules.get('aps', {}).get('calendar', {}).get('daily_window_min', 660))
     raws = {r['no']: r for r in (data.get('raws') or [])}
     by_dev = defaultdict(list)
     for a in (data.get('assigns') or []):
         no = a['raw']
         if no in raws:
-            by_dev[a['device']].append((no, a, raws[no]))
+            label = a.get('machine') or a['device']
+            by_dev[label].append((no, a, raws[no]))
     for dev in by_dev:
         by_dev[dev].sort(key=lambda x: (x[1].get('start', 0), x[0]))
-    dev_order = ['无齿锯', '小相贯线切割机', '大相贯线切割机', '磁力火焰气割机']
-    ordered = [d for d in dev_order if d in by_dev] + [d for d in by_dev if d not in dev_order]
+    ordered = _order_devices(by_dev.keys())
     out = []
     for dev in ordered:
-        saw = dev == '无齿锯'
+        saw = dev.split('#', 1)[0] == '无齿锯'
         for no, a, raw in by_dev.get(dev, []):
             rows = raw.get('rows') or []
             cut_order = raw.get('order') or list(range(len(rows)))
             flips = raw.get('flips') or ['原向'] * len(rows)
-            p_start = _hhmm(a.get('start', 0))
-            p_end = _hhmm(a.get('end', 0))
+            p_start = _hhmm(a.get('start', 0), daily_win)
+            p_end = _hhmm(a.get('end', 0), daily_win)
             for cut_idx, orig_idx in enumerate(cut_order):
                 z = rows[orig_idx]
                 orient = flips[cut_idx] if cut_idx < len(flips) else '原向'
@@ -69,7 +84,7 @@ def build_detail_rows(data, rules=None):
                 ep = '%s / %s' % (endpoint_action(l_code, saw, rules), endpoint_action(r_code, saw, rules))
                 out.append({
                     'device': dev,
-                    'raw_no': raw.get('model') or no,
+                    'raw_no': no,
                     'cut_no': cut_idx + 1,
                     'drawing': str(z.get('g') or ''),
                     'seg_len': float(z.get('len') or 0),
@@ -87,9 +102,9 @@ def main(result_path, out_path, rules=None):
     cols = ws_rule['columns']
     grid = ws_rule['colors']['grid'].lstrip('#')
     sep = rules['parse']['spool_separator']
+    daily_win = int(rules.get('aps', {}).get('calendar', {}).get('daily_window_min', 660))
 
     data = json.load(io.open(result_path, encoding='utf-8'))
-    assigns = {a['raw']: a for a in data['assigns']}
     raws = {r['no']: r for r in data['raws']}
     batch_label = data.get('batch') or os.path.splitext(os.path.basename(result_path))[0]
     shift_date = rules.get('aps', {}).get('schedule_date') or '排产基准日'
@@ -104,7 +119,8 @@ def main(result_path, out_path, rules=None):
     for a in data['assigns']:
         no = a['raw']
         if no in raws:
-            by_dev[a['device']].append((no, a, raws[no]))
+            label = a.get('machine') or a['device']
+            by_dev[label].append((no, a, raws[no]))
     for dev in by_dev:
         by_dev[dev].sort(key=lambda x: (x[1].get('start', 0), x[0]))
 
@@ -113,14 +129,14 @@ def main(result_path, out_path, rules=None):
     thin = Side(style='thin', color=grid)
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     head_fill = PatternFill('solid', start_color='F2F4F7')
-    dev_order = ['无齿锯', '小相贯线切割机', '大相贯线切割机', '磁力火焰气割机']
-    ordered = [d for d in dev_order if d in by_dev] + [d for d in by_dev if d not in dev_order]
+    ordered = _order_devices(by_dev.keys())
 
     detail_rows = 0
     for dev in ordered:
         gids = by_dev.get(dev, [])
-        short = dev_short.get(dev, dev)
-        sh = wb.create_sheet('派工-' + short)
+        base_dev, _, suffix = dev.partition('#')
+        short = dev_short.get(base_dev, base_dev) + (('#' + suffix) if suffix else '')
+        sh = wb.create_sheet(('派工-' + short)[:31])
         max_crew = max([a.get('crew', 1) for _, a, _ in gids] or [1])
         sh.append(['切割计划 · %s    工程: %s  班次日: %s  开机人数: %d  原料数: %d' %
                    (dev, batch_label, shift_date, max_crew, len(gids))])
@@ -142,7 +158,7 @@ def main(result_path, out_path, rules=None):
             cell.alignment = Alignment(horizontal='center')
             cell.border = border
         r = 4
-        saw = dev == '无齿锯'
+        saw = base_dev == '无齿锯'
         for no, a, raw in gids:
             rows = raw.get('rows') or []
             cut_order = raw.get('order') or list(range(len(rows)))
@@ -164,8 +180,8 @@ def main(result_path, out_path, rules=None):
                     row[2] = raw.get('mat')
                     row[3] = raw.get('d')
                     row[4] = raw.get('rawlen')
-                    row[5] = _hhmm(a.get('start', 0))
-                    row[6] = _hhmm(a.get('end', 0))
+                    row[5] = _hhmm(a.get('start', 0), daily_win)
+                    row[6] = _hhmm(a.get('end', 0), daily_win)
                     row[7] = raw.get('cuts')
                     row[8] = z.get('tray')
                     row[9] = z.get('seq')

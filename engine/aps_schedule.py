@@ -4,8 +4,12 @@
 分组口径与 DIN 核算清单一致：A 列非空即新母料组，21 组即 21 根原料，
 组起始行的 B 列型号作为原料编号，不做跨组同名合并。
 段序优化只对 d>2 的等离子/火焰组生效，端面代码全程只读。
-支持 J 列数量展开（instance_expand_by_quantity）、K - r_p + 1 托盘权重、
-真实切割段序完工时间推演、以及 C5/C6/C7 硬约束惩罚。
+支持：
+- J 列数量展开（instance_expand_by_quantity）与 K - r_p + 1 托盘权重；
+- 同型多机并行（count > 1）、停机跳过（count == 0）与换模换型时间（changeover）；
+- 跨日滚动排程（突破单日 660 分钟窗口，单根原料不跨日截断）；
+- 真实加班分钟统计（G3 软目标：总加班、单机日最大加班、人员加班）；
+- 真实切割段序完工时间推演与 C0-C7 硬约束校验。
 """
 import os, sys, json, io, math, random
 from collections import defaultdict, Counter
@@ -67,7 +71,7 @@ def load_rows(path, rules):
 def device_candidates(d, rules, ws_spec, workshop=None):
     thr = rules['din']['split_threshold_d']
     ws = workshop or ws_spec['workshops'][0]
-    devs = ws['devices']
+    devs = [x for x in ws['devices'] if int(x['vals'].get('count', 1)) > 0]
     if float(d) <= thr:
         c = [x for x in devs if x['name'] == '无齿锯' and x['vals']['dmin'] <= float(d) <= x['vals']['dmax']]
         return c or [x for x in devs if x['vals']['dmin'] <= float(d) <= x['vals']['dmax']][:1]
@@ -103,10 +107,12 @@ def tray_deadlines(tray, rules):
 
 
 def demand_minutes(tray_demand, rules):
-    """需求日期相对排产窗口的分钟上限。
+    """需求日期相对排产窗口的累计工作分钟上限。
 
-    若 rules['aps'] 未指定 schedule_date，则以最早需求日对应首日可用窗口末端 (daily_window_min)
-    作为基准，避免将首日交期设为 0 分钟导致正常首日完工被误判为逾期。
+    每日对应 daily_window_min（默认 660 分钟），与跨日排程的累计工作分钟时间轴保持一致：
+    - 基准日当日（差 0 天）→ daily_window_min（首日末）
+    - 次日（差 1 天）→ 2 * daily_window_min
+    若 rules['aps'] 未指定 schedule_date，则以最早需求日作为首日基准。
     """
     from datetime import datetime
     if not tray_demand:
@@ -116,9 +122,9 @@ def demand_minutes(tray_demand, rules):
     sched_str = rules.get('aps', {}).get('schedule_date')
     if sched_str:
         base = datetime.strptime(str(sched_str)[:10], '%Y-%m-%d')
-        return {t: int((d - base).total_seconds() / 60) + daily_win for t, d in tray_demand.items()}
-    base = min(tray_demand.values())
-    return {t: int((d - base).total_seconds() / 60) + daily_win for t, d in tray_demand.items()}
+    else:
+        base = min(tray_demand.values())
+    return {t: ((d - base).days + 1) * daily_win for t, d in tray_demand.items()}
 
 
 def tray_weights(ranks):
@@ -132,6 +138,7 @@ def tray_weights(ranks):
 def check_hard_constraints(res, raws, rules, ws):
     """由 C0-C8 的实际断言聚合 constraints_pass，不再硬编码 True。"""
     cal = rules['aps']['calendar']
+    daily_win = int(cal['daily_window_min'])
     thr = rules['din']['split_threshold_d']
     sep = rules['parse']['spool_separator']
     fails = {}
@@ -149,35 +156,52 @@ def check_hard_constraints(res, raws, rules, ws):
             bad.append((no, '段序未达最少切割次数'))
     if bad:
         fails['C0'] = bad[:3]
-    # C3：设备适配
+    # C3：设备适配与开机台数校验
     for a in res['assigns']:
         dev = next((x for x in ws['devices'] if x['name'] == a['device']), None)
-        if not dev or not (dev['vals']['dmin'] <= float(a['d']) <= dev['vals']['dmax']):
+        if not dev or int(dev['vals'].get('count', 1)) <= 0 or not (dev['vals']['dmin'] <= float(a['d']) <= dev['vals']['dmax']):
             fails.setdefault('C3', []).append(a['raw'])
-    # C4：单机互斥
-    bydev = {}
+    # C4：单机互斥（同型多机按机台号隔离检查）
+    by_slot = {}
     for a in res['assigns']:
-        bydev.setdefault(a['device'], []).append((a['start'], a['end']))
-    for dev, segs in bydev.items():
+        slot_key = (a['device'], int(a.get('machine_no', 1)))
+        by_slot.setdefault(slot_key, []).append((a['start'], a['end']))
+    for slot_key, segs in by_slot.items():
         segs.sort()
         for i in range(len(segs) - 1):
             if segs[i][1] > segs[i + 1][0]:
-                fails.setdefault('C4', []).append(dev)
-    # C5：每日窗口
-    if res['max_finish'] > cal['daily_window_min']:
-        fails['C5'] = [res['max_finish']]
+                fails.setdefault('C4', []).append('%s#%d' % slot_key)
+    # C5：每日窗口（每根原料须完整落在单个日历窗口 [0, daily_window_min] 内）
+    c5_bad = []
+    for a in res['assigns']:
+        dur = int(a['end']) - int(a['start'])
+        if dur > daily_win:
+            c5_bad.append((a['raw'], '单根耗时 %d 超出日窗口 %d' % (dur, daily_win)))
+        elif dur > 0 and (int(a['start']) // daily_win) != ((int(a['end']) - 1) // daily_win):
+            c5_bad.append((a['raw'], '跨日截断 %d-%d' % (a['start'], a['end'])))
+    max_days = rules.get('aps', {}).get('max_days')
+    if max_days and res.get('days_used', 1) > int(max_days):
+        c5_bad.append(('max_days', res.get('days_used', 1)))
+    if c5_bad:
+        fails['C5'] = c5_bad[:5]
     # C6：人员峰值
     if res['crew_peak'] > rules['aps']['crew_total']:
         fails['C6'] = [res['crew_peak']]
-    # C7：成品管段齐套窗口 8 小时
+    # C7：成品管段齐套窗口
     kit_h = int(round(float(rules.get('aps', {}).get('kit_window_h', 8)) * 60))
     if res['spool_max_wait'] > kit_h:
         fails['C7'] = [res['spool_max_wait']]
     return fails
 
 
-def hhmm(minute):
-    return '%02d:%02d' % (minute // 60, minute % 60)
+def hhmm(minute, daily_win=660):
+    m = int(minute or 0)
+    dw = int(daily_win or 0)
+    if dw > 0 and m >= dw:
+        day = m // dw
+        tod = m % dw
+        return 'D%d %02d:%02d' % (day + 1, tod // 60, tod % 60)
+    return '%02d:%02d' % (m // 60, m % 60)
 
 
 def spool_no(g, rules):
@@ -187,50 +211,118 @@ def spool_no(g, rules):
     return sep.join(parts[:n]) if len(parts) >= n else None
 
 
+def _crew_peak_sweepline(crew_tl):
+    """O(N log N) 扫描线求任意时刻最大并发人员数（半开区间 [s, e)）。"""
+    events = []
+    for s, e, c in crew_tl:
+        if e > s and c > 0:
+            events.append((s, c))
+            events.append((e, -c))
+    events.sort(key=lambda x: (x[0], x[1]))
+    cur = peak = 0
+    for _, delta in events:
+        cur += delta
+        if cur > peak:
+            peak = cur
+    return peak
+
+
 def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_demand=None):
     cal = rules['aps']['calendar']
-    crew_total = rules['aps']['crew_total']
-    gran = cal['time_granularity_min']
+    daily_win = int(cal['daily_window_min'])
+    crew_total = int(rules['aps']['crew_total'])
+    gran = int(cal['time_granularity_min'])
     shift_h = float(cal.get('shift_hours', 8))
+    shift_min = int(round(shift_h * 60))
+    max_days = rules.get('aps', {}).get('max_days')
     ws = workshop or ws_spec['workshops'][0]
     devs = {x['name']: x for x in ws['devices']}
     weights = tray_weights(ranks)
-    dev_free = defaultdict(int)
+
+    slot_free = {name: [0] * max(1, int(d['vals'].get('count', 1))) for name, d in devs.items()}
+    slot_used = {name: [False] * max(1, int(d['vals'].get('count', 1))) for name, d in devs.items()}
     crew_tl = []
     finish, inst_finish, assigns = {}, {}, []
+    overtime_total_min = 0
+    overtime_crew_min = 0
+    dev_day_ot = defaultdict(int)
+    dev_total_dur = defaultdict(int)
+
+    def _earliest_feasible(base_start, dur, crew):
+        t = int(base_start)
+        while True:
+            # 跨日边界处理：单根耗时不超过单日窗口时，若放不下则滚入次日 00:00
+            if daily_win > 0 and dur <= daily_win:
+                day_end = ((t // daily_win) + 1) * daily_win
+                if t + dur > day_end:
+                    t = day_end
+                    continue
+            ov = sum(c for (s, e, c) in crew_tl if s < t + dur and t < e)
+            if ov + crew <= crew_total:
+                return t
+            cand = [e for (s, e, c) in crew_tl if s < t + dur and t < e and e > t]
+            nxt = min(cand) if cand else t + gran
+            if nxt <= t:
+                nxt = t + gran
+            t = nxt
+
     for no in order:
         raw = raws[no]
         dev = devs[device_of[no]]
+        dname = dev['name']
         rate = dev['vals']['rate'] / shift_h
         calc_din_real = sum(float(z['d']) * raw['loads'][i] for i, z in enumerate(raw['rows']))
         dur = math.ceil(calc_din_real / rate * 60) if rate > 0 else 0
         dur = max(gran, int(math.ceil(dur / gran) * gran))
-        crew = dev['vals']['crew']
+        crew = int(dev['vals']['crew'])
         if crew > crew_total:
-            raise ValueError('设备 %s 定员 %d 超过车间总定员 %d' % (dev['name'], crew, crew_total))
-        start = dev_free[dev['name']]
-        while True:
-            ov = sum(c for (s, e, c) in crew_tl if s < start + dur and start < e)
-            if ov + crew <= crew_total:
-                break
-            cand = [e for (s, e, c) in crew_tl if s < start + dur and start < e]
-            nxt_start = max(cand) if cand else start + gran
-            if nxt_start <= start:
-                nxt_start = start + gran
-            start = nxt_start
+            raise ValueError('设备 %s 定员 %d 超过车间总定员 %d' % (dname, crew, crew_total))
+        changeover = max(0, int(dev['vals'].get('changeover', 0)))
+
+        # 同型多机并行：选择可最早开工的机台槽位
+        best_m = 0
+        best_start = None
+        for m_idx, free_t in enumerate(slot_free[dname]):
+            base_t = free_t + (changeover if slot_used[dname][m_idx] else 0)
+            st = _earliest_feasible(base_t, dur, crew)
+            if best_start is None or st < best_start:
+                best_start = st
+                best_m = m_idx
+
+        start = best_start
         end = start + dur
-        dev_free[dev['name']] = end
+        slot_free[dname][best_m] = end
+        slot_used[dname][best_m] = True
         crew_tl.append((start, end, crew))
         finish[no] = end
+
+        n_slots = len(slot_free[dname])
+        machine_no = best_m + 1
+        machine_label = dname if n_slots == 1 else '%s#%d' % (dname, machine_no)
+        dev_total_dur[machine_label] += dur
+
+        day_idx = (start // daily_win) if daily_win > 0 else 0
+        tod_s = start - day_idx * daily_win
+        tod_e = end - day_idx * daily_win
+        if dur <= daily_win:
+            raw_ot = max(0, min(tod_e, daily_win) - max(tod_s, shift_min))
+        else:
+            raw_ot = max(0, dur - shift_min)
+        overtime_total_min += raw_ot
+        overtime_crew_min += raw_ot * crew
+        if raw_ot > 0:
+            dev_day_ot[(machine_label, day_idx)] += raw_ot
+
         total_loads = sum(raw['loads']) or 1
         acc = 0.0
-        # 按实际优化后的切割段序累加实例完工时间
         cut_order = raw.get('order') or list(range(len(raw['rows'])))
         for orig_idx in cut_order:
             acc += dur * raw['loads'][orig_idx] / total_loads
             inst_finish[(no, orig_idx)] = start + int(round(acc))
-        assigns.append({'raw': no, 'device': dev['name'], 'start': start, 'end': end,
-                        'dur': dur, 'crew': crew, 'calc_din': calc_din_real,
+        assigns.append({'raw': no, 'device': dname, 'machine_no': machine_no,
+                        'machine': machine_label, 'day': day_idx + 1,
+                        'start': start, 'end': end, 'dur': dur, 'crew': crew,
+                        'overtime_min': raw_ot, 'calc_din': calc_din_real,
                         'd': raw['d'], 'rawlen': raw['rawlen'], 'mat': raw['mat']})
 
     tray_kit = defaultdict(int)
@@ -257,11 +349,12 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
     total_wait = sum(max(v) - min(v) for v in spool_wait.values() if len(v) > 1)
     max_wait = max([max(v) - min(v) for v in spool_wait.values() if len(v) > 1] or [0])
     max_finish = max(finish.values()) if finish else 0
-    crew_peak = 0
-    for m in range(0, max_finish + 1, gran):
-        crew_peak = max(crew_peak, sum(c for (s, e, c) in crew_tl if s <= m < e))
-    dev_load = [a['dur'] for a in assigns]
-    load_range = (max(dev_load) - min(dev_load)) if dev_load else 0
+    days_used = ((max_finish - 1) // daily_win + 1) if (max_finish > 0 and daily_win > 0) else 1
+    crew_peak = _crew_peak_sweepline(crew_tl)
+    overtime_max_dev_min = max(dev_day_ot.values() or [0])
+
+    dev_loads = list(dev_total_dur.values())
+    load_range = (max(dev_loads) - min(dev_loads)) if len(dev_loads) > 1 else (dev_loads[0] if dev_loads else 0)
     pref_sum = sum(devs[device_of[no]]['vals']['pref'] for no in order)
 
     follow = tot = 0
@@ -275,20 +368,25 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
     seq_rate = follow / tot if tot else 1.0
 
     # 硬约束惩罚 C5/C6/C7：置于字典序首位，确保 GA 优先收敛到可行解
-    c5_pen = max(0, max_finish - cal['daily_window_min'])
+    c5_pen = sum(max(0, a['dur'] - daily_win) for a in assigns)
+    if max_days and days_used > int(max_days):
+        c5_pen += (days_used - int(max_days)) * daily_win
     c6_pen = max(0, crew_peak - crew_total)
     kit_h = int(round(float(rules.get('aps', {}).get('kit_window_h', 8)) * 60))
     c7_pen = max(0, max_wait - kit_h)
     hard_pen = c5_pen + c6_pen + c7_pen
 
     obj = (hard_pen, weighted_late, max(late.values() or [0]), total_wait, max_wait,
-           0, crew_peak, max_finish, load_range, pref_sum, -seq_rate)
+           overtime_total_min, overtime_max_dev_min, crew_peak, max_finish, load_range, pref_sum, -seq_rate)
     return {'obj': obj, 'assigns': assigns, 'finish': finish, 'inst_finish': inst_finish,
             'tray_kit': dict(tray_kit), 'tray_weights': weights, 'weighted_late': weighted_late,
             'spool_total_wait': total_wait, 'spool_max_wait': max_wait,
+            'overtime_total_min': overtime_total_min, 'overtime_max_dev_min': overtime_max_dev_min,
+            'overtime_crew_min': overtime_crew_min, 'days_used': days_used,
             'crew_peak': crew_peak, 'max_finish': max_finish,
             'device_load_range': load_range, 'seq_rate': seq_rate,
-            'device_assign': Counter(a['device'] for a in assigns)}
+            'device_assign': Counter(a['device'] for a in assigns),
+            'machine_assign': Counter(a['machine'] for a in assigns)}
 
 
 def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, batch_name=None):
@@ -305,8 +403,11 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
         cuts, loads, cut_order, flips = plan_raw(raw, rules)
         raw.update({'cuts': cuts, 'loads': loads, 'order': cut_order,
                     'flips': flips, 'n': len(raw['rows'])})
+        if not device_candidates(raw['d'], rules, ws_spec, ws):
+            raise ValueError('母料 %s（d=%s）无可用适配设备，请检查车间设备台账与开机台数' % (no, raw['d']))
     ids = list(raws.keys())
     solver = rules['aps']['solver']
+    daily_win = int(rules['aps']['calendar']['daily_window_min'])
     rng = random.Random(20261209)
     pop_size, max_gen, patience = solver['population'], solver['max_generations'], solver['patience']
 
@@ -318,7 +419,7 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
         dv = {}
         for no in o:
             c = device_candidates(raws[no]['d'], rules, ws_spec, ws)
-            dv[no] = rng.choice(c)['name'] if c else '无齿锯'
+            dv[no] = rng.choice(c)['name']
         return (o, dv)
 
     def fit(ch):
@@ -373,11 +474,16 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
         'weighted_late_trays': sum(1 for v in res['tray_kit'] if dm.get(str(v)) is not None and res['tray_kit'][v] > dm[str(v)]),
         'spool_total_wait_min': res['spool_total_wait'],
         'spool_max_wait_min': res['spool_max_wait'],
+        'overtime_total_min': res['overtime_total_min'],
+        'overtime_max_dev_min': res['overtime_max_dev_min'],
+        'overtime_crew_min': res['overtime_crew_min'],
+        'days_used': res['days_used'],
         'crew_peak': res['crew_peak'], 'max_finish_min': res['max_finish'],
-        'max_finish': hhmm(res['max_finish']),
+        'max_finish': hhmm(res['max_finish'], daily_win),
         'device_load_range': res['device_load_range'],
         'seq_follow_rate': res['seq_rate'], 'device_assign': dict(res['device_assign']),
-        'tray_kit': {t: hhmm(v) for t, v in res['tray_kit'].items()},
+        'machine_assign': dict(res['machine_assign']),
+        'tray_kit': {t: hhmm(v, daily_win) for t, v in res['tray_kit'].items()},
         'tray_weights': res['tray_weights'],
         'constraints_pass': not fails, 'constraint_fails': fails, 'objective': list(res['obj']),
         'assigns': res['assigns'],
@@ -391,7 +497,8 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
     io.open(result_path, 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=2))
     print('GEN', gen, 'STOP', out['stop'])
     print('RAW_COUNT', len(raws), 'TOTAL_CUTS', total_cuts, 'CALC_DIN', total_calc_din, 'P', total_p)
-    print('CREW_PEAK', out['crew_peak'], 'MAX_FINISH', out['max_finish'])
+    print('CREW_PEAK', out['crew_peak'], 'MAX_FINISH', out['max_finish'],
+          'DAYS', out['days_used'], 'OVERTIME', out['overtime_total_min'])
     print('DEVICE_ASSIGN', out['device_assign'])
     print('RESULT', result_path)
     return out
