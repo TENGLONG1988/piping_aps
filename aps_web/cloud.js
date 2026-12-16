@@ -24,6 +24,8 @@ const CLOUD = {
   enabled: false,
   base: '/api',
   me: null,
+  authUser: null,
+  batches: [],
   batch: null
 };
 
@@ -43,18 +45,61 @@ async function initCloud() {
   try {
     const me = await api('GET', '/me');
     CLOUD.enabled = true; CLOUD.me = me;
-    const bs = await api('GET', '/batches');
-    CLOUD.batch = (bs && bs.length) ? bs[0].id : null;
+    const [bs, authMe] = await Promise.all([
+      api('GET', '/batches').catch(() => []),
+      api('GET', '/auth/me').catch(() => null)
+    ]);
+    CLOUD.batches = Array.isArray(bs) ? bs : [];
+    CLOUD.authUser = authMe && authMe.user ? authMe.user : null;
+    if (CLOUD.authUser && CLOUD.authUser.name) {
+      CLOUD.me = Object.assign({}, CLOUD.me, { name: CLOUD.authUser.name });
+    }
+    const savedBatch = sessionStorage.getItem('aps_active_batch');
+    if (savedBatch && CLOUD.batches.some(b => b.id === savedBatch)) {
+      CLOUD.batch = savedBatch;
+    } else {
+      CLOUD.batch = CLOUD.batches.length ? CLOUD.batches[0].id : null;
+    }
   } catch (e) {
-    CLOUD.enabled = false; CLOUD.me = null; CLOUD.batch = null;
+    CLOUD.enabled = false; CLOUD.me = null; CLOUD.authUser = null;
+    CLOUD.batches = []; CLOUD.batch = null;
   }
   return CLOUD.enabled;
+}
+
+/* 批次管理 */
+async function createBatchCloud(name, workshop) {
+  if (!cloudAvailable()) throw new Error('当前为本地演示，需部署到带后端的应用才能新建批次');
+  const res = await api('POST', '/batches', { name: name, workshop: workshop || 'ws_carbon' });
+  const bs = await api('GET', '/batches').catch(() => CLOUD.batches);
+  CLOUD.batches = Array.isArray(bs) ? bs : CLOUD.batches;
+  CLOUD.batch = res.id;
+  sessionStorage.setItem('aps_active_batch', CLOUD.batch);
+  return res;
+}
+
+function setCloudBatch(batchId) {
+  CLOUD.batch = batchId;
+  if (batchId) sessionStorage.setItem('aps_active_batch', batchId);
+}
+
+/* 实时拉取云端排产看板、派工明细、参数与事件 */
+function fetchDashboardCloud(batch) {
+  return api('GET', '/dashboard?batch=' + encodeURIComponent(batch || CLOUD.batch || ''));
+}
+function fetchRowsCloud(batch) {
+  return api('GET', '/rows?batch=' + encodeURIComponent(batch || CLOUD.batch || ''));
+}
+function fetchParamsCloud(workshop) {
+  return api('GET', '/params?workshop=' + encodeURIComponent(workshop || 'ws_carbon'));
+}
+function fetchEventsCloud(batch) {
+  return api('GET', '/events?batch=' + encodeURIComponent(batch || CLOUD.batch || ''));
 }
 
 /* ---------- 统一读写：云端优先，本地回退 ---------- */
 function dataGet(key, fallback) {
   if (!cloudAvailable()) return load(key, fallback);
-  // 云端数据由各视图通过 api 直接取，这里仅作本地回退
   return load(key, fallback);
 }
 function dataSet(key, value) {
@@ -64,18 +109,33 @@ function dataSet(key, value) {
 
 /* 报工 */
 function saveReport(k, rec) {
-  if (!cloudAvailable()) { state.reports[k] = rec; localStorage.setItem(LS_KEY, JSON.stringify(state.reports)); return Promise.resolve(); }
-  return api('POST', '/reports', Object.assign({ batch: CLOUD.batch, key: k }, rec));
+  if (!cloudAvailable()) {
+    state.reports[k] = rec;
+    localStorage.setItem(LS_KEY, JSON.stringify(state.reports));
+    return Promise.resolve();
+  }
+  return api('POST', '/reports', Object.assign({ batch: CLOUD.batch, key: k }, rec)).then(res => {
+    state.reports[k] = rec;
+    return res;
+  });
 }
 /* 余料入库编号（每根原料一个） */
-function saveRemnant(k, val) {
-  if (!cloudAvailable()) { state.remnants[k] = { '余料入库编号': val, time: nowStr() }; localStorage.setItem(LS_REMNANT, JSON.stringify(state.remnants)); return Promise.resolve(); }
-  return api('POST', '/remnants', { batch: CLOUD.batch, key: k, '余料入库编号': val });
+function saveRemnant(k, val, remLen) {
+  const rec = { '余料入库编号': val, '余料长度': remLen, time: nowStr() };
+  if (!cloudAvailable()) {
+    state.remnants[k] = rec;
+    localStorage.setItem(LS_REMNANT, JSON.stringify(state.remnants));
+    return Promise.resolve();
+  }
+  return api('POST', '/remnants', { batch: CLOUD.batch, key: k, '余料入库编号': val, '余料长度': remLen }).then(res => {
+    state.remnants[k] = rec;
+    return res;
+  });
 }
 /* 参数 */
 function saveParamsCloud(values) {
   if (!cloudAvailable()) return Promise.resolve();
-  return api('POST', '/params', { workshop: state.activeWorkshop, values: values });
+  return api('POST', '/params', { batch: CLOUD.batch, workshop: state.activeWorkshop, values: values });
 }
 /* 原始表导入：云端上传文件并返回存储路径 */
 function importFile(source, file) {
@@ -89,15 +149,15 @@ function importFile(source, file) {
       return j;
     });
 }
-/* 触发阶段计算 */
-function runStage(stage) {
+/* 触发阶段计算（支持 opts，例如 { freeze_completed: true }） */
+function runStage(stage, opts) {
   if (!cloudAvailable()) return Promise.reject(new Error('当前为本地演示，需部署到带后端的应用才能执行计算'));
-  return api('POST', '/run', { batch: CLOUD.batch, stage: stage });
+  return api('POST', '/run', Object.assign({ batch: CLOUD.batch, stage: stage }, opts || {}));
 }
 /* 交付表清单 */
 function deliverablesOf(stage) {
   if (!cloudAvailable()) return Promise.resolve(null);
-  return api('GET', '/deliverables?batch=' + encodeURIComponent(CLOUD.batch || '') + '&stage=' + encodeURIComponent(stage));
+  return api('GET', '/deliverables?batch=' + encodeURIComponent(CLOUD.batch || '') + '&stage=' + encodeURIComponent(stage || ''));
 }
 /* 事件流水 */
 function addEventCloud(type, text) {
