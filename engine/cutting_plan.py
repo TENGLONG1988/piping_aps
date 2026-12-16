@@ -11,17 +11,21 @@ BE 为有坡口，等离子组必须严格遵守，不得在优化中改写。�
 
 无齿锯组（d 不超过分流阈值）不做段序优化，每实例承担次数固定为 1。
 
-求解方式：对 (mask, last, lastR) 做子集动态规划，避免全排列在大组上爆炸；
-同时保留 n 不超过枚举上限时的全排列分支作为可复核的独立实现。
+求解方式：按段端面类型 (PE-PE / PE-BE / BE-BE) 做 O(n) 构造求解，
+消除 O(n!*2^n) 穷举与 O(2^n*n^2) 指数 DP 的性能瓶颈；保留 _dp_plan 与
+_enum_plan 作为小规模单元测试对照基准。
 """
 import itertools
 
 INF = 10 ** 9
+VALID_CODES = ('PE', 'BE')
 
 
 def _seq_load(codes):
     """codes 为按段序排列的 (左端, 右端) 列表，返回总次数与各段承担次数。"""
     n = len(codes)
+    if n == 0:
+        return 0, []
     load = [0] * n
     cuts = 0
     if codes[0][0] != 'PE':
@@ -45,8 +49,10 @@ def _orientations(segs):
 
 
 def _dp_plan(segs):
-    """子集 DP：状态 (已选集合, 末段下标, 末段右端代码) → 到该状态的最少内部切割次数。"""
+    """子集 DP（仅作小规模对照基准）：状态 (已选集合, 末段下标, 末段右端代码)。"""
     n = len(segs)
+    if n == 0:
+        return 0, []
     opts = _orientations(segs)
     best = {}
     for i in range(n):
@@ -61,7 +67,7 @@ def _dp_plan(segs):
         for last in range(n):
             if not (mask >> last) & 1:
                 continue
-            for R in ('PE', 'BE'):
+            for R in VALID_CODES:
                 key = (mask, last, R)
                 if key not in best:
                     continue
@@ -78,7 +84,6 @@ def _dp_plan(segs):
                             best[nk] = nv
                             parent[nk] = (key, j, L2, R2)
     end_key = min((k for k in best if k[0] == full), key=lambda k: best[k])
-    # 回溯段序与朝向
     codes = []
     k = end_key
     while True:
@@ -86,8 +91,6 @@ def _dp_plan(segs):
         L = None
         p = parent.get(k)
         if p is None:
-            # 首段：左端由最少首端切次数决定
-            prev, j, L2, R2 = None, None, None, None
             for a, b in opts[last]:
                 if b == R and (1 if a != 'PE' else 0) == best[k]:
                     L = a
@@ -104,8 +107,10 @@ def _dp_plan(segs):
 
 
 def _enum_plan(segs):
-    """n 较小时用全排列 + 朝向穷举，可独立复核 DP 结果。"""
+    """n 较小时用全排列 + 朝向穷举，仅作测试对照。"""
     n = len(segs)
+    if n == 0:
+        return 0, []
     best = None
     for order in itertools.permutations(range(n)):
         for flips in itertools.product([0, 1], repeat=n):
@@ -119,11 +124,74 @@ def _enum_plan(segs):
     return best
 
 
-def best_plan(segs, limit):
-    """返回 (最少切割次数, 各段承担次数列表)，端面代码全程只读。"""
+def _fast_plan_detail(segs):
+    """O(n) 精确最优构造：仅依赖 (PE,PE)、(PE,BE)、(BE,BE) 三类段计数。
+
+    上界证明：总 PE 端面数为 2*n_PP + n_PB，每次内部 PE-PE 连接消耗 2 个 PE，
+    首端 PE 免切消耗 1 个 PE。令 S 为内部 PE-PE 数、H∈{0,1} 为首端 PE 标志，
+    则 2*S + H <= 2*n_PP + n_PB，从而 S + H <= n_PP + (n_PB + 1)//2 (n_PB>=1)
+    或 n_PP (n_PB==0)。本构造严格达到该上界。
+    """
     n = len(segs)
     if n == 0:
-        return 0, []
-    if n <= limit:
-        return _enum_plan(segs)
-    return _dp_plan(segs)
+        return 0, [], [], []
+    pp, pb, bb = [], [], []
+    for idx, seg in enumerate(segs):
+        if len(seg) != 2 or seg[0] not in VALID_CODES or seg[1] not in VALID_CODES:
+            raise ValueError('非法端面代码: %r' % (seg,))
+        a, b = seg
+        if a == 'PE' and b == 'PE':
+            pp.append(idx)
+        elif a == 'BE' and b == 'BE':
+            bb.append(idx)
+        else:
+            pb.append(idx)
+
+    order = []
+    flips = []
+    codes = []
+
+    def push(idx, want_left):
+        a, b = segs[idx]
+        if a == want_left:
+            order.append(idx)
+            flips.append('原向')
+            codes.append((a, b))
+        else:
+            order.append(idx)
+            flips.append('对调')
+            codes.append((b, a))
+
+    # 1. 所有 PP 段放最前：首端 PE 免切，段间全部 PE-PE
+    for idx in pp:
+        push(idx, 'PE')
+    # 2. 若有 PB 段，首段取 (PE, BE) 与前面的 PE 衔接（或作自由首端 PE）
+    rem_pb = list(pb)
+    if rem_pb:
+        push(rem_pb.pop(0), 'PE')
+    # 3. 剩余 PB 两两配对为 (BE, PE) -> (PE, BE)
+    while len(rem_pb) >= 2:
+        push(rem_pb.pop(0), 'BE')
+        push(rem_pb.pop(0), 'PE')
+    if rem_pb:
+        push(rem_pb.pop(0), 'BE')
+    # 4. 所有 BB 段
+    for idx in bb:
+        push(idx, 'BE')
+
+    cuts, loads_ordered = _seq_load(codes)
+    loads = [0] * n
+    for pos, orig_idx in enumerate(order):
+        loads[orig_idx] = loads_ordered[pos]
+    return cuts, loads, order, flips
+
+
+def best_plan_detail(segs, limit=None):
+    """返回 (最少切割次数, 按原索引对齐的承担次数列表, 切割段序原索引列表, 对应朝向列表)。"""
+    return _fast_plan_detail(segs)
+
+
+def best_plan(segs, limit=None):
+    """返回 (最少切割次数, 按原索引对齐的各段承担次数列表)，端面代码全程只读。"""
+    cuts, loads, _, _ = _fast_plan_detail(segs)
+    return cuts, loads
