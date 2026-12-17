@@ -97,11 +97,15 @@ const EXC = (function () {
     // 一级节点高亮，只展开当前网页的二级条目
     document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === page));
     document.querySelectorAll('.tree-l2').forEach(g => g.classList.toggle('active', g.dataset.owner === page));
-    ['cutting','plan','exception','perms','todo'].forEach(k => {
+    ['cutting','plan','exception','rules','perms','todo'].forEach(k => {
       const el = $('app-' + k); if (el) el.classList.toggle('active', k === page);
     });
     if (page === 'exception') { init(); startTimer(); }
     else stopTimer();
+    if (page === 'rules') {
+      if (!ST.cloud) init().then(() => renderRules());
+      else renderRules();
+    }
     if (page === 'plan' && typeof PLAN !== 'undefined' && PLAN.init) PLAN.init();
     if (page === 'perms') renderAdminPanel();
     if (page === 'todo') {
@@ -113,6 +117,7 @@ const EXC = (function () {
     if (window.TODO) TODO.refreshBadge();
   }
   function switchExcView(v) {
+    if (v === 'rules') { switchPage('rules'); return; }
     ST.view = v;
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(n => n.classList.toggle('active', n.dataset.excView === v));
     document.querySelectorAll('#app-exception .view').forEach(s => s.classList.toggle('active', s.id === 'exc-view-' + v));
@@ -675,24 +680,40 @@ const EXC = (function () {
       f.map(k => '<tr><td>' + esc(k) + '</td><td>' + (['处理状态','解决天数'].indexOf(k)>=0 ? '自动推导 / 计算，只读' : (k === '异常大类' ? '枚举：' + esc((ST.meta.cats||[]).join(' / ')) : (REQUIRED.indexOf(k)>=0 ? '导入必填' : '可编辑'))) + '</td></tr>').join('') +
       '</tbody></table></div>';
     if (ST.cloud) {
-      let cur = {rules: [], enabled: false, projects: [], project_enabled: false};
+      let cur = {rules: [], enabled: false, projects: [], project_enabled: false, project_types: {}, project_items: []};
       try { const r = await fetch('/api/exc/rules'); if (r.ok) cur = await r.json(); } catch (e) { /* 读不到按未设置处理 */ }
       const projList = cur.projects || [];
-      const projText = projList.join('\n');
-      const projTagsHtml = projList.length
-        ? '<div class="rule-proj-tags">' + projList.map(x => '<span class="rule-proj-tag">' + esc(x) + '</span>').join('') + '</div>'
-        : '<div class="rule-proj-empty">未设置项目号规范，两个明细均不限制项目号。</div>';
-      html += '<h3 style="margin:20px 0 8px">项目号填写规范（计划明细与异常明细共用）</h3>' +
+      const projTypes = cur.project_types || {};
+      const projItems = (cur.project_items && cur.project_items.length)
+        ? cur.project_items
+        : projList.map(x => ({project_no: x, project_type: projTypes[x] || '海工'}));
+      const projText = projItems.map(x => x.project_no + '\t' + (x.project_type || '海工')).join('\n');
+      const canEditRules = perm('rules');
+      const projTableHtml = projItems.length
+        ? '<div class="table-wrap"><table><thead><tr><th style="width:180px">项目号</th><th style="width:180px">项目类型（海工 / 商船）</th><th>单项目看板工程量元素</th></tr></thead><tbody>' +
+          projItems.map(it => {
+            const isOff = (it.project_type || '海工') !== '商船';
+            const typeCtrl = canEditRules
+              ? '<div class="rule-type-switch">' +
+                  '<button type="button" class="rule-type-btn offshore' + (isOff ? ' active' : '') + '" data-proj-no="' + esc(it.project_no) + '" data-proj-type="海工">海工</button>' +
+                  '<button type="button" class="rule-type-btn merchant' + (!isOff ? ' active' : '') + '" data-proj-no="' + esc(it.project_no) + '" data-proj-type="商船">商船</button>' +
+                '</div>'
+              : '<span class="plan-type-tag ' + (isOff ? 'offshore' : 'merchant') + '">' + (isOff ? '海工' : '商船') + '</span>';
+            return '<tr><td><b>' + esc(it.project_no) + '</b></td><td>' + typeCtrl + '</td><td style="color:var(--ink-2)">' +
+              (isOff ? '预制寸径 (DI) · 自动匹配周计划「预制寸径」' : '重量 (KG/t) · 自动匹配周计划「重量KG」') + '</td></tr>';
+          }).join('') + '</tbody></table></div>'
+        : '<div class="rule-proj-empty">未设置项目号规范，计划与异常明细均不限制项目号；配置后可为各项目指定「海工（寸径）」或「商船（重量）」。</div>';
+      html += '<h3 style="margin:20px 0 8px">项目号填写规范与类型设置（计划管理与异常管理共用）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.project_enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用（' + projList.length + ' 个）</b>：计划明细与异常明细的新增、编辑、导入均须在以下项目号范围内，不在规范内将拦截并提示联系余振华添加。'
-          : '未设置：计划明细与异常明细均不限制项目号。设置后立即对双明细及导入模板生效。') + '</div>' +
-        projTagsHtml;
-      if (perm('rules')) {
-        html += '<div class="lead" style="margin:10px 0 6px">每行填写一个项目号（也可从 Excel 粘贴一列，或用逗号/空格分隔），保存后全量替换：</div>' +
-          '<textarea id="projRuleTsv" placeholder="如：\nF502\nF503\nE201" style="width:100%;min-height:92px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(projText) + '</textarea>' +
+          ? '<b style="color:var(--red,#f53f3f)">已启用（' + projItems.length + ' 个）</b>：计划明细与异常明细须在以下项目号范围内；单项目计划看板按「海工→寸径 / 商船→重量」展示工程量。'
+          : '未设置：计划明细与异常明细均不限制项目号。设置后立即对双明细、导入模板及单项目看板工程量生效。') + '</div>' +
+        projTableHtml;
+      if (canEditRules) {
+        html += '<div class="lead" style="margin:10px 0 6px">每行填写 <code>项目号 + Tab + 海工/商船</code>（省略类型默认海工，可直接从 Excel 粘贴两列），保存后全量替换：</div>' +
+          '<textarea id="projRuleTsv" placeholder="如：\nF502HULL\t海工\nS416-1\t商船" style="width:100%;min-height:96px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(projText) + '</textarea>' +
           '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
-          '<button class="btn btn-primary" id="projRuleSave">保存项目号规范</button>' +
+          '<button class="btn btn-primary" id="projRuleSave">保存项目号设置</button>' +
           '<button class="btn" id="projRuleClear">清空项目号规范（关闭校验）</button>' +
           '<span id="projRuleMsg" style="font-size:12px;color:var(--ink-2)"></span></div>';
       }
@@ -728,12 +749,37 @@ const EXC = (function () {
       }
     };
     const parseProjects = t => {
-      const raw = t.split(/[\r\n\t,，;；\s]+/).map(x => x.trim()).filter(Boolean);
-      return raw.filter(x => x !== '项目号' && x !== '项目');
+      const out = [];
+      const seen = new Set();
+      t.replace(/\r/g, '').split('\n').forEach(line => {
+        const s = line.trim();
+        if (!s) return;
+        const parts = s.split(/[\t,，;；\s]+/).map(x => x.trim()).filter(Boolean);
+        if (!parts.length || parts[0] === '项目号' || parts[0] === '项目') return;
+        const pno = parts[0];
+        if (seen.has(pno)) return;
+        seen.add(pno);
+        const ptype = (parts[1] === '商船' || (parts[1] || '').toLowerCase() === 'merchant') ? '商船' : (parts[1] ? '海工' : '');
+        out.push(ptype ? {project_no: pno, project_type: ptype} : {project_no: pno});
+      });
+      return out;
     };
+    el.querySelectorAll('.rule-type-btn').forEach(btn => btn.addEventListener('click', async () => {
+      const pno = btn.dataset.projNo, ptype = btn.dataset.projType;
+      const curList = parseProjects($('projRuleTsv') ? $('projRuleTsv').value : '');
+      const updated = curList.map(it => it.project_no === pno ? {project_no: pno, project_type: ptype} : it);
+      if (!updated.some(it => it.project_no === pno)) updated.push({project_no: pno, project_type: ptype});
+      try {
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({projects: updated})});
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        await syncMeta();
+        toast('已将 ' + pno + ' 设为「' + ptype + '」');
+        await renderRules();
+      } catch (e) { toast('切换失败：' + e.message, true); }
+    }));
     $('projRuleSave').onclick = async () => {
       const projects = parseProjects($('projRuleTsv').value);
-      if (!projects.length) { $('projRuleMsg').textContent = '没有可保存的项目号（每行填写一个）'; return; }
+      if (!projects.length) { $('projRuleMsg').textContent = '没有可保存的项目号（每行填写一个项目号，可选 Tab 后填海工/商船）'; return; }
       try {
         const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({projects})});
         const j = await r.json();
