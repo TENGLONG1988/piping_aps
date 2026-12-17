@@ -162,20 +162,25 @@ const PLAN = (function () {
     }
   }
 
-  function filteredDetail() {
+  function filteredDetailExcept(excludeKey) {
     return ST.rows.filter(r => {
-      if (ST.statusPill === '已转异常') { if (!r.exc_id) return false; }
-      else if (ST.statusPill !== '全部') { if (r.plan_status !== ST.statusPill) return false; }
+      if (excludeKey !== '_pill') {
+        if (ST.statusPill === '已转异常') { if (!r.exc_id) return false; }
+        else if (ST.statusPill !== '全部') { if (r.plan_status !== ST.statusPill) return false; }
+      }
       return Object.keys(ST.colFilter).every(k =>
-        !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k])));
+        k === excludeKey || !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k])));
     });
+  }
+  function filteredDetail() {
+    return filteredDetailExcept(null);
   }
 
   /* ---------- 计划看板（从第一性原理设计：达成率、工程师堆积、14天趋势、项目进度、异常归因、逾期焦点） ---------- */
   const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
   const COL_LABELS = {
     project_no: '项目号', pipe_no: '管段号', plan_date: '计划完成日期',
-    actual_date: '实际完成日期', supervisor: '主管', cat1: '异常大类', cat2: '异常小类', descr: '异常描述'
+    actual_date: '实际完成日期', supervisor: '工程师', cat1: '异常大类', cat2: '异常小类', descr: '异常描述'
   };
 
   function drillToDetail(opts) {
@@ -221,8 +226,10 @@ const PLAN = (function () {
   function renderBoardFilters() {
     const pSel = $('planFilterProj'), sSel = $('planFilterSup');
     if (!pSel || !sSel) return;
-    const projs = [...new Set(ST.rows.map(r => r.project_no).filter(Boolean))].sort();
-    const sups = [...new Set(ST.rows.map(r => r.supervisor).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
+    const projs = [...new Set(ST.rows.filter(r => !ST.boardSup || r.supervisor === ST.boardSup).map(r => r.project_no).filter(Boolean))].sort();
+    if (ST.boardProj && !projs.includes(ST.boardProj)) projs.push(ST.boardProj);
+    const sups = [...new Set(ST.rows.filter(r => !ST.boardProj || r.project_no === ST.boardProj).map(r => r.supervisor).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
+    if (ST.boardSup && !sups.includes(ST.boardSup)) sups.push(ST.boardSup);
     pSel.innerHTML = '<option value="">全部项目</option>' + projs.map(p =>
       '<option value="' + esc(p) + '"' + (p === ST.boardProj ? ' selected' : '') + '>' + esc(p) + '</option>').join('');
     sSel.innerHTML = '<option value="">全部工程师</option>' + sups.map(s =>
@@ -836,9 +843,10 @@ const PLAN = (function () {
   /* ---------- 日计划明细（类 Excel 高效交互 + 异常规范级联 + 自动转异常明细） ---------- */
   function renderStatusPills() {
     const host = $('planStatusPills'); if (!host) return;
-    const counts = { '全部': ST.rows.length, '已转异常': ST.rows.filter(r => !!r.exc_id).length };
+    const base = filteredDetailExcept('_pill');
+    const counts = { '全部': base.length, '已转异常': base.filter(r => !!r.exc_id).length };
     ['逾期未完', '今日到期', '计划中', '按期完成', '延期完成'].forEach(s => {
-      counts[s] = ST.rows.filter(r => r.plan_status === s).length;
+      counts[s] = base.filter(r => r.plan_status === s).length;
     });
     host.innerHTML = STATUS_LIST.map(s =>
       '<button type="button" class="gantt-pill' + (ST.statusPill === s ? ' active' : '') + '" data-pill="' + esc(s) + '">' +
@@ -964,13 +972,17 @@ const PLAN = (function () {
       panel.className = 'exc-flt-panel';
       document.body.appendChild(panel);
     }
-    const vals = [...new Set(ST.rows.map(r => String(r[k] == null ? '' : r[k])))].sort();
+    if (panel._hide) panel._hide();
+    const baseRows = filteredDetailExcept(k);
+    const vals = [...new Set(baseRows.map(r => String(r[k] == null ? '' : r[k])))].sort((a, b) => a.localeCompare(b, 'zh'));
     const cur = ST.colFilter[k];
     const disp = v => v === '' ? '(空白)' : v;
-    panel.innerHTML = '<div class="flt-title">筛选：' + esc(label) + '</div>' +
+    const listHtml = vals.length
+      ? vals.map(v => '<label><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> ' + esc(disp(v)) + '</label>').join('')
+      : '<div style="padding:8px 0;color:var(--ink-4);text-align:center">当前筛选条件下无可选值</div>';
+    panel.innerHTML = '<div class="flt-title">筛选：' + esc(label) + '（' + vals.length + '）</div>' +
       '<div class="flt-ops"><button class="btn" data-op="all">全选</button><button class="btn" data-op="none">清空</button></div>' +
-      '<div class="flt-list">' + vals.map(v =>
-        '<label><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> ' + esc(disp(v)) + '</label>').join('') + '</div>' +
+      '<div class="flt-list">' + listHtml + '</div>' +
       '<div class="flt-foot"><button class="btn btn-primary" data-op="ok">确定</button><button class="btn" data-op="clear">清除筛选</button></div>';
     const rect = th.getBoundingClientRect();
     panel.style.display = 'block';
@@ -985,7 +997,7 @@ const PLAN = (function () {
       if (op === 'none') return boxes.forEach(b => b.checked = false);
       if (op === 'ok') {
         const picked = boxes.filter(b => b.checked).map(b => b.value);
-        if (picked.length === vals.length || !picked.length) delete ST.colFilter[k];
+        if (!vals.length || picked.length === vals.length || !picked.length) delete ST.colFilter[k];
         else ST.colFilter[k] = new Set(picked);
         hide(); renderGrid();
       } else if (op === 'clear') {
@@ -995,6 +1007,7 @@ const PLAN = (function () {
     setTimeout(() => document.addEventListener('click', outside), 0);
     function outside(e) { if (!panel.contains(e.target) && !th.contains(e.target)) hide(); }
     function hide() { panel.style.display = 'none'; document.removeEventListener('click', outside); }
+    panel._hide = hide;
   }
 
   function beginEdit(td) {
