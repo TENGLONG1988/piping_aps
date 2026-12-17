@@ -264,10 +264,13 @@ const EXC = (function () {
     const j = await api('list?q=' + encodeURIComponent(q));
     ST.rows = j.rows || [];
   }
-  function filtered() {
-    // Excel 式列筛选：colFilter[k] = Set(允许值)，未出现在 colFilter 里的列不筛
+  function filteredExcept(excludeKey) {
+    // Excel 式多列联动筛选：排除当前列 excludeKey，仅保留受其他已选列约束后的行
     return ST.rows.filter(r => Object.keys(ST.colFilter).every(k =>
-      !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k]))));
+      k === excludeKey || !ST.colFilter[k] || !ST.colFilter[k].size || ST.colFilter[k].has(String(r[k] == null ? '' : r[k]))));
+  }
+  function filtered() {
+    return filteredExcept(null);
   }
 
   /* ---------- 异常看板（与计划看板统一视觉语言与交互下钻） ---------- */
@@ -309,8 +312,10 @@ const EXC = (function () {
     const cSel = $('excFilterCat1'), sSel = $('excFilterSolver');
     if (!cSel || !sSel) return;
     const all = ST.cloud ? ST.rows : [];
-    const cats = [...new Set(all.map(r => (r.cat1 || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
-    const solvers = [...new Set(all.map(r => (r.solver || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
+    const cats = [...new Set(all.filter(r => !ST.boardSolver || (r.solver || '').trim() === ST.boardSolver).map(r => (r.cat1 || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
+    if (ST.boardCat1 && !cats.includes(ST.boardCat1)) cats.push(ST.boardCat1);
+    const solvers = [...new Set(all.filter(r => !ST.boardCat1 || (r.cat1 || '').trim() === ST.boardCat1).map(r => (r.solver || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
+    if (ST.boardSolver && !solvers.includes(ST.boardSolver)) solvers.push(ST.boardSolver);
     cSel.innerHTML = '<option value="">全部大类</option>' + cats.map(c =>
       '<option value="' + esc(c) + '"' + (c === ST.boardCat1 ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
     sSel.innerHTML = '<option value="">全部工程师</option>' + solvers.map(sv =>
@@ -909,7 +914,7 @@ const EXC = (function () {
     }));
   }
   function openColFilter(th, k) {
-    const f = Object.keys(F2K).find(x => F2K[x] === k) || k;
+    const f = EXC_COL_LABELS[k] || Object.keys(F2K).find(x => F2K[x] === k) || k;
     let panel = $('excFltPanel');
     if (!panel) {
       panel = document.createElement('div');
@@ -917,13 +922,17 @@ const EXC = (function () {
       panel.className = 'exc-flt-panel';
       document.body.appendChild(panel);
     }
-    const vals = [...new Set(ST.rows.map(r => String(r[k] == null ? '' : r[k])))].sort();
+    if (panel._hide) panel._hide();
+    const baseRows = filteredExcept(k);
+    const vals = [...new Set(baseRows.map(r => String(r[k] == null ? '' : r[k])))].sort((a, b) => a.localeCompare(b, 'zh'));
     const cur = ST.colFilter[k];
     const disp = v => v === '' ? '(空白)' : v;
-    panel.innerHTML = '<div class="flt-title">筛选：' + esc(f) + '</div>' +
+    const listHtml = vals.length
+      ? vals.map(v => '<label><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> ' + esc(disp(v)) + '</label>').join('')
+      : '<div style="padding:8px 0;color:var(--ink-4);text-align:center">当前筛选条件下无可选值</div>';
+    panel.innerHTML = '<div class="flt-title">筛选：' + esc(f) + '（' + vals.length + '）</div>' +
       '<div class="flt-ops"><button class="btn" data-op="all">全选</button><button class="btn" data-op="none">清空</button></div>' +
-      '<div class="flt-list">' + vals.map(v =>
-        '<label><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> ' + esc(disp(v)) + '</label>').join('') + '</div>' +
+      '<div class="flt-list">' + listHtml + '</div>' +
       '<div class="flt-foot"><button class="btn btn-primary" data-op="ok">确定</button><button class="btn" data-op="clear">清除筛选</button></div>';
     const rect = th.getBoundingClientRect();
     panel.style.display = 'block';
@@ -939,7 +948,7 @@ const EXC = (function () {
       if (op in ops) return ops[op]();
       if (op === 'ok') {
         const picked = boxes.filter(b => b.checked).map(b => b.value);
-        if (picked.length === vals.length || !picked.length) delete ST.colFilter[k];
+        if (!vals.length || picked.length === vals.length || !picked.length) delete ST.colFilter[k];
         else ST.colFilter[k] = new Set(picked);
         hideColFilter(); renderGrid();
       } else if (op === 'clear') {
