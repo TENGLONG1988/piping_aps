@@ -754,4 +754,48 @@
     drillToMid,
     refresh: fetchOverview,
   };
+
+  // 无侵入接入全站导航与默认首页落位（不修改 exc.js 内部代码）
+  function wireGlobalNav() {
+    const hideHome = () => {
+      const h = $('app-home');
+      if (h) h.classList.remove('active');
+    };
+    const showHome = () => {
+      document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === 'home'));
+      document.querySelectorAll('.tree-l2').forEach(g => g.classList.remove('active'));
+      ['cutting', 'plan', 'exception', 'rules', 'perms', 'todo'].forEach(k => {
+        const el = $('app-' + k);
+        if (el) el.classList.remove('active');
+      });
+      const h = $('app-home');
+      if (h) h.classList.add('active');
+      window.HOME.enter();
+    };
+    if (window.EXC && typeof window.EXC.switchPage === 'function') {
+      const orig = window.EXC.switchPage;
+      window.EXC.switchPage = function (page) {
+        if (page === 'home') { showHome(); return; }
+        hideHome();
+        return orig.apply(this, arguments);
+      };
+    }
+    document.addEventListener('click', (e) => {
+      const l1 = e.target && e.target.closest ? e.target.closest('.tree-l1') : null;
+      if (l1 && l1.dataset && l1.dataset.page) {
+        if (l1.dataset.page === 'home') {
+          e.stopImmediatePropagation();
+          showHome();
+        } else {
+          hideHome();
+        }
+        return;
+      }
+      const sub = e.target && e.target.closest ? e.target.closest('.tree-l2 .nav-item') : null;
+      if (sub) hideHome();
+    }, true);
+    showHome();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireGlobalNav);
+  else wireGlobalNav();
 })();
