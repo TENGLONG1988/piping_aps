@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS plan_items(
  updated_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_plan_key ON plan_items(project_no, pipe_no, plan_date);
 CREATE INDEX IF NOT EXISTS idx_plan_uniq ON plan_items(pipe_no, supervisor);
+CREATE INDEX IF NOT EXISTS idx_plan_uniq_date ON plan_items(pipe_no, supervisor, plan_date);
 CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(plan_date);
 CREATE TABLE IF NOT EXISTS weekly_plan_items(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -297,29 +298,30 @@ def sync_to_exception(c, plan_row, who, touched=None):
     return eid, 'created'
 
 
-DUP_KEY_MSG = '管段号「%s」+主管「%s」组合已存在，不能重复录入'
+DUP_KEY_MSG = '管段号「%s」+工程师「%s」+计划完成日期「%s」组合已存在，不能重复录入'
 
 
-def dup_key_errs(c, pipe_no, sup, exclude_id=None):
-    """单条新建/编辑的唯一键查重，口径同导入 (管段号, 主管)；
-    编辑时传 exclude_id=自身 id，避免把自己当成重复。"""
+def dup_key_errs(c, pipe_no, sup, plan_date='', exclude_id=None):
+    """单条新建/编辑的唯一键查重，口径同导入 (管段号, 工程师, 计划完成日期)；
+    计划完成日期不同时允许管段号重复；编辑时传 exclude_id=自身 id，避免把自己当成重复。"""
     pipe_no, sup = norm(pipe_no), norm(sup)
-    if not (pipe_no and sup):
+    pdate = exc.date10(plan_date) or norm(plan_date)
+    if not (pipe_no and sup and pdate):
         return []
-    sql = 'SELECT COUNT(*) FROM plan_items WHERE pipe_no=? AND supervisor=?'
-    args = [pipe_no, sup]
+    sql = 'SELECT COUNT(*) FROM plan_items WHERE pipe_no=? AND supervisor=? AND plan_date=?'
+    args = [pipe_no, sup, pdate]
     if exclude_id not in (None, ''):
         sql += ' AND id<>?'
         args.append(exclude_id)
     if c.execute(sql, args).fetchone()[0]:
-        return [DUP_KEY_MSG % (pipe_no, sup)]
+        return [DUP_KEY_MSG % (pipe_no, sup, pdate)]
     return []
 
 
 def create_item(c, rec, who):
     errs = validate(c, rec, partial=False, allow_partial_exc=False)
     if not errs:
-        errs = dup_key_errs(c, rec.get('管段号'), rec.get('主管'))
+        errs = dup_key_errs(c, rec.get('管段号'), rec.get('主管'), rec.get('计划完成日期'))
     if errs:
         return None, errs, 'none'
     pdate = exc.date10(rec.get('计划完成日期')) or norm(rec.get('计划完成日期'))
@@ -355,7 +357,7 @@ def update_item(c, pid, patch, who, allow_partial_exc=True):
                     touched=set(patch))
     if not errs:
         # 编辑改到定位列时同样查重（排除自身），否则唯一键会被改重
-        errs = dup_key_errs(c, merged['管段号'], merged['主管'], exclude_id=pid)
+        errs = dup_key_errs(c, merged['管段号'], merged['主管'], merged['计划完成日期'], exclude_id=pid)
     if errs:
         return None, errs, 'none'
     pdate = exc.date10(merged['计划完成日期']) or merged['计划完成日期']
@@ -438,19 +440,20 @@ def _plan_patch_has_diff(base, patch):
 
 
 def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
-    """批量导入日计划（唯一键：管段号 + 主管，与异常明细「管段号+解决人」同口径）。
+    """批量导入日计划（唯一键：管段号 + 工程师 + 计划完成日期；计划完成日期不同时管段号可重复）。
     - 库中已存在同键 → 更新该行「其余列」（非空才覆盖，空单元格保留原值），不重复插入；
-    - 非管理员仅允许新增/更新主管为本人的计划；导出全表重导时未改动的他人行智能跳过；
-    - 同批次内 (管段号, 主管) 重复 → 报错，不允许重复导入；
+    - 非管理员仅允许新增/更新工程师为本人的计划；导出全表重导时未改动的他人行智能跳过；
+    - 同批次内 (管段号, 工程师, 计划完成日期) 重复 → 报错，不允许重复导入；
     - 异常三项齐全且合规时自动转入 / 同步同站异常明细。"""
     ok, updated, synced, fail, upd_rows = 0, 0, 0, [], []
-    seen = {}  # (pipe_no, supervisor) -> 本批次首次出现行号
+    seen = {}  # (pipe_no, supervisor, plan_date) -> 本批次首次出现行号
     for i, rec in enumerate(recs, start=1):
         pipe_no = norm(rec.get('管段号'))
         sup = norm(rec.get('主管'))
-        key = (pipe_no, sup)
+        pdate = exc.date10(rec.get('计划完成日期')) or norm(rec.get('计划完成日期'))
+        key = (pipe_no, sup, pdate)
         hit = c.execute(
-            'SELECT ' + SEL + ' FROM plan_items WHERE pipe_no=? AND supervisor=?',
+            'SELECT ' + SEL + ' FROM plan_items WHERE pipe_no=? AND supervisor=? AND plan_date=?',
             key).fetchone() if all(key) else None
         if hit:
             base = row_to_dict(hit)
@@ -474,8 +477,8 @@ def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
             continue
         if key in seen:
             fail.append({'row': i, 'pipe_no': pipe_no,
-                         'errs': ['管段号「%s」+主管「%s」与本次导入第 %d 行重复，不能重复导入'
-                                  % (pipe_no, sup, seen[key])]})
+                         'errs': ['管段号「%s」+工程师「%s」+计划完成日期「%s」与本次导入第 %d 行重复，不能重复导入'
+                                  % (pipe_no, sup, pdate, seen[key])]})
             continue
         seen[key] = i
         if hit:
@@ -562,7 +565,7 @@ def build_template_xlsx(c=None):
         ['必填列', ' / '.join(REQUIRED)],
         ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
         ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],
-        ['唯一键', '同一「管段号 + 主管」只允许一行；重复导入时自动更新该行其他列，空单元格保留原值'],
+        ['唯一键', '同一「管段号 + 工程师 + 计划完成日期」只允许一行；计划完成日期不同时管段号可重复；同键重复导入自动更新该行其他列，空单元格保留原值'],
     ]
     if c is not None:
         proj_rules, proj_on = exc.get_project_rules(c)

@@ -280,11 +280,13 @@ def batch(c, user, action, items, value, today=None):
                         continue
             elif action == 'owner':
                 # 转派 = 改唯一键的一侧，必须查重，否则会把两条记录改成同键
-                pipe_no = norm(c.execute(
-                    'SELECT pipe_no FROM %s WHERE id=?' % ('exceptions' if kind == 'exc' else 'plan_items'),
-                    (rid,)).fetchone()[0])
-                dup = (exc.dup_key_errs(c, pipe_no, value, exclude_id=rid) if kind == 'exc'
-                       else plan.dup_key_errs(c, pipe_no, value, exclude_id=rid))
+                if kind == 'exc':
+                    pipe_no = norm(c.execute('SELECT pipe_no FROM exceptions WHERE id=?', (rid,)).fetchone()[0])
+                    dup = exc.dup_key_errs(c, pipe_no, value, exclude_id=rid)
+                else:
+                    r_plan = c.execute('SELECT pipe_no, plan_date FROM plan_items WHERE id=?', (rid,)).fetchone()
+                    pipe_no, pdate = norm(r_plan[0]), norm(r_plan[1])
+                    dup = plan.dup_key_errs(c, pipe_no, value, pdate, exclude_id=rid)
                 if dup:
                     failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(dup)})
                     continue
