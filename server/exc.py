@@ -13,7 +13,7 @@ FIELDS = ['项目', '提出日期', '提出人', '管段号', '异常大类', '�
 COLS = ['project', 'raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr',
         'solver', 'due_date', 'status', 'done_date', 'solve_days', 'progress', 'note']
 # 兼容历史「解决人」表头与旧接口入参：统一归一为「主管」
-FIELD_ALIASES = {'解决人': '主管'}
+FIELD_ALIASES = {'解决人': '主管', '工程师': '主管'}
 STATUS = ['待处理', '已关闭', '已延期']
 CAT1 = ['人', '机', '料', '法', '环', '测', '预警']
 IMPORT_REQUIRED = ['提出日期', '提出人', '管段号', '异常大类', '异常小类',
