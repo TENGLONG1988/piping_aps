@@ -102,6 +102,7 @@ PLAN_WRITE_PERM = {
     '/api/plan/complete': 'plan_edit',
     '/api/plan/import': 'plan_edit',
     '/api/plan/report_xlsx': 'plan_edit',
+    '/api/plan/weekly_audit/run': 'plan_edit',
     '/api/plan/delete': 'plan_delete',
 }
 
@@ -949,6 +950,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.exc_import_xlsx()
             if u.path == '/api/plan/import_xlsx':
                 return self.plan_import_xlsx()
+            if u.path == '/api/plan/weekly_import_xlsx':
+                return self.plan_weekly_import_xlsx()
             if u.path.startswith('/api/plan/'):
                 c = db()
                 try:
@@ -1162,9 +1165,14 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/api/exc/rules':
             rules, rule_on = exc.get_rules(c)
             proj_rules, proj_on = exc.get_project_rules(c)
-            return self.send_json({'ok': True, 'enabled': rule_on,
-                                   'rules': sorted((a, b) for a, bs in rules.items() for b in bs),
-                                   'project_enabled': proj_on, 'projects': proj_rules})
+            proj_types = exc.get_project_types(c)
+            return self.send_json({
+                'ok': True, 'enabled': rule_on,
+                'rules': sorted((a, b) for a, bs in rules.items() for b in bs),
+                'project_enabled': proj_on, 'projects': proj_rules,
+                'project_types': proj_types,
+                'project_items': [{'project_no': x, 'project_type': proj_types.get(x, '海工')} for x in proj_rules],
+            })
         if p == '/api/exc/changes':
             rid = (q.get('rec_id') or [''])[0]
             return self.send_json({'ok': True, 'rows': exc.list_changes(
@@ -1191,11 +1199,14 @@ class Handler(BaseHTTPRequestHandler):
                 notes.append('已启用项目号规范（共 %d 个），计划明细与异常明细同步校验' % pn if pn else '项目号规范已清空，不再限制项目号')
             rules, rule_on = exc.get_rules(c)
             proj_rules, proj_on = exc.get_project_rules(c)
+            proj_types = exc.get_project_types(c)
             cnt = sum(len(bs) for bs in rules.values())
             return self.send_json({
                 'ok': True, 'count': cnt, 'enabled': rule_on,
                 'project_count': len(proj_rules), 'project_enabled': proj_on,
                 'projects': proj_rules,
+                'project_types': proj_types,
+                'project_items': [{'project_no': x, 'project_type': proj_types.get(x, '海工')} for x in proj_rules],
                 'note': '；'.join(notes) or '未作修改',
             })
         if p == '/api/exc/create':
@@ -1333,10 +1344,46 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             c.close()
 
+    def plan_weekly_import_xlsx(self):
+        c0 = db()
+        try:
+            user = self.sess_user(c0)
+        finally:
+            c0.close()
+        if not self.user_can(user, 'plan_edit'):
+            return self.send_json({'error': '无「%s」权限，请联系管理员开通' % auth.PERM_NAMES['plan_edit']}, 403)
+        parsed = self.parse_multipart()
+        if parsed is None:
+            return self.send_json({'error': '需要 multipart/form-data'}, 400)
+        fields, files = parsed
+        if 'file' not in files:
+            return self.send_json({'error': '缺少 file 字段'}, 400)
+        fn, data = files['file']
+        try:
+            head, recs = plan.parse_weekly_xlsx(data)
+        except Exception as e:
+            traceback.print_exc()
+            return self.send_json({'ok': False, 'error': '周计划 xlsx 解析失败：' + str(e)}, 400)
+        c = db()
+        try:
+            who = user['name'] if user else self.who()
+            res = plan.import_weekly_items(c, recs, who=who)
+            audit = plan.run_weekly_audit(c, trigger_type='import', who=who, save=True)
+            log_event(c, '', '导入', '周滚动计划 xlsx：' + os.path.basename(fn) +
+                      '（新增 %d / 更新 %d / 失败 %d）' % (
+                          res['added'], res['updated'], res['failed_count']), who)
+            return self.send_json({'ok': True, **res, 'audit': audit})
+        except Exception as e:
+            traceback.print_exc()
+            return self.send_json({'ok': False, 'error': str(e)}, 500)
+        finally:
+            c.close()
+
     def plan_get(self, p, q, c):
         if p == '/api/plan/meta':
             rules, rule_on = exc.get_rules(c)
             proj_rules, proj_on = exc.get_project_rules(c)
+            proj_types = exc.get_project_types(c)
             return self.send_json({
                 'fields': plan.FIELDS,
                 'required': plan.REQUIRED,
@@ -1345,7 +1392,11 @@ class Handler(BaseHTTPRequestHandler):
                 'rules_map': {a: sorted(bs) for a, bs in rules.items()},
                 'project_rules_enabled': proj_on,
                 'project_rules': proj_rules,
+                'project_types': proj_types,
             })
+        if p == '/api/plan/weekly_audit':
+            ref_d = (q.get('date') or [''])[0] or None
+            return self.send_json({'ok': True, **plan.get_weekly_audit(c, ref_date=ref_d)})
         if p == '/api/plan/list':
             try:
                 return self.send_json(_paginate_rows(plan.all_rows(c, (q.get('q') or [''])[0]), q))
@@ -1405,6 +1456,10 @@ class Handler(BaseHTTPRequestHandler):
                 'synced_exc': synced, 'failed': fail,
                 'report': exc.build_report(b.get('head') or [], b.get('rows') or [], fail, upd_rows, skipped_rows),
             })
+        if p == '/api/plan/weekly_audit/run':
+            ref_d = (b.get('date') or '').strip() or None
+            audit = plan.run_weekly_audit(c, ref_date=ref_d, trigger_type='manual', who=who, save=True)
+            return self.send_json({'ok': True, **audit})
         if p == '/api/plan/report_xlsx':
             return self.send_xlsx(exc.build_report_xlsx(b.get('report') or {}), '计划导入报错详表.xlsx')
         if p == '/api/plan/delete':
