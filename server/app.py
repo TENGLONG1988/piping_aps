@@ -32,6 +32,7 @@ from server import auth
 from server import plan
 from server import todo
 from server import integrations
+from server import home
 
 CONTRACT = json.load(io.open(os.path.join(ROOT, 'spec', 'cloud-contract.json'), encoding='utf-8'))
 STAGES = [s['id'] for s in json.load(io.open(os.path.join(ROOT, 'spec', 'pipeline.json'), encoding='utf-8'))['stages']]
@@ -833,6 +834,23 @@ class Handler(BaseHTTPRequestHandler):
             c = db()
             try:
                 return self.exc_get(p, q, c)
+            finally:
+                c.close()
+        if p == '/api/home/overview':
+            c = db()
+            try:
+                user = self.sess_user(c)
+                raw_b = (q.get('batch') or [''])[0].strip()
+                bid = _safe_batch(raw_b) if raw_b else None
+                proj = (q.get('project') or [''])[0].strip()
+                ref_date = (q.get('ref_date') or [''])[0].strip() or None
+                who_f = (q.get('who') or [''])[0].strip()
+                data = home.build_overview(
+                    c, user=user, batch=bid, project=proj, ref_date=ref_date, who_filter=who_f
+                )
+                return self.send_json({'ok': True, **data})
+            except ValueError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 400)
             finally:
                 c.close()
         if p.startswith('/api/plan/'):
