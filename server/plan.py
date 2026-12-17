@@ -501,12 +501,12 @@ def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
     return ok, updated, synced, fail, upd_rows
 
 
-def parse_xlsx(data, sheet_name='计划明细'):
+def parse_xlsx(data, sheet_name='日计划明细'):
     import openpyxl
     from datetime import datetime as _dt, date as _date
     wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     try:
-        ws = wb[sheet_name] if sheet_name in wb.sheetnames else wb.active
+        ws = wb[sheet_name] if sheet_name in wb.sheetnames else (wb['计划明细'] if '计划明细' in wb.sheetnames else wb.active)
         it = ws.iter_rows(values_only=True)
         head = [norm(x) for x in next(it, ())]
 
@@ -522,7 +522,7 @@ def parse_xlsx(data, sheet_name='计划明细'):
         rows, recs = [], []
         for r in it:
             cells = [cell(v) for v in r]
-            rec = {h: cells[i] for i, h in enumerate(head) if h in F2K}
+            rec = {('主管' if h in ('工程师', '责任人') else h): cells[i] for i, h in enumerate(head) if h in F2K or h in ('工程师', '责任人')}
             if any(rec.values()):
                 rows.append(cells)
                 recs.append(rec)
@@ -549,7 +549,7 @@ def build_export_xlsx(rows):
     ] for r in rows]
     xml = exc.sheet_xml(head, vals, XLSX_WIDTHS,
                         autofilter='A1:%s%d' % (chr(64 + len(head)), len(vals) + 1))
-    return exc.make_xlsx([('计划明细', xml)])
+    return exc.make_xlsx([('日计划明细', xml)])
 
 
 def build_template_xlsx(c=None):
@@ -558,7 +558,7 @@ def build_template_xlsx(c=None):
     # 异常大类(G) 异常小类(H) 异常描述(I)
     dvs = [('G', exc.CAT1)]
     notes = [
-        ['用法', '在「计划明细」表填数据行；表头 %d 列（含序号），勿增删或改名' % (len(FIELDS) + 1)],
+        ['用法', '在「日计划明细」表填数据行；表头 %d 列（含序号），勿增删或改名' % (len(FIELDS) + 1)],
         ['必填列', ' / '.join(REQUIRED)],
         ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
         ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],
@@ -578,7 +578,7 @@ def build_template_xlsx(c=None):
     xml = exc.sheet_xml(head, [], XLSX_WIDTHS,
                         autofilter='A1:%s1' % chr(64 + len(head)), dvs=dvs)
     note = exc.sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 66})
-    return exc.make_xlsx([('计划明细', xml), ('填写说明', note)])
+    return exc.make_xlsx([('日计划明细', xml), ('填写说明', note)])
 
 
 # ---------- 周计划导入与每周四 07:00 日计划分解遗漏校验 ----------
@@ -602,7 +602,7 @@ WEEKLY_ALIAS = {
     '作业阶段': 'work_stage',
     '预制托盘号': 'tray_no',
     '任务项': 'task_item',
-    '责任人': 'owner', '主管': 'owner',
+    '责任人': 'owner', '主管': 'owner', '工程师': 'owner',
     '计划完成时间': 'plan_date', '计划完成日期': 'plan_date',
     '备注': 'note',
 }
@@ -886,3 +886,119 @@ def get_weekly_audit(c, ref_date=None):
     live['weekly_total_all'] = weekly_total_all
     live['from_snapshot'] = False
     return live
+
+
+def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date=None):
+    """查询周计划明细，并实时比对 plan_items 标注每条是否已分解到日计划。"""
+    cur_start, cur_end = fri_thu_cycle(ref_date)
+    # 所有已导入的周期（降序）
+    cyc_rows = c.execute(
+        'SELECT DISTINCT week_start, week_end FROM weekly_plan_items '
+        'WHERE week_start != "" AND week_end != "" ORDER BY week_start DESC'
+    ).fetchall()
+    cycles = [{'start': r[0], 'end': r[1], 'label': r[0] + ' ~ ' + r[1]} for r in cyc_rows]
+    # 若当前周期尚无数据但在库中有其他数据，仍保留在下拉选项里
+    if not any(x['start'] == cur_start and x['end'] == cur_end for x in cycles):
+        cycles.insert(0, {'start': cur_start, 'end': cur_end, 'label': cur_start + ' ~ ' + cur_end + '（当前周期）'})
+
+    sql = (
+        'SELECT id, project_no, pipe_no, task_item, owner, cut_date, field_need_date, '
+        'block_no, pipe_dia, prefab_inch, weight_kg, pipe_class, material, spool_type, '
+        'work_stage, tray_no, plan_date, note, week_start, week_end, importer, imported_at '
+        'FROM weekly_plan_items WHERE 1=1'
+    )
+    params = []
+    cyc = norm(cycle)
+    if cyc == 'current' or cyc == '':
+        sql += ' AND plan_date>=? AND plan_date<=?'
+        params.extend([cur_start, cur_end])
+        active_cycle = cur_start + '~' + cur_end
+    elif cyc == 'all':
+        active_cycle = 'all'
+    elif '~' in cyc:
+        a, b = cyc.split('~', 1)
+        sql += ' AND plan_date>=? AND plan_date<=?'
+        params.extend([a.strip(), b.strip()])
+        active_cycle = a.strip() + '~' + b.strip()
+    else:
+        active_cycle = 'all'
+
+    sql += ' ORDER BY plan_date, owner, project_no, pipe_no, id'
+    raw = c.execute(sql, tuple(params)).fetchall()
+
+    # 已分解的 (管段号, 工程师) 集合
+    day_keys = set(
+        (norm(r[0]), norm(r[1]))
+        for r in c.execute('SELECT pipe_no, supervisor FROM plan_items').fetchall()
+    )
+
+    owners_set = set()
+    all_items = []
+    for r in raw:
+        pipe = norm(r[2])
+        ow = norm(r[4]) or '未指派'
+        owners_set.add(ow)
+        decomposed = (pipe, ow) in day_keys
+        all_items.append({
+            'id': r[0],
+            'project_no': r[1],
+            'pipe_no': pipe,
+            'task_item': r[3],
+            'owner': ow,
+            'cut_date': r[5],
+            'field_need_date': r[6],
+            'block_no': r[7],
+            'pipe_dia': r[8],
+            'prefab_inch': r[9],
+            'weight_kg': r[10],
+            'pipe_class': r[11],
+            'material': r[12],
+            'spool_type': r[13],
+            'work_stage': r[14],
+            'tray_no': r[15],
+            'plan_date': r[16],
+            'note': r[17],
+            'week_start': r[18],
+            'week_end': r[19],
+            'importer': r[20],
+            'imported_at': r[21],
+            'decomposed': decomposed,
+            'decomp_status': '已分解' if decomposed else '漏分解',
+        })
+
+    # 基于周期内全量先计算汇总计数，再按工程师/状态/关键词筛选
+    ow_f = norm(owner)
+    kw = norm(q).lower()
+    st_f = norm(status).lower()
+
+    scoped = [x for x in all_items if (not ow_f or x['owner'] == ow_f)]
+    if kw:
+        scoped = [
+            x for x in scoped
+            if kw in ' '.join([
+                x['project_no'], x['pipe_no'], x['owner'], x['task_item'],
+                x['block_no'], x['tray_no'], x['note'],
+            ]).lower()
+        ]
+
+    tot = len(scoped)
+    decomp_cnt = sum(1 for x in scoped if x['decomposed'])
+    miss_cnt = tot - decomp_cnt
+
+    if st_f in ('missing', '漏分解', 'miss'):
+        rows = [x for x in scoped if not x['decomposed']]
+    elif st_f in ('decomposed', '已分解', 'ok'):
+        rows = [x for x in scoped if x['decomposed']]
+    else:
+        rows = scoped
+
+    return {
+        'rows': rows,
+        'total': tot,
+        'decomposed_count': decomp_cnt,
+        'missing_count': miss_cnt,
+        'current_cycle': cur_start + '~' + cur_end,
+        'active_cycle': active_cycle,
+        'cycles': cycles,
+        'owners': sorted(owners_set),
+    }

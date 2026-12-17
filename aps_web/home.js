@@ -12,7 +12,7 @@
     loading: false,
     trendMode: 'qty',      // 'qty' | 'di'
     midProject: '',        // '' = 全部项目合计，或单项目号
-    frontWho: '',          // 管理员可切换查看任意主管
+    frontWho: '',          // 管理员可切换查看任意工程师
     frontRoleMode: 'sup',  // 'sup' | 'op'
     todoFilter: 'all',     // 'all' | 'late' | 'plan' | 'exc'
     selectedTodoKeys: new Set(),
@@ -114,8 +114,8 @@
     });
     const subMap = {
       exec: '经营总览 · 全局交付健康度、近14天产能趋势与跨部门阻塞',
-      mid: '车间调度 · 今日预警、每日×主管双指标矩阵、周计划漏项与下料负荷',
-      front: '我的工作台 · 个人周计划漏项一键补录、统一待办闭环与下料报工',
+      mid: '车间调度 · 今日预警、每日×工程师双指标矩阵、周计划漏项与下料负荷',
+      front: '我的工作台 · 个人周计划漏项提醒、统一待办闭环与下料报工',
     };
     const sub = $('homeTierSub');
     if (sub) sub.textContent = subMap[ST.tier] || '';
@@ -336,9 +336,9 @@
 
     let matrixHtml = '';
     if (!sups.length) {
-      matrixHtml = '<div class="home-empty">当前筛选周期内暂无主管日计划数据</div>';
+      matrixHtml = '<div class="home-empty">当前筛选周期内暂无工程师日计划数据</div>';
     } else {
-      const thead = '<thead><tr><th>主管</th>' + dates.map(d => {
+      const thead = '<thead><tr><th>工程师</th>' + dates.map(d => {
         const isToday = d === meta.today;
         return '<th class="' + (isToday ? 'is-today' : '') + '">' + esc(d.slice(5)) + (isToday ? ' · 今' : '') + '</th>';
       }).join('') + '</tr></thead>';
@@ -370,27 +370,21 @@
     }
 
     const auditSups = audit.supervisors || [];
+    const auditCycKey = (audit.cycle_start && audit.cycle_end) ? (audit.cycle_start + '~' + audit.cycle_end) : 'current';
     const auditHtml = auditSups.length
       ? '<div class="home-audit-list">' + auditSups.map(s => {
-          const miss = s.missing_items || [];
           const badge = s.missing_count > 0
             ? '<span class="home-tag is-amber">漏分解 ' + s.missing_count + ' 根</span>'
             : '<span class="home-tag is-green">已全部覆盖</span>';
-          const chips = miss.slice(0, 8).map(it =>
-            '<button type="button" class="home-spool-chip" data-quick-add="1" data-proj="' + esc(it.project_no) +
-            '" data-pipe="' + esc(it.pipe_no) + '" data-sup="' + esc(s.supervisor) + '" title="点击一键补入今日日计划">' +
-            '<span>' + esc(it.pipe_no) + '</span><span style="color:var(--blue);font-weight:700">+</span></button>'
-          ).join('');
-          const more = miss.length > 8 ? '<span class="home-tag is-muted">+' + (miss.length - 8) + ' 更多</span>' : '';
-          return '<div class="home-audit-card">' +
+          return '<div class="home-audit-card" style="cursor:pointer" data-drill-weekly="1" data-owner="' + esc(s.supervisor) +
+            '" data-miss="' + (s.missing_count || 0) + '" data-cycle="' + esc(auditCycKey) + '" title="点击下钻「周计划明细」">' +
             '<div class="home-audit-head">' +
               '<div><strong>' + esc(s.supervisor) + '</strong> <span style="font-size:11.5px;color:var(--ink-3)">' + esc(s.task_label || '') + ' · 分解 ' + s.decomposed_count + '/' + s.weekly_count + '（' + fmtNum(s.rate, 1) + '%）</span></div>' +
               badge +
             '</div>' +
-            (chips ? '<div class="home-spool-chips">' + chips + more + '</div>' : '') +
           '</div>';
         }).join('') + '</div>'
-      : '<div class="home-empty">本周期暂无周计划数据，可在「计划管理 → 计划看板」导入周计划 Excel。</div>';
+      : '<div class="home-empty">本周期暂无周计划数据，可在「计划管理 → 周计划明细」导入周计划 Excel。</div>';
 
     const maxSupOpen = Math.max(1, ...supExc.map(x => x.open || 0));
     const supExcHtml = supExc.length
@@ -416,7 +410,7 @@
     return alertHtml +
       '<div class="panel">' +
         '<div class="panel-head">' +
-          '<h2>每日 × 主管日计划完成矩阵' + (isSingle ? '（' + esc(m.selected_project) + ' · 数量 + ' + esc(m.unit) + ' 双指标）' : '（全部项目合计）') + '</h2>' +
+          '<h2>每日 × 工程师日计划完成矩阵' + (isSingle ? '（' + esc(m.selected_project) + ' · 数量 + ' + esc(m.unit) + ' 双指标）' : '（全部项目合计）') + '</h2>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
             '<select id="homeMidProjSel" style="padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font-size:12px">' + projOpts + '</select>' +
             '<button class="btn" type="button" data-jump="plan">进入计划看板 →</button>' +
@@ -426,11 +420,11 @@
       '</div>' +
       '<div class="home-grid-2">' +
         '<div class="panel">' +
-          '<div class="panel-head"><h2>周计划分解校验（周五~下周四）</h2><span class="panel-note">点击漏项管段号可一键补入今日日计划</span></div>' +
+          '<div class="panel-head"><h2>周计划分解校验（周五~下周四）</h2><span class="panel-note">点击工程师卡片下钻周计划明细</span></div>' +
           auditHtml +
         '</div>' +
         '<div style="display:flex;flex-direction:column;gap:14px">' +
-          '<div class="panel"><div class="panel-head"><h2>主管异常积压</h2><span class="panel-note">按超期数排序</span></div>' + supExcHtml + '</div>' +
+          '<div class="panel"><div class="panel-head"><h2>工程师异常积压</h2><span class="panel-note">按超期数排序</span></div>' + supExcHtml + '</div>' +
           '<div class="panel"><div class="panel-head"><h2>下料设备负荷与进度</h2><span class="panel-note">' + esc(cut.batch_name || cut.batch || '') + '</span></div>' + cutHtml + '</div>' +
         '</div>' +
       '</div>';
@@ -464,7 +458,7 @@
         '<div class="home-front-left">' +
           whoSelect +
           '<div class="home-pill-group">' +
-            '<button class="home-pill ' + (ST.frontRoleMode === 'sup' ? 'active' : '') + '" data-frole="sup">主管待办工作台</button>' +
+            '<button class="home-pill ' + (ST.frontRoleMode === 'sup' ? 'active' : '') + '" data-frole="sup">工程师待办工作台</button>' +
             '<button class="home-pill ' + (ST.frontRoleMode === 'op' ? 'active' : '') + '" data-frole="op">操作工下料报工</button>' +
           '</div>' +
         '</div>' +
@@ -498,16 +492,10 @@
     }
 
     const missHtml = miss.length
-      ? '<div class="home-missing-grid">' + miss.map(it =>
-          '<div class="home-missing-item">' +
-            '<div style="min-width:0">' +
-              '<div style="font-weight:700;font-family:var(--font-mono);font-size:13px">' + esc(it.pipe_no) + '</div>' +
-              '<div style="font-size:11.5px;color:var(--ink-3)">' + esc(it.project_no) + ' · 周计划日 ' + esc(it.plan_date || '-') + '</div>' +
-            '</div>' +
-            '<button class="btn btn-primary" type="button" data-quick-add="1" data-proj="' + esc(it.project_no) +
-            '" data-pipe="' + esc(it.pipe_no) + '" data-sup="' + esc(it.supervisor || target) + '">+ 补入今日</button>' +
-          '</div>'
-        ).join('') + '</div>'
+      ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 2px">' +
+          '<div style="font-size:13px;color:var(--ink-2)">本周周计划尚有 <b style="color:var(--red)">' + miss.length + '</b> 项管段未分解到日计划，请前往「周计划明细」查看筛选结果。</div>' +
+          '<button class="btn" type="button" data-drill-weekly="1" data-owner="' + esc(target) + '" data-miss="' + miss.length + '" data-cycle="current">查看周计划明细 →</button>' +
+        '</div>'
       : '<div class="home-empty" style="padding:14px">本周周计划已全部覆盖，暂无遗漏管段。</div>';
 
     const selCount = ST.selectedTodoKeys.size;
@@ -535,7 +523,7 @@
 
     return topBar +
       '<div class="panel">' +
-        '<div class="panel-head"><h2>本周周计划漏分解提醒（' + miss.length + ' 项）</h2><span class="panel-note">点击「+ 补入今日」直接生成今日日计划并同步校验</span></div>' +
+        '<div class="panel-head"><h2>本周周计划漏分解提醒（' + miss.length + ' 项）</h2><span class="panel-note">点击右侧按钮下钻周计划明细查看遗漏项</span></div>' +
         missHtml +
       '</div>' +
       '<div class="panel">' +
@@ -555,35 +543,7 @@
       '</div>';
   }
 
-  /* ---------- 写操作：+ 补入今日 & 待办完工 ---------- */
-  async function quickAddPlan(projectNo, pipeNo, supervisor) {
-    const today = (ST.data && ST.data.meta && ST.data.meta.today) || new Date().toISOString().slice(0, 10);
-    try {
-      const r = await fetch('/api/plan/create', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-APS-Client': '1' },
-        body: JSON.stringify({
-          rec: {
-            '项目号': projectNo,
-            '管段号': pipeNo,
-            '计划完成日期': today,
-            '主管': supervisor,
-          },
-        }),
-      });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok || j.error) {
-        toast(j.error || ('补入失败（HTTP ' + r.status + '）'), true);
-        return;
-      }
-      toast('已将 ' + pipeNo + ' 补入今日（' + today + '）日计划');
-      await fetchOverview();
-    } catch (e) {
-      toast('补入失败：' + e.message, true);
-    }
-  }
-
+  /* ---------- 写操作：待办完工 ---------- */
   async function completeTodos(items) {
     if (!items || !items.length) return;
     const today = (ST.data && ST.data.meta && ST.data.meta.today) || new Date().toISOString().slice(0, 10);
@@ -694,10 +654,17 @@
     body.querySelectorAll('[data-tfilter]').forEach(btn => {
       btn.addEventListener('click', () => { ST.todoFilter = btn.dataset.tfilter; render(); });
     });
-    body.querySelectorAll('[data-quick-add]').forEach(btn => {
-      btn.addEventListener('click', (ev) => {
+    body.querySelectorAll('[data-drill-weekly]').forEach(el => {
+      el.addEventListener('click', (ev) => {
         ev.stopPropagation();
-        quickAddPlan(btn.dataset.proj, btn.dataset.pipe, btn.dataset.sup);
+        const ow = el.dataset.owner || '';
+        const mc = Number(el.dataset.miss) || 0;
+        const cyc = el.dataset.cycle || 'current';
+        if (typeof PLAN !== 'undefined' && PLAN.openWeekly) {
+          PLAN.openWeekly({ owner: ow, status: mc > 0 ? 'missing' : 'all', cycle: cyc });
+        } else if (window.EXC && window.EXC.switchPage) {
+          window.EXC.switchPage('plan');
+        }
       });
     });
     body.querySelectorAll('[data-done-id]').forEach(btn => {
