@@ -202,6 +202,9 @@ window.UI_PRO = (function () {
     const out = [];
 
     const navs = [
+      { group: '页面导航 · 首页看板', title: '经营总览（交付健康度 / 14天趋势 / 跨部门阻塞）', sub: 'home / exec', run: () => { EXC.switchPage('home'); if (window.HOME) HOME.setTier('exec'); } },
+      { group: '页面导航 · 首页看板', title: '车间调度（双指标矩阵 / 周计划漏项 / 设备负荷）', sub: 'home / mid', run: () => { EXC.switchPage('home'); if (window.HOME) HOME.setTier('mid'); } },
+      { group: '页面导航 · 首页看板', title: '我的工作台（漏项补录 / 统一待办 / 下料报工）', sub: 'home / front', run: () => { EXC.switchPage('home'); if (window.HOME) HOME.setTier('front'); } },
       { group: '页面导航 · 下料作业', title: '看板（KPI + 设备甘特图 + 约束校验）', sub: 'cutting / dashboard', run: () => { EXC.switchPage('cutting'); switchView('dashboard'); } },
       { group: '页面导航 · 下料作业', title: '原始表导入与参数设置', sub: 'cutting / import', run: () => { EXC.switchPage('cutting'); switchView('import'); } },
       { group: '页面导航 · 下料作业', title: '交付表输出', sub: 'cutting / output', run: () => { EXC.switchPage('cutting'); switchView('output'); } },
