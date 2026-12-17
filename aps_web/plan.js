@@ -1258,7 +1258,7 @@ const PLAN = (function () {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入计划';
     $('excModalBody').innerHTML =
       '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的区域粘贴到下方（制表符分隔）。表头支持：项目号、管段号、计划完成日期、实际完成日期、工程师、异常大类、异常小类、异常描述。</div>' +
-      '<div class="panel-note" style="margin-bottom:8px">同一「管段号 + 工程师」重复导入会更新该行其他列（空单元格保留原值）；非管理员仅可新增/更新工程师为本人的计划，未改动的他人行自动跳过。</div>' +
+      '<div class="panel-note" style="margin-bottom:8px">同一「管段号 + 工程师 + 计划完成日期」重复导入会更新该行其他列（空单元格保留原值）；计划完成日期不同时管段号可重复；非管理员仅可新增/更新工程师为本人的计划，未改动的他人行自动跳过。</div>' +
       '<label class="full">粘贴区域<textarea id="planPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planImportGo">导入</button>';
     $('planImportGo').onclick = async () => {
