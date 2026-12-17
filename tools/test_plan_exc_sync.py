@@ -139,5 +139,21 @@ check('兼容旧表头「解决人」重导更新并反向同步计划',
       a_leg == 0 and u_leg == 1 and not f_leg and p3_after['actual_date'] == '2026-12-15',
       (a_leg, u_leg, f_leg, p3_after))
 
+# 11. 同管段号+同工程师存在多条不同计划完成日期时，异常关闭仅回写绑定/最新那条，不污染历史日期行
+p_old, e_old, _ = plan.create_item(c, {
+    '项目号': 'F504', '管段号': 'MULTI-01', '计划完成日期': '2026-12-01', '主管': '周工'
+}, '测试员')
+p_new, e_new, _ = plan.create_item(c, {
+    '项目号': 'F504', '管段号': 'MULTI-01', '计划完成日期': '2026-12-10', '主管': '周工',
+    '异常大类': '料', '异常小类': '缺料', '异常描述': '阀门延迟'
+}, '测试员')
+check('同管段同工程师不同计划日期可并存', p_old and p_new and not e_old and not e_new and p_new['exc_id'])
+exc.close_rows(c, [p_new['exc_id']], '周工', done_date='2026-12-11')
+c.commit()
+rows_multi = {r['id']: r for r in plan.all_rows(c) if r['pipe_no'] == 'MULTI-01'}
+check('异常关闭仅回写绑定/最新日计划，不污染历史日期行',
+      rows_multi[p_new['id']]['actual_date'] == '2026-12-11' and rows_multi[p_old['id']]['actual_date'] == '',
+      rows_multi)
+
 print(f'RESULT {"OK" if fail == 0 else "FAIL"} {ok}/{ok + fail}')
 sys.exit(1 if fail else 0)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""计划明细导入语义测试：唯一键=(管段号, 主管)。
+"""计划明细导入语义测试：唯一键=(管段号, 工程师, 计划完成日期)。
 覆盖：首导入新增 / 同键再导入更新其余列 / 空单元格保留原值 /
-同批次同键重复报错 / 键相同但项目号日期不同仍更新 / 不同主管不同行。
+同管段号+同工程师+不同计划完成日期允许共存 / 同批次同键重复报错 / 不同工程师不同行。
 直接调用 plan.bulk_insert，不依赖 HTTP。RESULT OK = 全通过。
 """
 import os
@@ -40,9 +40,9 @@ def main():
     def count():
         return c.execute('SELECT COUNT(*) FROM plan_items').fetchone()[0]
 
-    def row(pipe, sup):
+    def row(pipe, sup, pdate='2026-12-20'):
         return c.execute('SELECT project_no,plan_date,actual_date,descr FROM plan_items '
-                         'WHERE pipe_no=? AND supervisor=?', (pipe, sup)).fetchone()
+                         'WHERE pipe_no=? AND supervisor=? AND plan_date=?', (pipe, sup, pdate)).fetchone()
 
     # 1) 首次导入：两条不同键
     r1 = rec('A-001', '张三', adate='2026-12-18')
@@ -51,49 +51,52 @@ def main():
     check('首导入新增2条', (ok, upd, len(fail)) == (2, 0, 0), (ok, upd, fail))
     check('库内2条', count() == 2)
 
-    # 2) 同键再导入，更新其余列（项目号/计划日期/异常三项），空单元格保留原值
+    # 2) 同键（管段号+工程师+计划完成日期相同）再导入，更新其余列，空单元格保留原值
     cat1a = exc.CAT1[0]
-    r1b = rec('A-001', '张三', proj='P9', pdate='2026-12-25',
+    r1b = rec('A-001', '张三', proj='P9', pdate='2026-12-20',
               cat1=cat1a, cat2='测试小类', descr='改后描述')
     ok, upd, syn, fail, urows = plan.bulk_insert(c, [r1b], 'tester')
-    got = row('A-001', '张三')
+    got = row('A-001', '张三', '2026-12-20')
     check('同键再导入走更新', (ok, upd, len(fail)) == (0, 1, 0), (ok, upd, fail))
     check('仍只有2条(未重复插入)', count() == 2, count())
-    check('其余列已更新(项目号/计划日期/描述)', got[0] == 'P9' and got[1] == '2026-12-25' and got[3] == '改后描述', got)
+    check('其余列已更新(项目号/描述)', got[0] == 'P9' and got[1] == '2026-12-20' and got[3] == '改后描述', got)
     check('空单元格保留原值(实际完成日期)', got[2] == '2026-12-18', got)
 
-    # 3) 键相同但项目号+计划日期都不同 → 仍是更新，不新增
-    r1c = rec('A-001', '张三', proj='PX', pdate='2026-11-01', adate='2026-11-02')
+    # 3) 管段号+工程师相同，但计划完成日期不同 → 允许新增（保留历史排产轨迹）
+    r1c = rec('A-001', '张三', proj='P9', pdate='2026-12-25', adate='')
     ok, upd, syn, fail, urows = plan.bulk_insert(c, [r1c], 'tester')
-    check('键相同/项目日期不同→更新不新增', (ok, upd, len(fail), count()) == (0, 1, 0, 2), (ok, upd, fail, count()))
+    check('同管段同工程师不同日期→新增不覆盖', (ok, upd, len(fail), count()) == (1, 0, 0, 3), (ok, upd, fail, count()))
 
-    # 4) 同批次内同键重复 → 第二条报错，不允许重复
-    d1 = rec('B-001', '王五')
-    d2 = rec('B-001', '王五', pdate='2026-12-28')
-    ok, upd, syn, fail, urows = plan.bulk_insert(c, [d1, d2], 'tester')
-    check('同批次同键报错', len(fail) == 1 and '重复' in ''.join(fail[0]['errs']), fail)
-    check('同批次重复时只入1条', ok + upd == 1 and count() == 3, (ok, upd, count()))
+    # 4) 同批次内同键（同日期）重复 → 第二条报错；同批次不同日期 → 全部入库
+    d1 = rec('B-001', '王五', pdate='2026-12-20')
+    d2 = rec('B-001', '王五', pdate='2026-12-20', proj='P2')
+    d3 = rec('B-001', '王五', pdate='2026-12-28')
+    ok, upd, syn, fail, urows = plan.bulk_insert(c, [d1, d2, d3], 'tester')
+    check('同批次同日期重复报错', len(fail) == 1 and '重复' in ''.join(fail[0]['errs']), fail)
+    check('同批次不同日期放行(入2条)', ok + upd == 2 and count() == 5, (ok, upd, count()))
 
-    # 5) 同管段号不同主管 → 各自成行
+    # 5) 同管段号不同工程师 → 各自成行
     ok, upd, syn, fail, urows = plan.bulk_insert(c, [rec('C-001', '赵六'), rec('C-001', '孙七')], 'tester')
-    check('同管段号不同主管各自成行', (ok, upd, len(fail), count()) == (2, 0, 0, 5), (ok, upd, fail, count()))
+    check('同管段号不同工程师各自成行', (ok, upd, len(fail), count()) == (2, 0, 0, 7), (ok, upd, fail, count()))
 
     # 6) 报告能区分「导入更新」
     rep = exc.build_report(['项目号', '管段号', '主管'], [['P9', 'A-001', '张三']], [], [1])
     check('报告标记导入更新', rep['rows'][0][-1] == '导入更新', rep['rows'])
 
-    # 7) 单条新建同样查重：同键再建必须报错，不新增行
+    # 7) 单条新建同样查重：同键（同日期）再建必须报错；不同日期或不同工程师放行
     before = count()
-    _, errs, act = plan.create_item(c, rec('A-001', '张三'), 'tester')
-    check('单条新建同键被拒', bool(errs) and '已存在' in ''.join(errs) and count() == before, errs)
-    # 同管段号不同主管仍可新建
+    _, errs, act = plan.create_item(c, rec('A-001', '张三', pdate='2026-12-20'), 'tester')
+    check('单条新建同键同日期被拒', bool(errs) and '已存在' in ''.join(errs) and count() == before, errs)
+    _, errs_diff_date, _ = plan.create_item(c, rec('A-001', '张三', pdate='2026-12-29'), 'tester')
+    check('单条新建同管段同工程师不同日期放行', not errs_diff_date and count() == before + 1, errs_diff_date)
+    # 同管段号不同工程师仍可新建
     _, errs2, _ = plan.create_item(c, rec('A-001', '新主管'), 'tester')
-    check('单条新建不同键放行', not errs2 and count() == before + 1, errs2)
+    check('单条新建不同工程师放行', not errs2 and count() == before + 2, errs2)
 
-    # 8) 单条编辑把键改重必须被拒；改回自己同键不误报
+    # 8) 单条编辑把键改重（同日期）必须被拒；改回自己同键不误报
     pid = c.execute('SELECT id FROM plan_items WHERE pipe_no=? AND supervisor=?',
                     ('A-002', '李四')).fetchone()[0]
-    _, errs3, _ = plan.update_item(c, pid, {'管段号': 'A-001', '主管': '张三'}, 'tester')
+    _, errs3, _ = plan.update_item(c, pid, {'管段号': 'A-001', '主管': '张三', '计划完成日期': '2026-12-20'}, 'tester')
     check('编辑改成他人键被拒', bool(errs3) and '已存在' in ''.join(errs3), errs3)
     _, errs4, _ = plan.update_item(c, pid, {'管段号': 'A-002', '主管': '李四',
                                             '项目号': 'P1'}, 'tester')
