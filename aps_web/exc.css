@@ -1325,3 +1325,136 @@ table.dm-table {
 .rule-proj-tags{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}
 .rule-proj-tag{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(22,93,255,.08);color:var(--blue,#165dff);border:1px solid rgba(22,93,255,.18);font-family:Menlo,Consolas,monospace}
 .rule-proj-empty{font-size:12px;color:var(--ink-3);padding:8px 12px;border:1px dashed var(--line);border-radius:6px;margin:6px 0}
+
+/* Scheme A Dual-Metric Matrix Cell (Single Project: Count + DI/Weight, No Middle Divider) */
+.dm-cell.dual-mode {
+  min-width: 96px;
+  align-items: stretch;
+  padding: 6px 7px;
+  gap: 2px;
+}
+.dm-a-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 5px;
+  font-family: var(--font-mono);
+  line-height: 1.15;
+}
+.dm-a-val { font-size: 11.5px; font-weight: 700; }
+.dm-a-pct { font-size: 10px; font-weight: 700; opacity: 0.9; }
+.dm-a-eng { margin-top: 4px; }
+.dm-a-eng .dm-a-val { font-size: 10.5px; font-weight: 600; }
+.dm-a-unit { font-size: 9px; opacity: 0.72; margin-left: 1px; font-weight: 500; }
+.dm-eng-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+.dm-eng-bar > i { display: block; height: 100%; border-radius: 99px; }
+.dm-a-eng.eng-ok { color: var(--green); }
+.dm-a-eng.eng-warn { color: var(--orange); }
+.dm-a-eng.eng-err { color: var(--red); }
+.dm-a-eng.eng-future { color: var(--blue); }
+.dm-a-eng.eng-na { color: var(--ink-4); }
+.dm-sum-eng {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  margin-top: 2px;
+}
+.plan-type-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+}
+.plan-type-tag.offshore { background: var(--cyan-soft); color: var(--cyan); }
+.plan-type-tag.merchant { background: var(--violet-soft); color: var(--violet); }
+
+/* Weekly Plan Decomposition Audit Cards */
+.plan-audit-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.plan-audit-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.plan-audit-card:hover { border-color: var(--blue); box-shadow: var(--shadow-xs); }
+.plan-audit-card.active { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-soft); }
+.plan-audit-card.has-miss { border-left: 3px solid var(--red); }
+.plan-audit-card.all-ok { border-left: 3px solid var(--green); }
+.plan-audit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.plan-audit-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--ink);
+}
+.plan-audit-nums {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.plan-audit-miss {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+.plan-audit-miss.bad { background: var(--red-soft); border-color: rgba(220, 38, 38, 0.25); }
+.plan-audit-miss.ok { background: var(--green-soft); border-color: rgba(5, 150, 105, 0.25); }
+.plan-miss-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.plan-miss-chip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--surface);
+  color: var(--red);
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
+/* Standalone Rules: Project Type Switch */
+.rule-type-switch {
+  display: inline-flex;
+  background: var(--bg-subtle);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+.rule-type-btn {
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--ink-3);
+  font-family: inherit;
+}
+.rule-type-btn.active.offshore { background: var(--cyan); color: #fff; }
+.rule-type-btn.active.merchant { background: var(--violet); color: #fff; }

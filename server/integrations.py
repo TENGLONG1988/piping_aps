@@ -205,13 +205,47 @@ def start_background_scheduler(db_fn, storage_fn, db_path_fn, stop_event):
     except ValueError:
         keep = 14
 
-    if backup_hours <= 0 and alert_min <= 0:
-        return None
+    def _maybe_run_thursday_audit():
+        from datetime import datetime as _dt
+        from server import plan as _plan
+        now_dt = _dt.now()
+        # 每周四 07:00（及之后当日内补跑一次，防重启漏跑）校验「上周五 ~ 本周四」周计划分解遗漏
+        if now_dt.weekday() != 3 or (now_dt.hour, now_dt.minute) < (7, 0):
+            return
+        cycle_start, cycle_end = _plan.fri_thu_cycle(now_dt.date())
+        c = None
+        try:
+            c = db_fn()
+            done = c.execute(
+                "SELECT 1 FROM weekly_audit_logs WHERE cycle_start=? AND cycle_end=? AND trigger_type='scheduled' LIMIT 1",
+                (cycle_start, cycle_end),
+            ).fetchone()
+            if done:
+                return
+            res = _plan.run_weekly_audit(c, ref_date=now_dt.date(), trigger_type='scheduled',
+                                         who='系统定时(周四07:00)', save=True)
+            print('[scheduler] 周四07:00周计划校验完成: %s~%s 应分解=%d 遗漏=%d' % (
+                cycle_start, cycle_end, res['total_weekly'], res['total_missing']), flush=True)
+            url = (os.environ.get('APS_WEBHOOK_URL') or '').strip()
+            if url and res['total_missing'] > 0:
+                lines = ['【周计划分解遗漏预警】周期 %s ~ %s（周四 07:00 自动校验）' % (cycle_start, cycle_end)]
+                for s in res['supervisors']:
+                    if s['missing_count'] > 0:
+                        lines.append('- %s：漏分解 %d / %d（覆盖率 %.1f%%）' % (
+                            s['supervisor'], s['missing_count'], s['weekly_count'], s['rate']))
+                dispatch_webhook(url, {'summary_text': '\n'.join(lines), 'weekly_audit': res},
+                                 os.environ.get('APS_WEBHOOK_TYPE') or 'auto')
+        except Exception as e:
+            print('[scheduler] 周四07:00周计划校验失败: %s' % e, flush=True)
+        finally:
+            if c is not None:
+                c.close()
 
     def _loop():
         last_bak = time.monotonic()
         last_alt = time.monotonic()
         while not stop_event.wait(30.0):
+            _maybe_run_thursday_audit()
             now_m = time.monotonic()
             if backup_hours > 0 and (now_m - last_bak) >= backup_hours * 3600.0:
                 last_bak = now_m

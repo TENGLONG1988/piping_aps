@@ -19,6 +19,14 @@ CAT1 = ['人', '机', '料', '法', '环', '测', '预警']
 IMPORT_REQUIRED = ['提出日期', '提出人', '管段号', '异常大类', '异常小类',
                    '异常描述', '主管', '要求完成日期']
 RULE_OWNER = '余振华'  # 填写规范维护人：导入被规范拦截时报错提示联系人
+PROJECT_TYPES = ('海工', '商船')  # 项目类型：海工按寸径统计、商船按重量统计
+
+
+def norm_project_type(v):
+    s = norm(v).lower()
+    if s in ('商船', 'merchant', 'ship', 'vessel', '重量'):
+        return '商船'
+    return '海工'
 F2K = dict(zip(FIELDS, COLS))
 LOCK = threading.Lock()
 
@@ -204,7 +212,8 @@ CREATE TABLE IF NOT EXISTS exceptions(
 CREATE TABLE IF NOT EXISTS exc_rules(
  cat1 TEXT NOT NULL, cat2 TEXT NOT NULL, PRIMARY KEY(cat1, cat2));
 CREATE TABLE IF NOT EXISTS project_rules(
- project_no TEXT PRIMARY KEY);
+ project_no TEXT PRIMARY KEY,
+ project_type TEXT NOT NULL DEFAULT '海工');
 CREATE TABLE IF NOT EXISTS exc_changes(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  batch TEXT NOT NULL, rec_id INTEGER NOT NULL, field TEXT NOT NULL,
@@ -215,6 +224,8 @@ CREATE INDEX IF NOT EXISTS idx_changes_rec ON exc_changes(rec_id);
     # 存量库补「项目」列：老数据该项目为空，不猜测、不回填（用户未给映射口径）
     if 'project' not in [r[1] for r in c.execute('PRAGMA table_info(exceptions)')]:
         c.execute('ALTER TABLE exceptions ADD COLUMN project TEXT')
+    if 'project_type' not in [r[1] for r in c.execute('PRAGMA table_info(project_rules)')]:
+        c.execute("ALTER TABLE project_rules ADD COLUMN project_type TEXT NOT NULL DEFAULT '海工'")
     c.commit()
     migrate_serial_dates(c)  # 幂等修复历史 Excel 日期序列号，启动时自动执行
 
@@ -268,6 +279,12 @@ def get_project_rules(c):
     return [r[0] for r in rows], True
 
 
+def get_project_types(c):
+    """返回 {project_no: '海工' | '商船'} 映射。"""
+    rows = c.execute('SELECT project_no, project_type FROM project_rules ORDER BY project_no').fetchall()
+    return {r[0]: norm_project_type(r[1]) for r in rows}
+
+
 def project_rule_errs(projects, proj_on, project_no):
     """项目号填写规范校验：规范启用且项目号非空时，必须在允许清单内。
     是否必填由各表 REQUIRED 管，此处只管「填就得填对」。"""
@@ -276,21 +293,35 @@ def project_rule_errs(projects, proj_on, project_no):
         return []
     if val in set(projects):
         return []
-    return ['项目号「%s」不在项目号填写规范内，请联系%s在填写设置中添加'
+    return ['项目号「%s」不在项目号填写规范内，请联系%s在「填写设置」中添加'
             % (val, RULE_OWNER)]
 
 
 def set_project_rules(c, projects):
-    """全量替换项目号填写规范。projects: [project_no, ...]。"""
+    """全量替换项目号填写规范。
+    兼容两种入参：
+    - ['F502HULL', 'S416-1']（缺省类型为海工，若库中原先已配置类型则保留）
+    - [{'project_no': 'F502HULL', 'project_type': '海工'}, ...] 或 [('S416-1', '商船'), ...]
+    """
+    existing_types = get_project_types(c)
     seen, clean = set(), []
     for x in (projects or []):
-        v = norm(x)
+        if isinstance(x, dict):
+            v = norm(x.get('project_no') or x.get('project') or x.get('name'))
+            raw_t = x.get('project_type') or x.get('type')
+            pt = norm_project_type(raw_t) if norm(raw_t) else existing_types.get(v, '海工')
+        elif isinstance(x, (list, tuple)) and len(x) >= 1:
+            v = norm(x[0])
+            pt = norm_project_type(x[1]) if len(x) >= 2 and norm(x[1]) else existing_types.get(v, '海工')
+        else:
+            v = norm(x)
+            pt = existing_types.get(v, '海工')
         if not v or v in seen:
             continue
         seen.add(v)
-        clean.append((v,))
+        clean.append((v, pt))
     c.execute('DELETE FROM project_rules')
-    c.executemany('INSERT INTO project_rules(project_no) VALUES(?)', clean)
+    c.executemany('INSERT INTO project_rules(project_no, project_type) VALUES(?,?)', clean)
     c.commit()
     return len(clean)
 

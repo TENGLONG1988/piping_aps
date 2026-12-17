@@ -5,8 +5,8 @@
 - 异常大类 / 异常小类 / 异常描述 复用 server/exc.py 的 CAT1 枚举与 exc_rules 填写规范；
 - 计划行填齐异常三项后自动转入同站 exceptions 表（幂等：同 plan_id 或同 管段号+解决人 更新而不重复创建）。
 """
-import io, time
-from datetime import date
+import io, json, time
+from datetime import date, datetime, timedelta
 from server import exc
 
 FIELDS = ['项目号', '管段号', '计划完成日期', '实际完成日期', '主管',
@@ -86,6 +86,41 @@ CREATE TABLE IF NOT EXISTS plan_items(
 CREATE INDEX IF NOT EXISTS idx_plan_key ON plan_items(project_no, pipe_no, plan_date);
 CREATE INDEX IF NOT EXISTS idx_plan_uniq ON plan_items(pipe_no, supervisor);
 CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_items(plan_date);
+CREATE TABLE IF NOT EXISTS weekly_plan_items(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_no TEXT NOT NULL,
+ cut_date TEXT DEFAULT '',
+ field_need_date TEXT DEFAULT '',
+ block_no TEXT DEFAULT '',
+ pipe_no TEXT NOT NULL,
+ pipe_dia TEXT DEFAULT '',
+ prefab_inch REAL,
+ weight_kg REAL,
+ pipe_class TEXT DEFAULT '',
+ material TEXT DEFAULT '',
+ spool_type TEXT DEFAULT '',
+ work_stage TEXT DEFAULT '',
+ tray_no TEXT DEFAULT '',
+ task_item TEXT DEFAULT '',
+ owner TEXT NOT NULL,
+ plan_date TEXT NOT NULL,
+ note TEXT DEFAULT '',
+ week_start TEXT DEFAULT '',
+ week_end TEXT DEFAULT '',
+ importer TEXT DEFAULT '',
+ imported_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_wp_key ON weekly_plan_items(project_no, pipe_no, task_item, owner);
+CREATE INDEX IF NOT EXISTS idx_wp_pipe ON weekly_plan_items(project_no, pipe_no);
+CREATE INDEX IF NOT EXISTS idx_wp_cycle ON weekly_plan_items(plan_date, owner);
+CREATE TABLE IF NOT EXISTS weekly_audit_logs(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ cycle_start TEXT NOT NULL,
+ cycle_end TEXT NOT NULL,
+ checked_at TEXT NOT NULL,
+ trigger_type TEXT DEFAULT 'manual',
+ checked_by TEXT DEFAULT '',
+ summary_json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_wa_cycle ON weekly_audit_logs(cycle_start, cycle_end, id);
 ''')
     c.commit()
 
@@ -97,10 +132,43 @@ def row_to_dict(r):
     return d
 
 
+def attach_engineering_qty(c, rows):
+    """从周计划按管段号匹配预制寸径（海工）与重量KG（商船）。
+    优先按 (project_no, pipe_no) 精确匹配，未命中时兜底按 pipe_no 匹配；
+    周计划同一管段多道工序去重取非空值（MAX），避免重复累加。"""
+    if not rows:
+        return rows
+    by_proj_pipe = {}
+    by_pipe = {}
+    for pno, pipe, inch, wt in c.execute(
+        'SELECT project_no, pipe_no, MAX(prefab_inch), MAX(weight_kg) '
+        'FROM weekly_plan_items GROUP BY project_no, pipe_no'
+    ).fetchall():
+        by_proj_pipe[(pno, pipe)] = (inch, wt)
+        prev = by_pipe.get(pipe)
+        if prev is None:
+            by_pipe[pipe] = (inch, wt)
+        else:
+            by_pipe[pipe] = (prev[0] if prev[0] is not None else inch,
+                             prev[1] if prev[1] is not None else wt)
+    for r in rows:
+        hit = by_proj_pipe.get((r.get('project_no'), r.get('pipe_no')))
+        if hit is None:
+            hit = by_pipe.get(r.get('pipe_no'))
+        if hit is not None:
+            r['prefab_inch'] = hit[0]
+            r['weight_kg'] = hit[1]
+        else:
+            r['prefab_inch'] = None
+            r['weight_kg'] = None
+    return rows
+
+
 def all_rows(c, q=''):
     rs = [row_to_dict(r) for r in c.execute(
         'SELECT ' + SEL + ' FROM plan_items ORDER BY plan_date DESC, id DESC'
     ).fetchall()]
+    attach_engineering_qty(c, rs)
     for i, r in enumerate(rs, start=1):
         r['seq'] = i
     if q:
@@ -506,8 +574,315 @@ def build_template_xlsx(c=None):
             for a in sorted(rules):
                 notes.append(['规范·%s' % a, '异常小类限：' + ' / '.join(sorted(rules[a]))])
         if proj_on or rule_on:
-            notes.append(['规范拦截', '不在上述规范内的项目号或分类组合无法导入；如需新增请联系%s在「异常管理 → 填写设置」中添加' % exc.RULE_OWNER])
+            notes.append(['规范拦截', '不在上述规范内的项目号或分类组合无法导入；如需新增请联系%s在「填写设置」中添加' % exc.RULE_OWNER])
     xml = exc.sheet_xml(head, [], XLSX_WIDTHS,
                         autofilter='A1:%s1' % chr(64 + len(head)), dvs=dvs)
     note = exc.sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 66})
     return exc.make_xlsx([('计划明细', xml), ('填写说明', note)])
+
+
+# ---------- 周计划导入与每周四 07:00 日计划分解遗漏校验 ----------
+WEEKLY_HEADERS = [
+    '序号', '项目号', '开料日期', '外场需求日期', '分段号/模块号', '管段号',
+    '管径', '预制寸径', '重量KG', '管道级别', '材质类别', '管段类型',
+    '作业阶段', '预制托盘号', '任务项', '责任人', '计划完成时间', '备注',
+]
+WEEKLY_ALIAS = {
+    '项目号': 'project_no', '项目': 'project_no',
+    '开料日期': 'cut_date',
+    '外场需求日期': 'field_need_date',
+    '分段号/模块号': 'block_no', '分段号': 'block_no', '模块号': 'block_no',
+    '管段号': 'pipe_no',
+    '管径': 'pipe_dia',
+    '预制寸径': 'prefab_inch', '预制吋径': 'prefab_inch', '寸径': 'prefab_inch', '吋径': 'prefab_inch',
+    '重量KG': 'weight_kg', '重量(KG)': 'weight_kg', '重量kg': 'weight_kg', '重量': 'weight_kg',
+    '管道级别': 'pipe_class',
+    '材质类别': 'material',
+    '管段类型': 'spool_type',
+    '作业阶段': 'work_stage',
+    '预制托盘号': 'tray_no',
+    '任务项': 'task_item',
+    '责任人': 'owner', '主管': 'owner',
+    '计划完成时间': 'plan_date', '计划完成日期': 'plan_date',
+    '备注': 'note',
+}
+
+
+def fri_thu_cycle(ref_date=None):
+    """返回包含 ref_date 的「周五 ~ 下周四」7 天周期 (week_start, week_end)。
+    例如：周四 2026-12-17 属于上周五 2026-12-11 ~ 本周四 2026-12-17；
+    周五 2026-12-18 属于本周五 2026-12-18 ~ 下周四 2026-12-24。"""
+    if ref_date is None or ref_date == '':
+        d = date.today()
+    elif isinstance(ref_date, datetime):
+        d = ref_date.date()
+    elif isinstance(ref_date, date):
+        d = ref_date
+    else:
+        s = _parse_weekly_date(ref_date)
+        d = date.fromisoformat(s) if s else date.today()
+    days_since_fri = (d.weekday() - 4) % 7
+    start = d - timedelta(days=days_since_fri)
+    end = start + timedelta(days=6)
+    return start.isoformat(), end.isoformat()
+
+
+def _parse_weekly_date(v):
+    """兼容 datetime/date、标准日期字符串及 Excel 序列号（如 46374）。"""
+    if v is None:
+        return ''
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        iv = int(round(v))
+        if 35000 <= iv <= 70000:
+            return (date(1899, 12, 30) + timedelta(days=iv)).isoformat()
+    s = norm(v)
+    if not s or s.upper() in ('NA', 'N/A', 'NONE', '-'):
+        return ''
+    if s.isdigit():
+        iv = int(s)
+        if 35000 <= iv <= 70000:
+            return (date(1899, 12, 30) + timedelta(days=iv)).isoformat()
+    d10 = exc.date10(s)
+    return d10 or ''
+
+
+def _parse_float(v):
+    if v is None:
+        return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    s = norm(v)
+    if not s or s.upper() in ('NA', 'N/A', 'NONE', '-'):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def parse_weekly_xlsx(data):
+    """解析车间双周/周滚动计划 Excel（18 列标准表头），兼容 Excel 日期序列号。"""
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        ws = wb.active
+        it = ws.iter_rows(values_only=True)
+        head = [norm(x) for x in next(it, ())]
+        col_map = []
+        for idx, h in enumerate(head):
+            k = WEEKLY_ALIAS.get(h)
+            if k:
+                col_map.append((idx, k))
+        if not any(k == 'pipe_no' for _, k in col_map):
+            raise ValueError('未识别到「管段号」表头，请确认上传的是周滚动计划 Excel')
+        recs = []
+        for r in it:
+            rec = {}
+            for idx, k in col_map:
+                v = r[idx] if idx < len(r) else None
+                if k in ('cut_date', 'field_need_date', 'plan_date'):
+                    rec[k] = _parse_weekly_date(v)
+                elif k in ('prefab_inch', 'weight_kg'):
+                    rec[k] = _parse_float(v)
+                else:
+                    sv = norm(v)
+                    rec[k] = '' if sv.upper() in ('NA', 'NONE') else sv
+            if any(rec.get(k) for k in ('project_no', 'pipe_no', 'owner')):
+                recs.append(rec)
+        return head, recs
+    finally:
+        wb.close()
+
+
+def import_weekly_items(c, recs, who=''):
+    """幂等导入周计划（按 project_no + pipe_no + task_item + owner 更新或新增）。"""
+    added, updated, fail = 0, 0, []
+    missing_inch, missing_weight = 0, 0
+    cycles = set()
+    ts = now()
+    for i, rec in enumerate(recs, start=1):
+        pno = norm(rec.get('project_no'))
+        pipe = norm(rec.get('pipe_no'))
+        owner = norm(rec.get('owner'))
+        pdate = _parse_weekly_date(rec.get('plan_date'))
+        task_item = norm(rec.get('task_item'))
+        errs = []
+        if not pno:
+            errs.append('项目号不能为空')
+        if not pipe:
+            errs.append('管段号不能为空')
+        if not owner:
+            errs.append('责任人不能为空')
+        if not pdate:
+            errs.append('计划完成时间不能为空或格式无效')
+        if errs:
+            fail.append({'row': i, 'pipe_no': pipe, 'errs': errs})
+            continue
+        ws, we = fri_thu_cycle(pdate)
+        cycles.add((ws, we))
+        inch = _parse_float(rec.get('prefab_inch'))
+        wt = _parse_float(rec.get('weight_kg'))
+        if inch is None:
+            missing_inch += 1
+        if wt is None:
+            missing_weight += 1
+        hit = c.execute(
+            'SELECT id FROM weekly_plan_items WHERE project_no=? AND pipe_no=? AND task_item=? AND owner=?',
+            (pno, pipe, task_item, owner),
+        ).fetchone()
+        vals = (
+            norm(rec.get('cut_date')), norm(rec.get('field_need_date')), norm(rec.get('block_no')),
+            norm(rec.get('pipe_dia')), inch, wt,
+            norm(rec.get('pipe_class')), norm(rec.get('material')), norm(rec.get('spool_type')),
+            norm(rec.get('work_stage')), norm(rec.get('tray_no')), pdate, norm(rec.get('note')),
+            ws, we, who, ts,
+        )
+        if hit:
+            c.execute(
+                'UPDATE weekly_plan_items SET cut_date=?, field_need_date=?, block_no=?, '
+                'pipe_dia=?, prefab_inch=?, weight_kg=?, pipe_class=?, material=?, spool_type=?, '
+                'work_stage=?, tray_no=?, plan_date=?, note=?, week_start=?, week_end=?, '
+                'importer=?, imported_at=? WHERE id=?',
+                vals + (hit[0],),
+            )
+            updated += 1
+        else:
+            c.execute(
+                'INSERT INTO weekly_plan_items('
+                'project_no, pipe_no, task_item, owner, '
+                'cut_date, field_need_date, block_no, pipe_dia, prefab_inch, weight_kg, '
+                'pipe_class, material, spool_type, work_stage, tray_no, plan_date, note, '
+                'week_start, week_end, importer, imported_at) '
+                'VALUES(' + ','.join('?' * 21) + ')',
+                (pno, pipe, task_item, owner) + vals,
+            )
+            added += 1
+    c.commit()
+    return {
+        'total': len(recs),
+        'added': added,
+        'updated': updated,
+        'missing_inch': missing_inch,
+        'missing_weight': missing_weight,
+        'cycles': [{'start': a, 'end': b} for a, b in sorted(cycles)],
+        'failed': fail[:50],
+        'failed_count': len(fail),
+    }
+
+
+def run_weekly_audit(c, ref_date=None, trigger_type='manual', who='', save=True):
+    """按「上周五 ~ 本周四」周期校验每位主管日计划分解是否有遗漏。
+    比对键：(管段号, 责任人 ↔ 主管)。
+    周计划内同一 (管段号, 责任人) 若多条去重合并，与 plan_items 唯一键同口径。"""
+    cycle_start, cycle_end = fri_thu_cycle(ref_date)
+    w_rows = c.execute(
+        'SELECT project_no, pipe_no, task_item, owner, plan_date, prefab_inch, weight_kg '
+        'FROM weekly_plan_items WHERE plan_date>=? AND plan_date<=? '
+        'ORDER BY owner, plan_date, project_no, pipe_no',
+        (cycle_start, cycle_end),
+    ).fetchall()
+    # 日计划已分解的 (管段号, 主管) 集合
+    day_keys = set(
+        (norm(r[0]), norm(r[1]))
+        for r in c.execute('SELECT pipe_no, supervisor FROM plan_items').fetchall()
+    )
+    by_owner = {}
+    seen_key = set()
+    for pno, pipe, task_item, owner, pdate, inch, wt in w_rows:
+        owner = norm(owner) or '未指派'
+        pipe = norm(pipe)
+        k = (pipe, owner)
+        if k in seen_key:
+            continue
+        seen_key.add(k)
+        slot = by_owner.setdefault(owner, {
+            'supervisor': owner,
+            'task_items': set(),
+            'weekly_count': 0,
+            'decomposed_count': 0,
+            'missing_count': 0,
+            'missing_items': [],
+        })
+        if task_item:
+            slot['task_items'].add(task_item)
+        slot['weekly_count'] += 1
+        if k in day_keys:
+            slot['decomposed_count'] += 1
+        else:
+            slot['missing_count'] += 1
+            slot['missing_items'].append({
+                'project_no': pno,
+                'pipe_no': pipe,
+                'task_item': task_item,
+                'plan_date': pdate,
+                'prefab_inch': inch,
+                'weight_kg': wt,
+            })
+
+    supervisors = []
+    tot_w, tot_d, tot_m = 0, 0, 0
+    for owner in sorted(by_owner, key=lambda o: (-by_owner[o]['missing_count'], -by_owner[o]['weekly_count'], o)):
+        s = by_owner[owner]
+        wc, dc, mc = s['weekly_count'], s['decomposed_count'], s['missing_count']
+        tot_w += wc
+        tot_d += dc
+        tot_m += mc
+        supervisors.append({
+            'supervisor': owner,
+            'task_label': ' / '.join(sorted(s['task_items'])),
+            'weekly_count': wc,
+            'decomposed_count': dc,
+            'missing_count': mc,
+            'rate': round(dc / wc * 100, 1) if wc else 100.0,
+            'missing_items': s['missing_items'],
+        })
+
+    checked_at = now()
+    result = {
+        'cycle_start': cycle_start,
+        'cycle_end': cycle_end,
+        'checked_at': checked_at,
+        'trigger_type': trigger_type,
+        'checked_by': who,
+        'total_weekly': tot_w,
+        'total_decomposed': tot_d,
+        'total_missing': tot_m,
+        'overall_rate': round(tot_d / tot_w * 100, 1) if tot_w else 100.0,
+        'supervisors': supervisors,
+    }
+    if save:
+        c.execute(
+            'INSERT INTO weekly_audit_logs(cycle_start, cycle_end, checked_at, trigger_type, checked_by, summary_json) '
+            'VALUES(?,?,?,?,?,?)',
+            (cycle_start, cycle_end, checked_at, trigger_type, who, json.dumps(result, ensure_ascii=False)),
+        )
+        c.commit()
+    return result
+
+
+def get_weekly_audit(c, ref_date=None):
+    """获取指定日期所在「周五~下周四」周期的校验结果：优先返回最近一次落库快照，并附带当前实时周计划总数。"""
+    cycle_start, cycle_end = fri_thu_cycle(ref_date)
+    weekly_total_all = c.execute('SELECT COUNT(*) FROM weekly_plan_items').fetchone()[0]
+    row = c.execute(
+        'SELECT summary_json FROM weekly_audit_logs WHERE cycle_start=? AND cycle_end=? ORDER BY id DESC LIMIT 1',
+        (cycle_start, cycle_end),
+    ).fetchone()
+    if row:
+        try:
+            data = json.loads(row[0])
+            data['has_weekly_data'] = weekly_total_all > 0
+            data['weekly_total_all'] = weekly_total_all
+            data['from_snapshot'] = True
+            return data
+        except Exception:
+            pass
+    live = run_weekly_audit(c, ref_date=ref_date, trigger_type='live', who='', save=False)
+    live['has_weekly_data'] = weekly_total_all > 0
+    live['weekly_total_all'] = weekly_total_all
+    live['from_snapshot'] = False
+    return live
