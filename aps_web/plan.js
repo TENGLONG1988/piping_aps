@@ -1,4 +1,4 @@
-/* ---------- 计划管理页：2 级（计划看板 + 计划明细）----------
+/* ---------- 计划管理页：2 级（计划看板 + 日计划明细）----------
    接口统一走 /api/plan/*；异常大类/小类/描述与异常管理（/api/exc/rules）同源校验，
    三项填齐保存/导入后自动幂等转入同站「异常明细」闭环管理。 */
 const PLAN = (function () {
@@ -18,7 +18,7 @@ const PLAN = (function () {
     { k: 'pipe_no', n: '管段号' },
     { k: 'plan_date', n: '计划完成日期', type: 'date' },
     { k: 'actual_date', n: '实际完成日期', type: 'date' },
-    { k: 'supervisor', n: '主管' },
+    { k: 'supervisor', n: '工程师' },
     { k: 'cat1', n: '异常大类', type: 'cat1' },
     { k: 'cat2', n: '异常小类', type: 'cat2' },
     { k: 'descr', n: '异常描述' },
@@ -46,6 +46,12 @@ const PLAN = (function () {
     report: null,
     audit: null,
     auditSup: '',
+    weeklyRows: [],
+    weeklyData: null,
+    weeklyStatus: 'all',
+    weeklyCycle: 'current',
+    weeklyOwner: '',
+    weeklyQ: '',
     inited: false
   };
 
@@ -91,7 +97,7 @@ const PLAN = (function () {
       n.classList.toggle('active', n.dataset.planView === ST.view));
     document.querySelectorAll('#app-plan .view').forEach(s =>
       s.classList.toggle('active', s.id === 'plan-view-' + ST.view));
-    const titles = { board: '计划看板', detail: '计划明细' };
+    const titles = { board: '计划看板', detail: '日计划明细', weekly: '周计划明细' };
     const title = titles[ST.view] || ST.view;
     const t = $('planViewTitle');
     if (t) t.textContent = title;
@@ -101,12 +107,13 @@ const PLAN = (function () {
     if (bf) bf.style.display = ST.view === 'board' ? 'flex' : 'none';
     if (ST.view === 'board') renderBoard();
     if (ST.view === 'detail') renderGrid();
+    if (ST.view === 'weekly') { loadWeeklyRows().then(renderWeeklyGrid); }
   }
 
   function applyPerm() {
     const canEdit = perm('plan_edit');
     const canDel = perm('plan_delete');
-    ['planBtnNew', 'planBtnUpload', 'planBtnWeeklyUpload', 'planBtnWeeklyUploadBoard', 'planBtnAuditRun', 'planBtnImport', 'planBtnComplete'].forEach(id => {
+    ['planBtnNew', 'planBtnUpload', 'planBtnWeeklyUpload', 'planBtnAuditRun', 'planBtnImport', 'planBtnComplete'].forEach(id => {
       const b = $(id);
       if (b) b.style.display = canEdit ? '' : 'none';
     });
@@ -130,6 +137,7 @@ const PLAN = (function () {
     }
     applyPerm();
     if (ST.view === 'board') renderBoard();
+    else if (ST.view === 'weekly') { await loadWeeklyRows(); renderWeeklyGrid(); }
     else renderGrid();
   }
 
@@ -163,7 +171,7 @@ const PLAN = (function () {
     });
   }
 
-  /* ---------- 计划看板（从第一性原理设计：达成率、主管堆积、14天趋势、项目进度、异常归因、逾期焦点） ---------- */
+  /* ---------- 计划看板（从第一性原理设计：达成率、工程师堆积、14天趋势、项目进度、异常归因、逾期焦点） ---------- */
   const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
   const COL_LABELS = {
     project_no: '项目号', pipe_no: '管段号', plan_date: '计划完成日期',
@@ -217,7 +225,7 @@ const PLAN = (function () {
     const sups = [...new Set(ST.rows.map(r => r.supervisor).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh'));
     pSel.innerHTML = '<option value="">全部项目</option>' + projs.map(p =>
       '<option value="' + esc(p) + '"' + (p === ST.boardProj ? ' selected' : '') + '>' + esc(p) + '</option>').join('');
-    sSel.innerHTML = '<option value="">全部主管</option>' + sups.map(s =>
+    sSel.innerHTML = '<option value="">全部工程师</option>' + sups.map(s =>
       '<option value="' + esc(s) + '"' + (s === ST.boardSup ? ' selected' : '') + '>' + esc(s) + '</option>').join('');
   }
 
@@ -286,7 +294,7 @@ const PLAN = (function () {
       ? rows.filter(r => r.project_no === ST.matrixProj)
       : rows;
 
-    // 1. Hero: 每日 × 主管日计划完成矩阵（含次日列；单项目按海工=寸径/商船=重量展示方案A双指标，无中间细线）
+    // 1. Hero: 每日 × 工程师日计划完成矩阵（含次日列；单项目按海工=寸径/商船=重量展示方案A双指标，无中间细线）
     const isSingleProj = !!activeMatrixProj;
     const projType = isSingleProj ? ((ST.meta.project_types && ST.meta.project_types[activeMatrixProj]) || '海工') : '';
     const isMerchant = projType === '商船';
@@ -354,16 +362,16 @@ const PLAN = (function () {
       const scopeLabel = activeMatrixProj
         ? ('项目 ' + activeMatrixProj + '（' + projType + ' · ' + engLabel + '按管段号匹配周计划）')
         : '全部项目合计';
-      mSub.textContent = scopeLabel + ' · 含次日计划列 · 点击任意单元格直达该主管当日计划明细';
+      mSub.textContent = scopeLabel + ' · 含次日计划列 · 点击任意单元格直达该工程师当日计划明细';
     }
 
     const matrixEl = $('planDailyMatrix');
     if (matrixEl) {
       if (!matrixSups.length) {
-        matrixEl.innerHTML = '<div class="empty">暂无计划数据，可在「计划明细」新增或导入 Excel</div>';
+        matrixEl.innerHTML = '<div class="empty">暂无计划数据，可在「日计划明细」新增或导入 Excel</div>';
       } else {
         const colCls = d => d.isToday ? 'dm-today-col' : (d.isTomorrow ? 'dm-tomorrow-col' : '');
-        const thead = '<thead><tr><th class="dm-sticky-l">主管</th>' +
+        const thead = '<thead><tr><th class="dm-sticky-l">工程师</th>' +
           matrixDays.map(d => '<th class="' + colCls(d) + '">' +
             '<span class="dm-day-main">' + d.mmdd + '</span>' +
             '<span class="dm-day-sub">' + (d.isToday ? '今日' : (d.isTomorrow ? '次日' : d.wd)) + '</span></th>').join('') +
@@ -457,7 +465,7 @@ const PLAN = (function () {
         }));
       }
       const mSum = $('planMatrixSum');
-      if (mSum) mSum.textContent = matrixSups.length + ' 位主管 · ' + matrixDays[0].iso + ' 至 ' + matrixDays[matrixDays.length - 1].iso;
+      if (mSum) mSum.textContent = matrixSups.length + ' 位工程师 · ' + matrixDays[0].iso + ' 至 ' + matrixDays[matrixDays.length - 1].iso;
     }
 
     // 趋势图按全部筛选范围 rows 计算近 N 天（不含次日）
@@ -494,7 +502,7 @@ const PLAN = (function () {
     const sumP = planned.reduce((a, b) => a + b, 0), sumD = doneOnDay.reduce((a, b) => a + b, 0);
     $('planTrendSum').textContent = ST.boardDays + ' 天计划 ' + sumP + ' / 已完成 ' + sumD + (sumP ? '（' + (sumD / sumP * 100).toFixed(1) + '%）' : '');
 
-    // 3. 各主管履约负荷排行（统一横向堆积条）
+    // 3. 各工程师履约负荷排行（统一横向堆积条）
     const bySup = {};
     rows.forEach(r => {
       const k = r.supervisor || '未指派';
@@ -527,7 +535,7 @@ const PLAN = (function () {
     }));
     $('planLegendSup').innerHTML = segOrder.map(k =>
       '<span><i style="background:' + supColors[k] + '"></i>' + k + '</span>').join('');
-    $('planSupSum').textContent = sups.length + ' 位主管 · 点击行下钻明细';
+    $('planSupSum').textContent = sups.length + ' 位工程师 · 点击行下钻明细';
 
     // 4. 各项目号交付进度（支持下钻）
     const byProj = {};
@@ -591,7 +599,7 @@ const PLAN = (function () {
     const myName = ((mv && mv.name) || '').trim();
     const mineOrAdmin = r => isAdmin || (myName && (r.supervisor || '').trim() === myName);
     $('planFocusList').innerHTML = focus.length
-      ? '<div class="table-wrap"><table><thead><tr><th>项目号</th><th>管段号</th><th>计划完成日期</th><th>主管</th><th>状态</th><th>偏差</th><th>异常归因</th><th>操作</th></tr></thead><tbody>' +
+      ? '<div class="table-wrap"><table><thead><tr><th>项目号</th><th>管段号</th><th>计划完成日期</th><th>工程师</th><th>状态</th><th>偏差</th><th>异常归因</th><th>操作</th></tr></thead><tbody>' +
         focus.slice(0, 20).map(r => '<tr>' +
           '<td><b>' + esc(r.project_no) + '</b></td>' +
           '<td>' + esc(r.pipe_no) + '</td>' +
@@ -602,7 +610,7 @@ const PLAN = (function () {
           '<td>' + (r.cat1 ? esc(r.cat1 + ' / ' + r.cat2) + (r.exc_id ? ' <button class="plan-exc-link" data-jump-exc="' + esc(r.pipe_no) + '">异常 #' + r.exc_id + '</button>' : '') : '<span style="color:var(--ink-4)">未填异常</span>') + '</td>' +
           '<td>' + (!canEdit ? '<span class="ro-tag">只读</span>'
             : (mineOrAdmin(r) ? '<button class="btn btn-primary" style="padding:2px 8px" data-quick-done="' + r.id + '">✓ 今日完工</button>'
-              : '<span class="ro-tag" title="该计划主管是「' + esc(r.supervisor || '空') + '」，不是你；由本人处理或管理员代处理">他人待办</span>')) + '</td>' +
+              : '<span class="ro-tag" title="该计划工程师是「' + esc(r.supervisor || '空') + '」，不是你；由本人处理或管理员代处理">他人待办</span>')) + '</td>' +
         '</tr>').join('') + '</tbody></table></div>'
       : '<div class="empty">当前没有逾期未完或今日到期的待处理管段</div>';
 
@@ -613,34 +621,37 @@ const PLAN = (function () {
 
   function renderWeeklyAudit() {
     const cardsEl = $('planAuditCards');
-    const missEl = $('planAuditMissBox');
     const subEl = $('planAuditCycleSub');
     const metaEl = $('planAuditMeta');
     if (!cardsEl) return;
     const a = ST.audit;
     if (!a || !a.has_weekly_data) {
-      if (subEl) subEl.textContent = '周期：上周五 ~ 本周四 · 每周四 07:00 自动校验主管日计划是否遗漏';
+      if (subEl) subEl.textContent = '周期：上周五 ~ 本周四 · 每周四 07:00 自动校验工程师日计划是否遗漏 · 点击卡片下钻周计划明细';
       if (metaEl) metaEl.textContent = '尚未导入周计划';
-      cardsEl.innerHTML = '<div class="empty">暂未导入周滚动计划，点击右上角「导入周计划」上传 Excel 后即可自动校验主管日计划分解覆盖率与匹配寸径/重量。</div>';
-      if (missEl) missEl.style.display = 'none';
+      cardsEl.innerHTML = '<div class="empty">暂未导入周滚动计划，请前往「<a href="javascript:void(0)" id="planGotoWeeklyEmpty" style="color:var(--blue);font-weight:600">周计划明细</a>」导入 Excel 后自动校验分解覆盖率。</div>';
+      const lnk = $('planGotoWeeklyEmpty');
+      if (lnk) lnk.addEventListener('click', () => switchView('weekly'));
       return;
     }
     const trigLabel = a.trigger_type === 'scheduled' ? '周四07:00自动' : (a.trigger_type === 'import' ? '导入触发' : (a.trigger_type === 'manual' ? '手动校验' : '实时'));
-    if (subEl) subEl.textContent = '周期：' + a.cycle_start + '（上周五）~ ' + a.cycle_end + '（本周四）· 每周四 07:00 自动校验 · 点击主管卡片查看漏分解管段';
-    if (metaEl) metaEl.textContent = '上次校验：' + (a.checked_at || '').slice(5, 16) + '（' + trigLabel + '）· 总漏分解 ' + (a.total_missing || 0) + ' / ' + (a.total_weekly || 0);
+    const cycKey = (a.cycle_start && a.cycle_end) ? (a.cycle_start + '~' + a.cycle_end) : 'current';
+    if (subEl) subEl.textContent = '周期：' + a.cycle_start + '（上周五）~ ' + a.cycle_end + '（本周四）· 每周四 07:00 自动校验 · 点击工程师卡片下钻周计划明细（遗漏筛选）';
+    if (metaEl) {
+      const missCnt = a.total_missing || 0;
+      metaEl.innerHTML = '上次校验：' + esc((a.checked_at || '').slice(5, 16)) + '（' + esc(trigLabel) + '）· 总漏分解 ' +
+        (missCnt > 0
+          ? '<a href="javascript:void(0)" id="planAuditAllMissLink" style="color:var(--red);font-weight:600;text-decoration:underline">' + missCnt + ' / ' + (a.total_weekly || 0) + '</a>'
+          : (missCnt + ' / ' + (a.total_weekly || 0)));
+      const allLink = $('planAuditAllMissLink');
+      if (allLink) allLink.addEventListener('click', () => openWeekly({ owner: '', status: 'missing', cycle: cycKey }));
+    }
     const sups = a.supervisors || [];
     if (!sups.length) {
       cardsEl.innerHTML = '<div class="empty">本周期（' + esc(a.cycle_start) + ' ~ ' + esc(a.cycle_end) + '）周计划暂无任务项（库中已导入周计划共 ' + (a.weekly_total_all || 0) + ' 条）。</div>';
-      if (missEl) missEl.style.display = 'none';
       return;
     }
-    if (!ST.auditSup || !sups.some(s => s.supervisor === ST.auditSup)) {
-      const firstMiss = sups.find(s => s.missing_count > 0);
-      ST.auditSup = firstMiss ? firstMiss.supervisor : sups[0].supervisor;
-    }
-    cardsEl.innerHTML = sups.map(s => {
-      const isAct = s.supervisor === ST.auditSup;
-      return '<div class="plan-audit-card ' + (s.missing_count > 0 ? 'has-miss' : 'all-ok') + (isAct ? ' active' : '') + '" data-audit-sup="' + esc(s.supervisor) + '">' +
+    cardsEl.innerHTML = sups.map(s =>
+      '<div class="plan-audit-card ' + (s.missing_count > 0 ? 'has-miss' : 'all-ok') + '" data-audit-sup="' + esc(s.supervisor) + '" data-audit-miss="' + (s.missing_count || 0) + '" title="点击下钻「周计划明细」查看' + (s.missing_count > 0 ? '遗漏项' : '全部任务') + '">' +
         '<div class="plan-audit-top">' +
           '<span class="plan-audit-name"><span class="dm-avatar">' + esc(s.supervisor.slice(0, 1)) + '</span>' + esc(s.supervisor) + '</span>' +
           (s.missing_count > 0
@@ -648,32 +659,163 @@ const PLAN = (function () {
             : '<span class="plan-status ok">全部分解</span>') +
         '</div>' +
         '<div class="plan-audit-nums"><span>周计划 ' + s.weekly_count + '</span><span>已分解 ' + s.decomposed_count + '</span><span>' + s.rate + '%</span></div>' +
-      '</div>';
-    }).join('');
+      '</div>'
+    ).join('');
     cardsEl.querySelectorAll('[data-audit-sup]').forEach(el => el.addEventListener('click', () => {
-      ST.auditSup = el.dataset.auditSup;
-      renderWeeklyAudit();
+      const ow = el.dataset.auditSup;
+      const mc = Number(el.dataset.auditMiss) || 0;
+      openWeekly({ owner: ow, status: mc > 0 ? 'missing' : 'all', cycle: cycKey });
     }));
+  }
 
-    if (missEl) {
-      const cur = sups.find(s => s.supervisor === ST.auditSup);
-      if (!cur) { missEl.style.display = 'none'; return; }
-      missEl.style.display = 'block';
-      if (!cur.missing_count) {
-        missEl.className = 'plan-audit-miss ok';
-        missEl.innerHTML = '<b>' + esc(cur.supervisor) + '</b>' + (cur.task_label ? '（' + esc(cur.task_label) + '）' : '') +
-          '：本周期（' + esc(a.cycle_start) + ' ~ ' + esc(a.cycle_end) + '）周计划 <b>' + cur.weekly_count + '</b> 条已 100% 分解至日计划，无遗漏。';
+  /* ---------- 周计划明细（导入入口 + 周期/工程师/遗漏筛选） ---------- */
+  function openWeekly(opts) {
+    const o = opts || {};
+    if (o.cycle !== undefined) ST.weeklyCycle = o.cycle || 'current';
+    if (o.owner !== undefined) ST.weeklyOwner = o.owner || '';
+    if (o.status !== undefined) ST.weeklyStatus = o.status || 'all';
+    if (o.q !== undefined) {
+      ST.weeklyQ = o.q || '';
+      const qi = $('planWeeklyQ');
+      if (qi) qi.value = ST.weeklyQ;
+    }
+    if (typeof EXC !== 'undefined' && EXC.switchPage) EXC.switchPage('plan');
+    switchView('weekly');
+  }
+
+  async function loadWeeklyRows() {
+    if (!ST.cloud) {
+      ST.weeklyData = { rows: [], total: 0, decomposed_count: 0, missing_count: 0, cycles: [], owners: [], active_cycle: 'current' };
+      ST.weeklyRows = [];
+      return;
+    }
+    const qs = new URLSearchParams({
+      q: ST.weeklyQ || '',
+      cycle: ST.weeklyCycle || 'current',
+      status: ST.weeklyStatus || 'all',
+      owner: ST.weeklyOwner || '',
+    });
+    try {
+      const j = await api('weekly_list?' + qs.toString());
+      ST.weeklyData = j;
+      ST.weeklyRows = j.rows || [];
+    } catch (e) {
+      toast('加载周计划明细失败：' + e.message, true);
+    }
+  }
+
+  function renderWeeklyGrid() {
+    const d = ST.weeklyData || { rows: [], total: 0, decomposed_count: 0, missing_count: 0, cycles: [], owners: [] };
+    // 状态胶囊
+    const pillHost = $('planWeeklyStatusPills');
+    if (pillHost) {
+      const pills = [
+        { k: 'all', n: '全部', c: d.total || 0 },
+        { k: 'missing', n: '漏分解', c: d.missing_count || 0 },
+        { k: 'decomposed', n: '已分解', c: d.decomposed_count || 0 },
+      ];
+      pillHost.innerHTML = pills.map(x =>
+        '<button type="button" class="gantt-pill' + (ST.weeklyStatus === x.k ? ' active' : '') + '" data-wpill="' + x.k + '">' +
+        esc(x.n) + ' <span class="pill-cnt">' + x.c + '</span></button>'
+      ).join('');
+      pillHost.querySelectorAll('[data-wpill]').forEach(b => b.addEventListener('click', () => {
+        ST.weeklyStatus = b.dataset.wpill;
+        loadWeeklyRows().then(renderWeeklyGrid);
+      }));
+    }
+    // 周期下拉
+    const cSel = $('planWeeklyCycle');
+    if (cSel) {
+      const cycs = d.cycles || [];
+      let opts = '<option value="current">当前周期（' + esc((d.current_cycle || '').replace('~', ' ~ ')) + '）</option>';
+      cycs.forEach(c => {
+        const val = c.start + '~' + c.end;
+        if (val !== d.current_cycle) {
+          opts += '<option value="' + esc(val) + '">' + esc(c.label) + '</option>';
+        }
+      });
+      opts += '<option value="all">全部周期</option>';
+      cSel.innerHTML = opts;
+      cSel.value = (ST.weeklyCycle === d.current_cycle) ? 'current' : ST.weeklyCycle;
+      if (!cSel.value) cSel.value = 'current';
+    }
+    // 工程师下拉
+    const oSel = $('planWeeklyOwner');
+    if (oSel) {
+      const owners = d.owners || [];
+      oSel.innerHTML = '<option value="">全部工程师</option>' + owners.map(o =>
+        '<option value="' + esc(o) + '">' + esc(o) + '</option>'
+      ).join('');
+      oSel.value = ST.weeklyOwner || '';
+    }
+    // 当前筛选条（下钻可见，支持一键清空）
+    const fBar = $('planWeeklyActiveFilters');
+    if (fBar) {
+      const chips = [];
+      if (ST.weeklyStatus === 'missing') chips.push('<span class="af-chip">分解状态：漏分解 <button type="button" data-wclr="status">×</button></span>');
+      if (ST.weeklyStatus === 'decomposed') chips.push('<span class="af-chip">分解状态：已分解 <button type="button" data-wclr="status">×</button></span>');
+      if (ST.weeklyOwner) chips.push('<span class="af-chip">工程师：' + esc(ST.weeklyOwner) + ' <button type="button" data-wclr="owner">×</button></span>');
+      if (ST.weeklyQ) chips.push('<span class="af-chip">关键词：' + esc(ST.weeklyQ) + ' <button type="button" data-wclr="q">×</button></span>');
+      if (chips.length) {
+        fBar.style.display = 'flex';
+        fBar.innerHTML = '<span style="font-size:12px;color:var(--ink-3)">当前筛选：</span>' + chips.join('') +
+          '<button type="button" class="btn" style="padding:2px 8px;font-size:11.5px;margin-left:auto" id="planWeeklyClrAll">清除筛选</button>';
+        fBar.querySelectorAll('[data-wclr]').forEach(btn => btn.addEventListener('click', () => {
+          const k = btn.dataset.wclr;
+          if (k === 'status') ST.weeklyStatus = 'all';
+          if (k === 'owner') ST.weeklyOwner = '';
+          if (k === 'q') { ST.weeklyQ = ''; const qi = $('planWeeklyQ'); if (qi) qi.value = ''; }
+          loadWeeklyRows().then(renderWeeklyGrid);
+        }));
+        const clr = $('planWeeklyClrAll');
+        if (clr) clr.addEventListener('click', () => {
+          ST.weeklyStatus = 'all'; ST.weeklyOwner = ''; ST.weeklyQ = '';
+          const qi = $('planWeeklyQ'); if (qi) qi.value = '';
+          loadWeeklyRows().then(renderWeeklyGrid);
+        });
       } else {
-        const list = cur.missing_items || [];
-        const shown = list.slice(0, 60);
-        missEl.className = 'plan-audit-miss bad';
-        missEl.innerHTML = '<div><b>' + esc(cur.supervisor) + '</b>' + (cur.task_label ? '（' + esc(cur.task_label) + '）' : '') +
-          '在本周期有 <b>' + cur.missing_count + '</b> 条周计划管段尚未分解到日计划' +
-          (list.length > shown.length ? ('（仅展示前 ' + shown.length + ' 条）') : '') + '：</div>' +
-          '<div class="plan-miss-chips">' + shown.map(m =>
-            '<span class="plan-miss-chip" title="' + esc(m.project_no + ' · ' + (m.task_item || '') + ' · 计划 ' + m.plan_date) + '">' +
-            esc(m.pipe_no) + ' (' + esc((m.plan_date || '').slice(5)) + ')</span>').join('') + '</div>';
+        fBar.style.display = 'none';
+        fBar.innerHTML = '';
       }
+    }
+    // 表格
+    const tbl = $('planWeeklyGrid');
+    if (tbl) {
+      const WCOLS = [
+        { k: 'seq', n: '序号' },
+        { k: 'decomp_status', n: '分解状态' },
+        { k: 'project_no', n: '项目号' },
+        { k: 'pipe_no', n: '管段号' },
+        { k: 'task_item', n: '任务项' },
+        { k: 'owner', n: '工程师' },
+        { k: 'plan_date', n: '计划完成时间' },
+        { k: 'prefab_inch', n: '预制寸径' },
+        { k: 'weight_kg', n: '重量KG' },
+        { k: 'pipe_dia', n: '管径' },
+        { k: 'block_no', n: '分段号/模块号' },
+        { k: 'tray_no', n: '预制托盘号' },
+        { k: 'cut_date', n: '开料日期' },
+        { k: 'field_need_date', n: '外场需求日期' },
+        { k: 'material', n: '材质类别' },
+        { k: 'work_stage', n: '作业阶段' },
+        { k: 'note', n: '备注' },
+      ];
+      const rows = ST.weeklyRows || [];
+      const thead = '<thead><tr>' + WCOLS.map(c => '<th>' + esc(c.n) + '</th>').join('') + '</tr></thead>';
+      const tbody = '<tbody>' + (rows.length ? rows.map((r, idx) => '<tr>' + WCOLS.map(c => {
+        if (c.k === 'seq') return '<td style="text-align:center;color:var(--ink-3)">' + (idx + 1) + '</td>';
+        if (c.k === 'decomp_status') {
+          return '<td><span class="plan-status ' + (r.decomposed ? 'ok' : 'err') + '">' + esc(r.decomp_status) + '</span></td>';
+        }
+        const v = r[c.k];
+        if (v == null || v === '') return '<td style="color:var(--ink-4)">—</td>';
+        return '<td>' + esc(v) + '</td>';
+      }).join('') + '</tr>').join('') : '<tr><td colspan="' + WCOLS.length + '" class="empty">暂无符合条件的周计划明细，点击右上角「导入周计划」上传 Excel（通常由车间主管或管理员导入）</td></tr>') + '</tbody>';
+      tbl.innerHTML = thead + tbody;
+    }
+    const cntEl = $('planWeeklyCount');
+    if (cntEl) {
+      cntEl.textContent = '共 ' + (ST.weeklyRows || []).length + ' 条周计划明细（当前筛选范围内：已分解 ' + (d.decomposed_count || 0) + ' / 漏分解 ' + (d.missing_count || 0) + '）';
     }
   }
 
@@ -687,7 +829,7 @@ const PLAN = (function () {
     } catch (e) { toast('校验失败：' + e.message, true); }
   }
 
-  /* ---------- 计划明细（类 Excel 高效交互 + 异常规范级联 + 自动转异常明细） ---------- */
+  /* ---------- 日计划明细（类 Excel 高效交互 + 异常规范级联 + 自动转异常明细） ---------- */
   function renderStatusPills() {
     const host = $('planStatusPills'); if (!host) return;
     const counts = { '全部': ST.rows.length, '已转异常': ST.rows.filter(r => !!r.exc_id).length };
@@ -717,7 +859,7 @@ const PLAN = (function () {
     const el = $('planGrid'); if (!el) return;
     const rows = filteredDetail();
     const canEdit = perm('plan_edit');
-    // 完工是「处理待办」，服务端按主管归属裁决；非管理员在他人行上不给完成按钮，
+    // 完工是「处理待办」，服务端按工程师归属裁决；非管理员在他人行上不给完成按钮，
     // 否则点了才发现 403（编辑/删除是另一类权限，不受此限）
     const mvG = (typeof EXC !== 'undefined' && EXC.me && EXC.me()) || null;
     const isAdminG = !!(mvG && mvG.role === 'admin');
@@ -745,14 +887,14 @@ const PLAN = (function () {
           return '<td class="ro">' +
             (!r.actual_date ? (canCompleteRow(r)
               ? '<button class="btn btn-primary" data-act="done" style="padding:2px 7px;margin-right:4px" title="标记今日完工">完工</button>'
-              : '<button class="btn" disabled style="padding:2px 7px;margin-right:4px" title="该计划主管是「' +
+              : '<button class="btn" disabled style="padding:2px 7px;margin-right:4px" title="该计划工程师是「' +
                 esc(r.supervisor || '空') + '」，不是你；由本人处理或管理员代处理">他人待办</button>') : '') +
             '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button></td>';
         }
         if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
         const fname = Object.keys(F2K).find(x => F2K[x] === c.k) || '';
         return '<td data-k="' + c.k + '" data-f="' + esc(fname) + '" title="' + (canEdit ? '双击编辑' : '') + '">' + esc(r[c.k]) + '</td>';
-      }).join('') + '</tr>').join('') : '<tr><td colspan="' + COLS.length + '" class="empty">暂无计划明细，点击「＋ 新增计划」或「导入 Excel」开始</td></tr>') + '</tbody>';
+      }).join('') + '</tr>').join('') : '<tr><td colspan="' + COLS.length + '" class="empty">暂无日计划明细，点击「＋ 新增计划」或「导入 Excel」开始</td></tr>') + '</tbody>';
 
     el.innerHTML = head + body;
     $('planCount').textContent = '共 ' + rows.length + ' 条计划' +
@@ -914,7 +1056,7 @@ const PLAN = (function () {
         return own;
       });
       if (!ids.length) {
-        toast('选中的都不是你的待办：需主管本人处理，或由管理员代处理', true);
+        toast('选中的都不是你的待办：需工程师本人处理，或由管理员代处理', true);
         return;
       }
     }
@@ -969,7 +1111,7 @@ const PLAN = (function () {
       '<label>管段号 *<input data-f="管段号" value="' + esc(vOf('管段号')) + '" placeholder="如 E201-01"></label>' +
       '<label>计划完成日期 *<input data-f="计划完成日期" type="date" value="' + esc(vOf('计划完成日期')) + '"></label>' +
       '<label>实际完成日期<input data-f="实际完成日期" type="date" value="' + esc(vOf('实际完成日期')) + '"></label>' +
-      '<label>主管 *<input data-f="主管" value="' + esc(vOf('主管')) + '" placeholder="责任主管姓名"></label>' +
+      '<label>工程师 *<input data-f="主管" value="' + esc(vOf('主管')) + '" placeholder="责任工程师姓名"></label>' +
       '<label>异常大类<select data-f="异常大类" id="planFormCat1">' +
         cat1Opts.map(o => '<option value="' + esc(o) + '"' + (o === curC1 ? ' selected' : '') + '>' + esc(o || '（无异常）') + '</option>').join('') +
       '</select></label>' +
@@ -1078,8 +1220,8 @@ const PLAN = (function () {
         const r = await fetch('/api/plan/weekly_import_xlsx', { method: 'POST', body: fd });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-        await Promise.all([loadRows(), loadWeeklyAudit()]);
-        renderGrid(); renderBoard();
+        await Promise.all([loadRows(), loadWeeklyAudit(), loadWeeklyRows()]);
+        renderGrid(); renderBoard(); renderWeeklyGrid();
         const cycText = (j.cycles || []).map(c => c.start + '~' + c.end).join('、') || '无';
         const aud = j.audit || {};
         $('excFail').innerHTML =
@@ -1098,8 +1240,8 @@ const PLAN = (function () {
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入计划';
     $('excModalBody').innerHTML =
-      '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的区域粘贴到下方（制表符分隔）。表头支持：项目号、管段号、计划完成日期、实际完成日期、主管、异常大类、异常小类、异常描述。</div>' +
-      '<div class="panel-note" style="margin-bottom:8px">同一「管段号 + 主管」重复导入会更新该行其他列（空单元格保留原值）；非管理员仅可新增/更新主管为本人的计划，未改动的他人行自动跳过。</div>' +
+      '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的区域粘贴到下方（制表符分隔）。表头支持：项目号、管段号、计划完成日期、实际完成日期、工程师、异常大类、异常小类、异常描述。</div>' +
+      '<div class="panel-note" style="margin-bottom:8px">同一「管段号 + 工程师」重复导入会更新该行其他列（空单元格保留原值）；非管理员仅可新增/更新工程师为本人的计划，未改动的他人行自动跳过。</div>' +
       '<label class="full">粘贴区域<textarea id="planPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planImportGo">导入</button>';
     $('planImportGo').onclick = async () => {
@@ -1108,7 +1250,7 @@ const PLAN = (function () {
       const lines = txt.split('\n').filter(Boolean).map(l => l.split('\t'));
       const head = lines.shift().map(x => x.trim());
       const rows = lines.map(l => head.map((_, i) => (l[i] || '').trim()));
-      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { if (F2K[h]) o[h] = cells[i]; }); return o; });
+      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { const nk = (h === '工程师' || h === '责任人') ? '主管' : h; if (F2K[nk]) o[nk] = cells[i]; }); return o; });
       try {
         const j = await api('import', { recs, head, rows });
         await loadRows(); renderGrid(); renderBoard();
@@ -1127,7 +1269,6 @@ const PLAN = (function () {
     on('planBtnNew', () => openForm(null, false));
     on('planBtnUpload', openUpload);
     on('planBtnWeeklyUpload', openWeeklyUpload);
-    on('planBtnWeeklyUploadBoard', openWeeklyUpload);
     on('planBtnAuditRun', runWeeklyAuditNow);
     on('planBtnImport', openImport);
     on('planBtnComplete', () => quickComplete([...ST.sel].map(Number)));
@@ -1141,8 +1282,8 @@ const PLAN = (function () {
       } catch (e) { toast('删除失败：' + e.message, true); }
     });
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/plan/' + path; a.download = name; a.click(); };
-    on('planBtnExport', () => dl('export', '计划明细.xlsx'));
-    on('planBtnTemplate', () => dl('template', '计划明细导入模板.xlsx'));
+    on('planBtnExport', () => dl('export', '日计划明细.xlsx'));
+    on('planBtnTemplate', () => dl('template', '日计划明细导入模板.xlsx'));
 
     const q = $('planQ');
     if (q) {
@@ -1153,6 +1294,15 @@ const PLAN = (function () {
     if (pSel) pSel.addEventListener('change', () => { ST.boardProj = pSel.value; renderBoard(); });
     if (sSel) sSel.addEventListener('change', () => { ST.boardSup = sSel.value; renderBoard(); });
     if (mpSel) mpSel.addEventListener('change', () => { ST.matrixProj = mpSel.value; renderBoard(); });
+    const wq = $('planWeeklyQ');
+    if (wq) {
+      wq.addEventListener('input', () => { ST.weeklyQ = wq.value.trim(); loadWeeklyRows().then(renderWeeklyGrid); });
+      wq.addEventListener('keydown', e => { if (e.key === 'Escape') { wq.value = ''; ST.weeklyQ = ''; loadWeeklyRows().then(renderWeeklyGrid); } });
+    }
+    const wcSel = $('planWeeklyCycle');
+    if (wcSel) wcSel.addEventListener('change', () => { ST.weeklyCycle = wcSel.value; loadWeeklyRows().then(renderWeeklyGrid); });
+    const woSel = $('planWeeklyOwner');
+    if (woSel) woSel.addEventListener('change', () => { ST.weeklyOwner = woSel.value; loadWeeklyRows().then(renderWeeklyGrid); });
     const rTabs = $('planRangeTabs');
     if (rTabs) rTabs.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
       ST.boardDays = Number(b.dataset.days) || 7;
@@ -1160,9 +1310,10 @@ const PLAN = (function () {
     }));
   }
 
-  return { bind, init, reloadMeta, switchView, applyPerm, renderBoard, renderGrid };
+  return { bind, init, reloadMeta, switchView, applyPerm, renderBoard, renderGrid, openWeekly };
 })();
 
+window.PLAN = PLAN;
 document.addEventListener('DOMContentLoaded', function () {
   PLAN.bind();
 });
