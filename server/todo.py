@@ -7,7 +7,7 @@
 - 管理员可见全部（scope='all'），用于替他人处理 / 指派；
 - 非管理员恒限定「自己的」，不接受 scope 参数绕过。
 """
-from datetime import date
+from datetime import date, timedelta
 
 from server import exc
 from server import plan
@@ -35,15 +35,30 @@ KEY_FIELDS = ['pipe_no', 'owner']
 
 # 批量动作 → 所需权限类目（与 auth.PERMS 同源；None=该来源不支持此动作）
 ACTION_PERM = {
-    'complete': {'exc': 'close', 'plan': 'plan_edit'},
-    'due':      {'exc': 'edit', 'plan': 'plan_edit'},
-    'note':     {'exc': 'edit', 'plan': None},
-    'progress': {'exc': 'edit', 'plan': None},
+    'complete':  {'exc': 'close', 'plan': 'plan_edit'},
+    'due':       {'exc': 'edit', 'plan': 'plan_edit'},
+    'due_shift': {'exc': 'edit', 'plan': 'plan_edit'},
+    'project':   {'exc': 'edit', 'plan': 'plan_edit'},
+    'cat':       {'exc': 'edit', 'plan': 'plan_edit'},
+    'title':     {'exc': 'edit', 'plan': 'plan_edit'},
+    'note':      {'exc': 'edit', 'plan': None},
+    'progress':  {'exc': 'edit', 'plan': None},
     # 转派=把待办交给别人，属派活，按用户管理权限（管理员级）收口
-    'owner':    {'exc': 'users', 'plan': 'users'},
+    'owner':     {'exc': 'users', 'plan': 'users'},
+    'delete':    {'exc': 'delete', 'plan': 'plan_delete'},
 }
-ACTION_NAME = {'complete': '批量完成', 'due': '批量改截止日期',
-               'note': '批量写备注', 'progress': '批量写进展', 'owner': '批量转派'}
+ACTION_NAME = {
+    'complete': '批量完成',
+    'due': '批量改截止日期',
+    'due_shift': '批量顺延/提前截止日期',
+    'project': '批量改项目号',
+    'cat': '批量改异常分类',
+    'title': '批量改异常描述',
+    'note': '批量写备注',
+    'progress': '批量写进展',
+    'owner': '批量转派',
+    'delete': '批量删除',
+}
 
 
 def keys_of(kind):
@@ -149,10 +164,11 @@ def collect(c, user, scope=None, today=None):
         'exc': sum(1 for i in items if i['kind'] == 'exc'),
         'plan': sum(1 for i in items if i['kind'] == 'plan'),
         'overdue': sum(1 for i in items if i.get('due') and i['due'] < today),
+        'due_today': sum(1 for i in items if i.get('due') == today),
     }
     rules, rule_on = exc.get_rules(c)
     proj_rules, proj_on = exc.get_project_rules(c)
-    return {'items': items, 'counts': counts, 'scope': scope, 'me': name,
+    return {'items': items, 'counts': counts, 'scope': scope, 'me': name, 'today': today,
             'key_fields': KEY_FIELDS,
             'rules': {'cats': exc.CAT1, 'enabled': rule_on,
                       'map': {a: sorted(bs) for a, bs in rules.items()},
@@ -173,6 +189,17 @@ def _owners(c, kind, ids):
     return {int(r[0]): norm(r[1]) for r in rows}
 
 
+def _parse_cat_value(raw):
+    """解析批量改分类的值：支持 dict {cat1, cat2} 或字符串 '大类|小类'。"""
+    if isinstance(raw, dict):
+        return norm(raw.get('cat1')), norm(raw.get('cat2'))
+    s = norm(raw)
+    if '|' in s:
+        a, b = s.split('|', 1)
+        return norm(a), norm(b)
+    return s, ''
+
+
 def batch(c, user, action, items, value, today=None):
     """批量处理待办，逐条独立裁决：成功计数 + 逐条失败原因，不做"一条失败全批回滚"。
 
@@ -186,18 +213,37 @@ def batch(c, user, action, items, value, today=None):
     action = norm(action)
     if action not in ACTION_PERM:
         raise ValueError('未知批量动作 ' + action)
-    value = norm(value)
     is_admin = (user or {}).get('role') == 'admin'
     me = norm((user or {}).get('name'))
     perms = (user or {}).get('perms') or {}
     today = today or exc.now()[:10]
 
-    if action in ('complete', 'due'):
-        if not exc.date10(value):
-            raise ValueError('日期不合法，请填 YYYY-MM-DD')
-        value = exc.date10(value)
-    elif not value:
-        raise ValueError(ACTION_NAME[action] + '的内容不能为空')
+    shift_days = 0
+    cat1_val, cat2_val = '', ''
+    if action == 'cat':
+        cat1_val, cat2_val = _parse_cat_value(value)
+        if cat1_val and not cat2_val:
+            raise ValueError('选了异常大类就必须同时填写异常小类')
+        value_str = (cat1_val + ' / ' + cat2_val).strip(' /')
+    elif action == 'delete':
+        value_str = ''
+    elif action == 'due_shift':
+        try:
+            shift_days = int(str(value).strip())
+        except Exception:
+            raise ValueError('顺延/提前天数必须是整数（如 3 或 -2）')
+        if shift_days == 0 or abs(shift_days) > 365:
+            raise ValueError('顺延/提前天数需在 -365 ~ 365 之间且不能为 0')
+        value_str = ('+' if shift_days > 0 else '') + str(shift_days) + '天'
+    else:
+        value = norm(value)
+        if action in ('complete', 'due'):
+            if not exc.date10(value):
+                raise ValueError('日期不合法，请填 YYYY-MM-DD')
+            value = exc.date10(value)
+        elif not value:
+            raise ValueError(ACTION_NAME[action] + '的内容不能为空')
+        value_str = value
 
     # 规整 + 去重（同一 id 选两次只处理一次）
     want, seen = [], set()
@@ -219,6 +265,8 @@ def batch(c, user, action, items, value, today=None):
 
     ok, failed = 0, []
     closed_exc, closed_plan = [], []
+    del_exc, del_plan = [], []
+    batch_tag = 'todo-' + exc.now().replace(' ', '_')
     for kind, rid in want:
         own = owners[kind].get(rid)
         if own is None:
@@ -236,11 +284,61 @@ def batch(c, user, action, items, value, today=None):
         if not is_admin and own != me:
             failed.append({'kind': kind, 'id': rid, 'owner': own,
                            'error': '只能处理自己的待办（%s是「%s」）'
-                                        % ('主管', own or '空')})
+                                        % ('工程师', own or '空')})
             continue
         try:
             if action == 'complete':
                 (closed_exc if kind == 'exc' else closed_plan).append(rid)
+                ok += 1
+                continue
+            if action == 'delete':
+                (del_exc if kind == 'exc' else del_plan).append(rid)
+                ok += 1
+                continue
+            if action == 'due_shift':
+                if kind == 'exc':
+                    row_d = c.execute('SELECT due_date FROM exceptions WHERE id=?', (rid,)).fetchone()
+                else:
+                    row_d = c.execute('SELECT plan_date FROM plan_items WHERE id=?', (rid,)).fetchone()
+                cur_d = exc.date10(row_d[0]) if row_d else ''
+                if not cur_d:
+                    failed.append({'kind': kind, 'id': rid, 'owner': own,
+                                   'error': '当前没有有效的截止日期，无法顺延'})
+                    continue
+                new_d = (date.fromisoformat(cur_d) + timedelta(days=shift_days)).isoformat()
+                col = FIELD_MAP['due'][kind]
+                if kind == 'exc':
+                    errs = exc.validate({col: new_d}, partial=True)
+                    if errs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
+                        continue
+                    exc.update_row(c, rid, {col: new_d}, me or '待办批量', batch_tag)
+                else:
+                    row, perrs, _ = plan.update_item(c, rid, {col: new_d}, me or '待办批量',
+                                                     allow_partial_exc=True)
+                    if perrs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(perrs)})
+                        continue
+                ok += 1
+                continue
+            if action == 'cat':
+                patch = {FIELD_MAP['cat1'][kind]: cat1_val,
+                         FIELD_MAP['cat2'][kind]: cat2_val if cat1_val else ''}
+                if kind == 'exc':
+                    errs = exc.validate(patch, partial=True)
+                    if not errs:
+                        rules, rule_on = exc.get_rules(c)
+                        errs = exc.rule_errs(rules, rule_on, cat1_val, cat2_val if cat1_val else '')
+                    if errs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
+                        continue
+                    exc.update_row(c, rid, patch, me or '待办批量', batch_tag)
+                else:
+                    row, perrs, _ = plan.update_item(c, rid, patch, me or '待办批量',
+                                                     allow_partial_exc=True)
+                    if perrs:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(perrs)})
+                        continue
                 ok += 1
                 continue
             col = FIELD_MAP[action][kind]
@@ -256,22 +354,23 @@ def batch(c, user, action, items, value, today=None):
                     if errs:
                         failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
                         continue
-                    exc.update_row(c, rid, {col: val}, me or '待办批量',
-                                   'todo-' + exc.now().replace(' ', '_'))
+                    exc.update_row(c, rid, {col: val}, me or '待办批量', batch_tag)
                 else:
                     row, perrs, _ = plan.update_item(c, rid, {col: val}, me or '待办批量',
                                                      allow_partial_exc=True)
                     if perrs:
                         failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(perrs)})
                         continue
-            elif action == 'due':
-                errs = exc.validate({col: value}, partial=True) if kind == 'exc' else []
+            elif action in ('due', 'project', 'title'):
                 if kind == 'exc':
+                    errs = exc.validate({col: value}, partial=True)
+                    if not errs and action == 'project':
+                        projects, proj_on = exc.get_project_rules(c)
+                        errs = exc.project_rule_errs(projects, proj_on, value)
                     if errs:
                         failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(errs)})
                         continue
-                    exc.update_row(c, rid, {col: value}, me or '待办批量',
-                                   'todo-' + exc.now().replace(' ', '_'))
+                    exc.update_row(c, rid, {col: value}, me or '待办批量', batch_tag)
                 else:
                     row, perrs, _ = plan.update_item(c, rid, {col: value}, me or '待办批量',
                                                      allow_partial_exc=True)
@@ -291,8 +390,7 @@ def batch(c, user, action, items, value, today=None):
                     failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': '、'.join(dup)})
                     continue
                 if kind == 'exc':
-                    exc.update_row(c, rid, {col: value}, me or '待办批量',
-                                   'todo-' + exc.now().replace(' ', '_'))
+                    exc.update_row(c, rid, {col: value}, me or '待办批量', batch_tag)
                 else:
                     row, perrs, _ = plan.update_item(c, rid, {col: value}, me or '待办批量',
                                                      allow_partial_exc=True)
@@ -316,9 +414,15 @@ def batch(c, user, action, items, value, today=None):
             failed.append({'kind': 'plan', 'id': 0,
                            'error': '计划侧 %d 条已有实际完成日期，未覆盖历史' % (len(closed_plan) - n)})
         ok -= (len(closed_plan) - n)
-    # 改期/进展/备注/转派走的是 update_row（不自行提交），漏了这句就是「报成功但没落库」
+    if del_exc:
+        qs = ','.join('?' * len(del_exc))
+        c.execute('DELETE FROM exceptions WHERE id IN (%s)' % qs, del_exc)
+    if del_plan:
+        qs = ','.join('?' * len(del_plan))
+        c.execute('DELETE FROM plan_items WHERE id IN (%s)' % qs, del_plan)
+    # 改期/进展/备注/转派/删除走的是 update_row 或直接 SQL，统一落库
     c.commit()
-    return {'ok': ok, 'failed': failed, 'action': action, 'value': value}
+    return {'ok': ok, 'failed': failed, 'action': action, 'value': value_str}
 
 
 # ---------------- 导出 ----------------

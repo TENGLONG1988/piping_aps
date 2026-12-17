@@ -14,6 +14,7 @@
     midProject: '',        // '' = 全部项目合计，或单项目号
     frontWho: '',          // 管理员可切换查看任意工程师
     frontRoleMode: 'sup',  // 'sup' | 'op'
+    frontRoleChosen: false,
     todoFilter: 'all',     // 'all' | 'late' | 'plan' | 'exc'
     selectedTodoKeys: new Set(),
   };
@@ -528,24 +529,24 @@
       '</div>';
   }
 
-  /* ---------- 3. 我的工作台 ---------- */
+  /* ---------- 3. 我的工作台（已合并「我的待办」全功能台账与下料报工） ---------- */
+  function autoPickFrontRole() {
+    if (ST.frontRoleChosen) return;
+    const canCut = hasPerm('cut_report');
+    const canEng = hasPerm('plan_edit') || hasPerm('edit') || hasPerm('close');
+    ST.frontRoleMode = (canCut && !canEng) ? 'op' : 'sup';
+  }
+
   function renderFront() {
+    autoPickFrontRole();
     const fr = ST.data.front || {};
     const sups = fr.supervisors || [];
     const target = fr.target_name || '';
     const miss = fr.missing_weekly || [];
-    const allTodos = fr.todos || [];
     const tasks = fr.cutting_tasks || [];
 
-    const filteredTodos = allTodos.filter(it => {
-      if (ST.todoFilter === 'late') return it.late;
-      if (ST.todoFilter === 'plan') return it.kind === 'plan';
-      if (ST.todoFilter === 'exc') return it.kind === 'exc';
-      return true;
-    });
-
     const whoSelect = fr.can_switch_who && sups.length
-      ? '<label class="board-select"><span>视角人</span>' +
+      ? '<label class="board-select"><span>周计划视角</span>' +
           '<select id="homeFrontWhoSel">' +
           sups.map(s => '<option value="' + esc(s) + '"' + (s === target ? ' selected' : '') + '>' + esc(s) + '</option>').join('') +
           '</select></label>'
@@ -561,7 +562,6 @@
           '</div>' +
         '</div>' +
         '<div class="home-front-right">' +
-          '<button class="btn" type="button" data-jump="todo">完整待办表 →</button>' +
           '<button class="btn" type="button" data-jump="cutting-report">完整工人报工 →</button>' +
         '</div>' +
       '</div>';
@@ -596,51 +596,12 @@
         '</div>'
       : '<div class="home-miss-banner-ok">✓ 本周周计划已全部覆盖，暂无遗漏管段。</div>';
 
-    const selCount = ST.selectedTodoKeys.size;
-    const todoHtml = filteredTodos.length
-      ? '<div class="home-todo-list">' + filteredTodos.map(it => {
-          const key = it.kind + ':' + it.id;
-          const needPerm = it.kind === 'exc' ? 'close' : 'plan_edit';
-          const canAct = hasPerm(needPerm);
-          const checked = (canAct && ST.selectedTodoKeys.has(key)) ? ' checked' : '';
-          const kindTag = it.kind === 'exc'
-            ? '<span class="home-tag is-red">异常</span>'
-            : '<span class="home-tag is-blue">计划</span>';
-          const lateTag = it.late ? '<span class="home-tag is-red">逾期</span>' : '';
-          return '<div class="home-todo-row ' + (it.late ? 'is-late' : '') + '">' +
-            '<div class="home-todo-main">' +
-              '<input type="checkbox" class="home-todo-chk" data-tkey="' + esc(key) + '"' + checked + (canAct ? '' : ' disabled title="' + esc(permTitle(needPerm)) + '"') + '>' +
-              kindTag + lateTag +
-              '<div style="min-width:0">' +
-                '<div class="home-todo-title">' + esc(it.pipe_no || it.title || ('#' + it.id)) + (it.project ? ' · ' + esc(it.project) : '') + '</div>' +
-                '<div class="home-todo-meta">' + esc(it.title || it.descr || '') + ' · 截止 ' + esc(it.due || '-') + '</div>' +
-              '</div>' +
-            '</div>' +
-            '<button class="btn' + (canAct ? '' : ' perm-locked') + '" type="button" data-done-kind="' + esc(it.kind) + '" data-done-id="' + esc(it.id) + '"' + (canAct ? '' : ' disabled title="' + esc(permTitle(needPerm)) + '"') + '>' + (it.kind === 'exc' ? '关闭' : '完工') + '</button>' +
-          '</div>';
-        }).join('') + '</div>'
-      : '<div class="home-empty">当前筛选条件下暂无待办事项</div>';
-
     return topBar +
       '<div class="panel">' +
         '<div class="panel-head"><h2>本周周计划漏分解提醒（' + miss.length + ' 项）</h2><span class="panel-note">点击右侧按钮下钻周计划明细查看遗漏项</span></div>' +
         '<div class="panel-body">' + missHtml + '</div>' +
       '</div>' +
-      '<div class="panel">' +
-        '<div class="panel-head">' +
-          '<h2>统一待办流（共 ' + allTodos.length + ' 项）</h2>' +
-          '<div class="panel-head-r">' +
-            '<div class="seg-tabs">' +
-              '<button class="seg-tab ' + (ST.todoFilter === 'all' ? 'active' : '') + '" type="button" data-tfilter="all">全部</button>' +
-              '<button class="seg-tab ' + (ST.todoFilter === 'late' ? 'active' : '') + '" type="button" data-tfilter="late">仅逾期</button>' +
-              '<button class="seg-tab ' + (ST.todoFilter === 'plan' ? 'active' : '') + '" type="button" data-tfilter="plan">日计划</button>' +
-              '<button class="seg-tab ' + (ST.todoFilter === 'exc' ? 'active' : '') + '" type="button" data-tfilter="exc">异常</button>' +
-            '</div>' +
-            (selCount > 0 ? '<button class="btn btn-primary" type="button" id="homeBatchDoneBtn">批量完工 (' + selCount + ')</button>' : '') +
-          '</div>' +
-        '</div>' +
-        '<div class="panel-body">' + todoHtml + '</div>' +
-      '</div>';
+      '<div id="homeTodoWorkbench"></div>';
   }
 
   /* ---------- 写操作：手动触发周计划分解校验 ---------- */
@@ -790,7 +751,7 @@
       });
     }
     body.querySelectorAll('[data-frole]').forEach(btn => {
-      btn.addEventListener('click', () => { ST.frontRoleMode = btn.dataset.frole; render(); });
+      btn.addEventListener('click', () => { ST.frontRoleChosen = true; ST.frontRoleMode = btn.dataset.frole; render(); });
     });
     body.querySelectorAll('[data-tfilter]').forEach(btn => {
       btn.addEventListener('click', () => { ST.todoFilter = btn.dataset.tfilter; render(); });
@@ -845,6 +806,14 @@
     else body.innerHTML = renderFront();
     bindBodyEvents();
     applyHomePerm();
+    if (ST.tier === 'front' && ST.frontRoleMode === 'sup' && window.TODO && typeof window.TODO.mount === 'function') {
+      const host = $('homeTodoWorkbench');
+      if (host) {
+        window.TODO.mount(host, {
+          onChanged: () => { fetchOverview(); }
+        });
+      }
+    }
   }
 
   function initDom() {
@@ -891,6 +860,7 @@
       const orig = window.EXC.switchPage;
       window.EXC.switchPage = function (page) {
         if (page === 'home') { showHome(); return; }
+        if (page === 'todo') { ST.tier = 'front'; showHome(); return; }
         hideHome();
         return orig.apply(this, arguments);
       };

@@ -445,9 +445,20 @@ window.UI_PRO = (function () {
       SEL_PERM_RULES.forEach(r => {
         document.querySelectorAll(r.sel).forEach(el => freezeEl(el, r.perm, r));
       });
-      // 我的待办批量操作栏：同时缺乏 plan_edit 与 close 权限时冻结
+      // 我的工作台待办批量操作栏权限冻结
       if (!hasPerm('plan_edit') && !hasPerm('close')) {
-        ['todoBatchDone', 'todoBatchDefer'].forEach(id => freezeEl($id(id), 'plan_edit', { keepDisabled: true }));
+        freezeEl($id('todoBatchDone'), 'plan_edit', { keepDisabled: true });
+      }
+      if (!hasPerm('plan_edit') && !hasPerm('edit')) {
+        ['todoBatchShift', 'todoBatchCat', 'todoBatchProj', 'todoBatchText'].forEach(id =>
+          freezeEl($id(id), 'plan_edit', { keepDisabled: true })
+        );
+      }
+      if (!hasPerm('users')) {
+        freezeEl($id('todoBatchOwner'), 'users', { keepDisabled: true });
+      }
+      if (!hasPerm('plan_delete') && !hasPerm('delete')) {
+        freezeEl($id('todoBatchDel'), 'plan_delete', { keepDisabled: true });
       }
       // 扫码自动报工无权限时取消勾选
       const chkScan = $id('chkScanAutoDone');
