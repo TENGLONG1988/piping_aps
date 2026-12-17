@@ -443,3 +443,45 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   全站无权限按钮灰色冻结样式（覆盖 styles.css .btn:disabled，保留 title 悬浮提示）
+   ========================================================================== */
+.btn:disabled,
+.btn.perm-locked {
+  background: var(--surface-2) !important;
+  border-color: var(--line) !important;
+  color: var(--ink-4) !important;
+  opacity: 0.62;
+  cursor: not-allowed !important;
+  pointer-events: auto !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+
+.btn:disabled:hover,
+.btn.perm-locked:hover,
+.btn:disabled:active,
+.btn.perm-locked:active {
+  background: var(--surface-2) !important;
+  border-color: var(--line) !important;
+  color: var(--ink-4) !important;
+  transform: none !important;
+}
+
+.upload-card.perm-locked,
+.drop.perm-locked {
+  opacity: 0.56;
+  cursor: not-allowed !important;
+  background: var(--surface-2) !important;
+  border-color: var(--line) !important;
+  color: var(--ink-4) !important;
+}
+
+.upload-card.perm-locked:hover,
+.drop.perm-locked:hover {
+  border-color: var(--line) !important;
+  background: var(--surface-2) !important;
+  transform: none !important;
+  box-shadow: none !important;
+}

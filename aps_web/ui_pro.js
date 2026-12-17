@@ -338,11 +338,173 @@ window.UI_PRO = (function () {
     });
   }
 
+  /* ---------- 4. Global Permission Freeze Engine ---------- */
+  const PERM_NAMES = {
+    cut_import: '导入原始表',
+    cut_run: '执行排程',
+    cut_report: '工人报工',
+    cut_params: '排程参数',
+    plan_edit: '计划编辑',
+    plan_delete: '计划删除',
+    add: '登记异常',
+    import: '导入Excel',
+    edit: '编辑明细',
+    close: '关闭异常',
+    delete: '删除异常',
+    revert: '改动回退',
+    rules: '修改规范',
+    users: '用户管理'
+  };
+
+  function hasPerm(k) {
+    if (k && k.indexOf('cut_') === 0) {
+      if (!(window.CLOUD && window.CLOUD.available)) return true;
+    }
+    if (window.EXC && typeof window.EXC.perm === 'function') {
+      return !!window.EXC.perm(k);
+    }
+    return true;
+  }
+
+  function permTip(k) {
+    return '无权限：需要「' + (PERM_NAMES[k] || k) + '」权限';
+  }
+
+  function freezeEl(el, permKey, opts) {
+    if (!el) return;
+    const o = opts || {};
+    const ok = hasPerm(permKey);
+    if (!ok) {
+      if (!o.keepHidden && el.style.display === 'none') {
+        el.style.display = '';
+      }
+      if (!el.classList.contains('perm-locked')) el.classList.add('perm-locked');
+      if ('disabled' in el && !el.disabled) el.disabled = true;
+      if (el.getAttribute('aria-disabled') !== 'true') el.setAttribute('aria-disabled', 'true');
+      const tip = permTip(permKey);
+      if (el.title !== tip) el.title = tip;
+      el.dataset.permLocked = permKey;
+    } else if (el.dataset.permLocked) {
+      el.classList.remove('perm-locked');
+      el.removeAttribute('aria-disabled');
+      if (el.title && el.title.indexOf('无权限：') === 0) el.removeAttribute('title');
+      if ('disabled' in el && !o.keepDisabled) el.disabled = false;
+      delete el.dataset.permLocked;
+    }
+  }
+
+  const ID_PERM_RULES = [
+    // 异常管理
+    { id: 'excBtnNew', perm: 'add' },
+    { id: 'excBtnImport', perm: 'import' },
+    { id: 'excBtnUpload', perm: 'import' },
+    { id: 'excBtnClose', perm: 'close', keepDisabled: true },
+    { id: 'excBtnDel', perm: 'delete', keepDisabled: true },
+    // 计划管理
+    { id: 'planBtnNew', perm: 'plan_edit' },
+    { id: 'planBtnUpload', perm: 'plan_edit' },
+    { id: 'planBtnWeeklyUpload', perm: 'plan_edit' },
+    { id: 'planBtnAuditRun', perm: 'plan_edit' },
+    { id: 'planBtnWeeklyAuditRun', perm: 'plan_edit' },
+    { id: 'planBtnImport', perm: 'plan_edit' },
+    { id: 'planBtnComplete', perm: 'plan_edit', keepDisabled: true },
+    { id: 'planBtnDel', perm: 'plan_delete', keepDisabled: true },
+    // 首页看板
+    { id: 'homeMidAuditRunBtn', perm: 'plan_edit' },
+    // 下料作业
+    { id: 'btnNewBatch', perm: 'cut_params' },
+    { id: 'btnArchiveBatch', perm: 'cut_params', keepHidden: true },
+    { id: 'paramEdit', perm: 'cut_params' },
+    { id: 'btnRunAllStages', perm: 'cut_run' },
+    { id: 'chkScanAutoDone', perm: 'cut_report' }
+  ];
+
+  const SEL_PERM_RULES = [
+    // 下料作业动态控件
+    { sel: '#importGrid .drop[data-src]', perm: 'cut_import' },
+    { sel: '#outputCards [data-act="run"]', perm: 'cut_run' },
+    { sel: '[data-save], [data-card-quick], [data-card-save], [data-card-remsave], [data-remsave]', perm: 'cut_report' },
+    // 首页工作台动态按钮
+    { sel: '#homeBody [data-done-kind="plan"]', perm: 'plan_edit' },
+    { sel: '#homeBody [data-done-kind="exc"]', perm: 'close' },
+    // 待办页动态按钮
+    { sel: '#app-todo button[data-kind="plan"]', perm: 'plan_edit' },
+    { sel: '#app-todo button[data-kind="exc"]', perm: 'close' },
+    // 异常改动回退弹窗按钮
+    { sel: '#excModalBody button[onclick*="revert"]', perm: 'revert' }
+  ];
+
+  let _applyingPerm = false;
+  let _permRaf = 0;
+
+  function applyPermFreeze() {
+    if (_applyingPerm) return;
+    _applyingPerm = true;
+    try {
+      ID_PERM_RULES.forEach(r => freezeEl($id(r.id), r.perm, r));
+      SEL_PERM_RULES.forEach(r => {
+        document.querySelectorAll(r.sel).forEach(el => freezeEl(el, r.perm, r));
+      });
+      // 我的待办批量操作栏：同时缺乏 plan_edit 与 close 权限时冻结
+      if (!hasPerm('plan_edit') && !hasPerm('close')) {
+        ['todoBatchDone', 'todoBatchDefer'].forEach(id => freezeEl($id(id), 'plan_edit', { keepDisabled: true }));
+      }
+      // 扫码自动报工无权限时取消勾选
+      const chkScan = $id('chkScanAutoDone');
+      if (chkScan && !hasPerm('cut_report') && chkScan.checked) chkScan.checked = false;
+    } finally {
+      _applyingPerm = false;
+    }
+  }
+
+  function schedulePermFreeze() {
+    if (_applyingPerm || _permRaf) return;
+    _permRaf = requestAnimationFrame(() => {
+      _permRaf = 0;
+      applyPermFreeze();
+    });
+  }
+
+  function initPermFreeze() {
+    // 捕获阶段阻断所有灰色冻结元素的点击 / 回车 / 拖拽上传
+    ['click', 'drop'].forEach(evName => {
+      document.addEventListener(evName, e => {
+        const hit = e.target && e.target.closest ? e.target.closest('.perm-locked') : null;
+        if (hit) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const hit = e.target && e.target.closest ? e.target.closest('.perm-locked') : null;
+      if (hit) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
+    }, true);
+
+    applyPermFreeze();
+    setTimeout(applyPermFreeze, 350);
+    setTimeout(applyPermFreeze, 1200);
+
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      new MutationObserver(schedulePermFreeze).observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'disabled', 'class']
+      });
+    }
+  }
+
   /* ---------- Boot & Reactive Hook ---------- */
   function boot() {
     initTheme();
     initCmdK();
     renderGantt();
+    initPermFreeze();
     // Observe KPI container updates (triggered by workshop switch or dashboard re-render)
     const kpis = $id('kpis');
     if (kpis && typeof MutationObserver !== 'undefined') {
@@ -353,5 +515,5 @@ window.UI_PRO = (function () {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 
-  return { renderGantt, openCmdK, closeCmdK, toggleTheme };
+  return { renderGantt, openCmdK, closeCmdK, toggleTheme, applyPermFreeze };
 })();
