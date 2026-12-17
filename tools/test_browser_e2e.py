@@ -109,6 +109,10 @@ def main():
         wait.until(lambda d: '云端' in (d.find_element(By.ID, 'chipCloud').text or ''))
         print('PASS 首页加载与云端登录态就绪')
 
+        # 1b. Verify default Home Dashboard renders, then switch to Cutting page for cutting E2E
+        wait.until(EC.presence_of_element_located((By.ID, 'homeTierSeg')))
+        driver.execute_script("EXC.switchPage('cutting');")
+
         # 2. Create a new batch via JS helper and verify top batch dropdown updates
         batch_id = 'UI-E2E-01'
         driver.execute_async_script("""

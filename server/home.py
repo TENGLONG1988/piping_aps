@@ -1,0 +1,566 @@
+# -*- coding: utf-8 -*-
+"""三层级首页看板统一数据聚合模块（高层经营驾驶舱 / 中层车间作战室 / 基层我的工作台）。
+
+所有指标直接从 SQLite 业务表实时聚合（plan_items / weekly_plan_items / weekly_audit_logs /
+project_rules / exceptions / batches / detail_rows / reports / remnants），保证单一数据源、
+零口径分裂，并支持按项目号向下穿透与按角色自动决定默认视角。
+"""
+import datetime
+import json
+
+from server import exc as exc_mod
+from server import plan as plan_mod
+from server import todo as todo_mod
+
+
+def _today_str(ref_date=None):
+    s = (ref_date or '').strip()[:10]
+    if len(s) == 10 and s[4] == '-' and s[7] == '-':
+        return s
+    return datetime.date.today().strftime('%Y-%m-%d')
+
+
+def _parse_date(s):
+    try:
+        return datetime.date.fromisoformat((s or '').strip()[:10])
+    except Exception:
+        return None
+
+
+def infer_default_tier(user):
+    """按登录用户角色/权限推导首页默认落位视角。"""
+    if not user:
+        return 'exec'
+    role = (user.get('role') or '').strip()
+    perms = user.get('perms') or {}
+    if role == 'admin':
+        return 'exec'
+    if role == 'viewer':
+        return 'exec'
+    if role == 'editor':
+        if perms.get('plan_edit') or perms.get('cut_run') or perms.get('edit'):
+            return 'mid'
+        return 'front'
+    return 'front'
+
+
+def _cutting_summary(c, batch=None):
+    """汇总当前活跃批次的下料设备负荷与刀次报工进度。"""
+    if not batch:
+        row = c.execute(
+            "SELECT id, name, workshop FROM batches WHERE status='active' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            row = c.execute(
+                "SELECT id, name, workshop FROM batches ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+        batch_id = row[0] if row else ''
+        batch_name = row[1] if row else ''
+    else:
+        batch_id = batch
+        row = c.execute('SELECT name FROM batches WHERE id=?', (batch_id,)).fetchone()
+        batch_name = row[0] if row else batch_id
+
+    if not batch_id:
+        return {
+            'batch': '',
+            'batch_name': '',
+            'total_cuts': 0,
+            'done_cuts': 0,
+            'unreported_cuts': 0,
+            'progress_pct': 0.0,
+            'load_pct': 0.0,
+            'devices': [],
+            'tasks': [],
+        }
+
+    detail_rows = c.execute(
+        'SELECT id, device, raw_no, cut_no, drawing, seg_len, endpoint, orient, plan_start, plan_end '
+        'FROM detail_rows WHERE batch=? ORDER BY device, raw_no, cut_no',
+        (batch_id,),
+    ).fetchall()
+
+    reported_keys = set(
+        r[0] for r in c.execute(
+            "SELECT rkey FROM reports WHERE batch=? AND (actual_end IS NOT NULL AND actual_end != '' OR sign != '')",
+            (batch_id,),
+        ).fetchall()
+    )
+    remnant_map = {
+        r[0]: r[1] for r in c.execute(
+            'SELECT rkey, remnant_no FROM remnants WHERE batch=?', (batch_id,)
+        ).fetchall()
+    }
+
+    dev_agg = {}
+    tasks = []
+    for r in detail_rows:
+        dev = (r[1] or '未分配设备').strip()
+        raw_no = (r[2] or '').strip()
+        cut_no = r[3]
+        rkey = '%s|%s|%s' % (dev, raw_no, cut_no)
+        alt_rkey = '%s#%s' % (raw_no, cut_no)
+        is_done = (rkey in reported_keys) or (alt_rkey in reported_keys)
+        rem_no = remnant_map.get(raw_no) or remnant_map.get(rkey) or ''
+
+        d = dev_agg.setdefault(dev, {'name': dev, 'total_cuts': 0, 'done_cuts': 0})
+        d['total_cuts'] += 1
+        if is_done:
+            d['done_cuts'] += 1
+
+        if len(tasks) < 40:
+            tasks.append({
+                'id': r[0],
+                'rkey': rkey,
+                'device': dev,
+                'raw_no': raw_no,
+                'cut_no': cut_no,
+                'drawing': r[4] or '',
+                'seg_len': r[5],
+                'plan_start': r[8] or '',
+                'plan_end': r[9] or '',
+                'reported': is_done,
+                'remnant_no': rem_no,
+            })
+
+    total_cuts = sum(d['total_cuts'] for d in dev_agg.values())
+    done_cuts = sum(d['done_cuts'] for d in dev_agg.values())
+    unreported = max(0, total_cuts - done_cuts)
+    progress_pct = round(done_cuts / total_cuts * 100, 1) if total_cuts else 0.0
+
+    # 结合单台设备刀次数估算相对负荷（若无排程明细则 0）
+    devices = []
+    max_cuts = max((d['total_cuts'] for d in dev_agg.values()), default=0)
+    for d in sorted(dev_agg.values(), key=lambda x: (-x['total_cuts'], x['name'])):
+        pct = round(d['done_cuts'] / d['total_cuts'] * 100, 1) if d['total_cuts'] else 0.0
+        # 负荷按满载基准 90 刀/班次或相对峰值估算并封顶 100%
+        est_load = round(min(100.0, d['total_cuts'] / max(max_cuts, 1) * 85.0 + 10.0), 1) if d['total_cuts'] else 0.0
+        status = 'bottleneck' if est_load >= 90 else ('busy' if est_load >= 75 else 'normal')
+        devices.append({
+            'name': d['name'],
+            'total_cuts': d['total_cuts'],
+            'done_cuts': d['done_cuts'],
+            'unreported_cuts': d['total_cuts'] - d['done_cuts'],
+            'progress_pct': pct,
+            'load_pct': est_load,
+            'status': status,
+        })
+    avg_load = round(sum(d['load_pct'] for d in devices) / len(devices), 1) if devices else 0.0
+
+    return {
+        'batch': batch_id,
+        'batch_name': batch_name,
+        'total_cuts': total_cuts,
+        'done_cuts': done_cuts,
+        'unreported_cuts': unreported,
+        'progress_pct': progress_pct,
+        'load_pct': avg_load,
+        'devices': devices,
+        'tasks': tasks,
+    }
+
+
+def _risk_level(qty_rate, overdue_exc, missing_weekly, qty_total):
+    if qty_total == 0 and overdue_exc == 0 and missing_weekly == 0:
+        return 'green'
+    if (qty_total > 0 and qty_rate < 80.0) or overdue_exc >= 3 or missing_weekly >= 5:
+        return 'red'
+    if (qty_total > 0 and qty_rate < 90.0) or overdue_exc >= 1 or missing_weekly >= 1:
+        return 'amber'
+    return 'green'
+
+
+def _risk_rank(level):
+    return {'red': 0, 'amber': 1, 'green': 2}.get(level, 3)
+
+
+def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filter=''):
+    """聚合首页三层级看板全部数据。"""
+    today = _today_str(ref_date)
+    today_dt = _parse_date(today) or datetime.date.today()
+    cycle_start, cycle_end = plan_mod.fri_thu_cycle(today)
+
+    # 1. 基础业务全量读取（均已带工程量与衍生状态）
+    proj_types = exc_mod.get_project_types(c)
+    plan_rows = plan_mod.all_rows(c)
+    exc_rows = exc_mod.all_rows(c)
+    weekly_audit = plan_mod.get_weekly_audit(c, ref_date=today)
+    cutting = _cutting_summary(c, batch=batch)
+
+    # 周计划涉及的项目集合
+    weekly_projects = [
+        r[0] for r in c.execute(
+            "SELECT DISTINCT project_no FROM weekly_plan_items WHERE project_no != '' ORDER BY project_no"
+        ).fetchall()
+    ]
+
+    # 汇总全量项目清单
+    all_proj_set = set(proj_types.keys())
+    for r in plan_rows:
+        if r.get('project_no'):
+            all_proj_set.add(r['project_no'])
+    for r in exc_rows:
+        if r.get('project'):
+            all_proj_set.add(r['project'])
+    for p in weekly_projects:
+        all_proj_set.add(p)
+
+    # 2. 按项目统计周计划缺失数
+    missing_by_proj = {}
+    all_missing_items = []
+    for sup_rec in weekly_audit.get('supervisors') or []:
+        sup_name = sup_rec.get('supervisor') or ''
+        for it in sup_rec.get('missing_items') or []:
+            pno = (it.get('project_no') or '').strip()
+            if pno:
+                missing_by_proj[pno] = missing_by_proj.get(pno, 0) + 1
+            enriched = dict(it)
+            enriched.setdefault('supervisor', sup_name)
+            all_missing_items.append(enriched)
+
+    # 3. 异常统计（超期 / 未关闭 / 跨部门阻塞 / 主管积压）
+    open_excs = [r for r in exc_rows if r.get('status') != '已关闭']
+    overdue_excs = []
+    exc_by_proj = {}
+    exc_by_cat1 = {}
+    exc_by_solver = {}
+
+    for r in open_excs:
+        pno = (r.get('project') or '').strip()
+        due_dt = _parse_date(r.get('due_date'))
+        delay = (today_dt - due_dt).days if (due_dt and due_dt < today_dt) else 0
+        is_late = (r.get('status') == '已延期') or (delay > 0)
+
+        pstat = exc_by_proj.setdefault(pno, {'open': 0, 'overdue': 0})
+        pstat['open'] += 1
+        if is_late:
+            pstat['overdue'] += 1
+            overdue_excs.append((r, delay))
+
+            cat1 = (r.get('cat1') or '未分类').strip()
+            cb = exc_by_cat1.setdefault(cat1, {
+                'cat1': cat1, 'count': 0, 'max_delay': 0, 'projects': set(), 'items': []
+            })
+            cb['count'] += 1
+            if delay > cb['max_delay']:
+                cb['max_delay'] = delay
+            if pno:
+                cb['projects'].add(pno)
+            if len(cb['items']) < 12:
+                cb['items'].append({
+                    'id': r.get('id'),
+                    'project': pno,
+                    'pipe_no': r.get('pipe_no') or '',
+                    'cat2': r.get('cat2') or '',
+                    'descr': r.get('descr') or '',
+                    'solver': r.get('solver') or '',
+                    'due_date': r.get('due_date') or '',
+                    'delay_days': delay,
+                })
+
+        solver = (r.get('solver') or '未指定').strip()
+        sb = exc_by_solver.setdefault(solver, {'solver': solver, 'open': 0, 'overdue': 0, 'max_delay': 0})
+        sb['open'] += 1
+        if is_late:
+            sb['overdue'] += 1
+            if delay > sb['max_delay']:
+                sb['max_delay'] = delay
+
+    overdue_blockers = []
+    for cb in sorted(exc_by_cat1.values(), key=lambda x: (-x['count'], -x['max_delay'], x['cat1']))[:6]:
+        overdue_blockers.append({
+            'cat1': cb['cat1'],
+            'count': cb['count'],
+            'max_delay': cb['max_delay'],
+            'projects': sorted(cb['projects']),
+            'items': cb['items'],
+        })
+
+    supervisor_exc = sorted(
+        exc_by_solver.values(),
+        key=lambda x: (-x['overdue'], -x['open'], x['solver']),
+    )
+
+    # 4. 本周（周五~下周四）计划统计 & 项目健康度卡片
+    week_rows = [
+        r for r in plan_rows
+        if cycle_start <= (r.get('plan_date') or '') <= cycle_end
+    ]
+    week_total = len(week_rows)
+    week_done = sum(1 for r in week_rows if (r.get('actual_date') or '').strip())
+    week_rate = round(week_done / week_total * 100, 1) if week_total else 0.0
+
+    # 按项目聚合本周（若本周无数据则回退到该项目全部计划）
+    proj_week_map = {}
+    proj_all_map = {}
+    for r in plan_rows:
+        pno = (r.get('project_no') or '').strip()
+        if not pno:
+            continue
+        proj_all_map.setdefault(pno, []).append(r)
+        if cycle_start <= (r.get('plan_date') or '') <= cycle_end:
+            proj_week_map.setdefault(pno, []).append(r)
+
+    project_health = []
+    for pno in sorted(all_proj_set):
+        ptype = proj_types.get(pno, '海工')
+        is_ship = (ptype == '商船')
+        unit = 't' if is_ship else 'DI'
+        rows_for_proj = proj_week_map.get(pno) or proj_all_map.get(pno) or []
+        scope_label = '本周' if proj_week_map.get(pno) else '累计'
+        qt = len(rows_for_proj)
+        qd = sum(1 for r in rows_for_proj if (r.get('actual_date') or '').strip())
+        qr = round(qd / qt * 100, 1) if qt else 0.0
+
+        eng_t = 0.0
+        eng_d = 0.0
+        for r in rows_for_proj:
+            v = r.get('weight_kg') if is_ship else r.get('prefab_inch')
+            if v is not None:
+                fv = float(v) / 1000.0 if is_ship else float(v)
+                eng_t += fv
+                if (r.get('actual_date') or '').strip():
+                    eng_d += fv
+        eng_t = round(eng_t, 2 if is_ship else 1)
+        eng_d = round(eng_d, 2 if is_ship else 1)
+        eng_r = round(eng_d / eng_t * 100, 1) if eng_t > 0 else None
+
+        p_exc = exc_by_proj.get(pno) or {'open': 0, 'overdue': 0}
+        miss_cnt = missing_by_proj.get(pno, 0)
+        risk = _risk_level(qr, p_exc['overdue'], miss_cnt, qt)
+
+        project_health.append({
+            'project_no': pno,
+            'project_type': ptype,
+            'unit': unit,
+            'scope': scope_label,
+            'qty_done': qd,
+            'qty_total': qt,
+            'qty_rate': qr,
+            'eng_done': eng_d,
+            'eng_total': eng_t,
+            'eng_rate': eng_r,
+            'open_exc': p_exc['open'],
+            'overdue_exc': p_exc['overdue'],
+            'missing_weekly': miss_cnt,
+            'risk_level': risk,
+        })
+
+    project_health.sort(key=lambda x: (_risk_rank(x['risk_level']), x['qty_rate'], -x['overdue_exc'], x['project_no']))
+
+    red_cnt = sum(1 for p in project_health if p['risk_level'] == 'red')
+    amber_cnt = sum(1 for p in project_health if p['risk_level'] == 'amber')
+    green_cnt = sum(1 for p in project_health if p['risk_level'] == 'green')
+    top_risk_note = ''
+    if project_health and project_health[0]['risk_level'] in ('red', 'amber'):
+        p0 = project_health[0]
+        top_risk_note = '%s 达成 %.1f%% · 超期异常 %d 条' % (p0['project_no'], p0['qty_rate'], p0['overdue_exc'])
+
+    # 5. 近 14 天趋势（数量 + 预制寸径 DI）
+    trend_dates = [
+        (today_dt - datetime.timedelta(days=i)).strftime('%Y-%m-%d')
+        for i in range(13, -1, -1)
+    ]
+    trend_map = {
+        d: {'date': d, 'label': d[5:], 'plan_qty': 0, 'done_qty': 0, 'plan_di': 0.0, 'done_di': 0.0}
+        for d in trend_dates
+    }
+    for r in plan_rows:
+        pd = (r.get('plan_date') or '')[:10]
+        if pd not in trend_map:
+            continue
+        t = trend_map[pd]
+        t['plan_qty'] += 1
+        done = bool((r.get('actual_date') or '').strip())
+        if done:
+            t['done_qty'] += 1
+        di = r.get('prefab_inch')
+        if di is not None:
+            t['plan_di'] += float(di)
+            if done:
+                t['done_di'] += float(di)
+
+    trend_14d = []
+    for d in trend_dates:
+        t = trend_map[d]
+        t['plan_di'] = round(t['plan_di'], 1)
+        t['done_di'] = round(t['done_di'], 1)
+        t['qty_rate'] = round(t['done_qty'] / t['plan_qty'] * 100, 1) if t['plan_qty'] else None
+        t['di_rate'] = round(t['done_di'] / t['plan_di'] * 100, 1) if t['plan_di'] > 0 else None
+        trend_14d.append(t)
+
+    # 6. 中层 · 车间作战室：今日预警 + 每日×主管完成矩阵（支持按项目切换单/双指标）
+    selected_project = (project or '').strip()
+    if selected_project and selected_project not in all_proj_set:
+        selected_project = ''
+    sel_ptype = proj_types.get(selected_project, '海工') if selected_project else ''
+    sel_is_ship = (sel_ptype == '商船')
+    sel_unit = ('t' if sel_is_ship else 'DI') if selected_project else ''
+
+    # 矩阵日期列：当前 Fri-Thu 7 天
+    cs_dt = _parse_date(cycle_start) or today_dt
+    matrix_dates = [(cs_dt + datetime.timedelta(days=i)).strftime('%Y-%m-%d') for i in range(7)]
+    matrix_rows = [
+        r for r in plan_rows
+        if (not selected_project or r.get('project_no') == selected_project)
+        and (r.get('plan_date') or '') in matrix_dates
+    ]
+
+    sup_set = set()
+    for r in matrix_rows:
+        if r.get('supervisor'):
+            sup_set.add(r['supervisor'])
+    for s in weekly_audit.get('supervisors') or []:
+        if s.get('supervisor'):
+            sup_set.add(s['supervisor'])
+    matrix_supervisors = sorted(sup_set)
+
+    cells = {sup: {} for sup in matrix_supervisors}
+    for r in matrix_rows:
+        sup = r.get('supervisor') or ''
+        pd = (r.get('plan_date') or '')[:10]
+        if sup not in cells or pd not in matrix_dates:
+            continue
+        cell = cells[sup].setdefault(pd, {
+            'qty_done': 0, 'qty_total': 0, 'qty_rate': 0.0,
+            'eng_done': 0.0, 'eng_total': 0.0, 'eng_rate': None,
+        })
+        cell['qty_total'] += 1
+        done = bool((r.get('actual_date') or '').strip())
+        if done:
+            cell['qty_done'] += 1
+        if selected_project:
+            v = r.get('weight_kg') if sel_is_ship else r.get('prefab_inch')
+            if v is not None:
+                fv = float(v) / 1000.0 if sel_is_ship else float(v)
+                cell['eng_total'] += fv
+                if done:
+                    cell['eng_done'] += fv
+
+    for sup, dmap in cells.items():
+        for pd, cell in dmap.items():
+            cell['qty_rate'] = round(cell['qty_done'] / cell['qty_total'] * 100, 1) if cell['qty_total'] else 0.0
+            if selected_project:
+                cell['eng_total'] = round(cell['eng_total'], 2 if sel_is_ship else 1)
+                cell['eng_done'] = round(cell['eng_done'], 2 if sel_is_ship else 1)
+                cell['eng_rate'] = round(cell['eng_done'] / cell['eng_total'] * 100, 1) if cell['eng_total'] > 0 else None
+
+    due_today_open = sum(
+        1 for r in plan_rows
+        if not (r.get('actual_date') or '').strip() and (r.get('plan_date') or '') <= today
+    )
+
+    # 7. 基层 · 我的工作台：按目标主管汇总周计划漏项 + 统一待办（复用 todo.collect）
+    all_sups = sorted(set(matrix_supervisors) | {
+        (r.get('supervisor') or '').strip() for r in plan_rows if (r.get('supervisor') or '').strip()
+    } | {
+        (r.get('solver') or '').strip() for r in open_excs if (r.get('solver') or '').strip()
+    })
+
+    is_admin = bool(user and user.get('role') == 'admin')
+    user_name = ((user or {}).get('name') or '').strip()
+    if who_filter and (is_admin or not user):
+        target_name = who_filter.strip()
+    elif user_name and (user_name in all_sups or not is_admin):
+        target_name = user_name
+    elif all_sups:
+        target_name = all_sups[0]
+    else:
+        target_name = user_name
+
+    my_missing_weekly = [
+        it for it in all_missing_items
+        if (not target_name) or (it.get('supervisor') or '').strip() == target_name
+    ]
+
+    # 复用 todo.collect 口径构造当前目标人待办
+    pseudo_user = {'name': target_name, 'role': 'editor'} if target_name else (user or {'name': '', 'role': 'viewer'})
+    todo_data = todo_mod.collect(c, pseudo_user, scope='mine' if target_name else 'all', today=today)
+
+    projects_list = [
+        {
+            'project_no': p['project_no'],
+            'project_type': p['project_type'],
+            'unit': p['unit'],
+        }
+        for p in sorted(project_health, key=lambda x: x['project_no'])
+    ]
+
+    return {
+        'meta': {
+            'today': today,
+            'cycle_start': cycle_start,
+            'cycle_end': cycle_end,
+            'audit_schedule': '每周四 07:00',
+            'default_tier': infer_default_tier(user),
+            'is_admin': is_admin,
+            'user': {
+                'name': user_name,
+                'role': (user or {}).get('role') or 'guest',
+                'perms': (user or {}).get('perms') or {},
+            },
+            'active_batch': cutting['batch'],
+            'active_batch_name': cutting['batch_name'],
+            'projects': projects_list,
+        },
+        'exec': {
+            'kpi': {
+                'week_plan_total': week_total,
+                'week_plan_done': week_done,
+                'week_plan_rate': week_rate,
+                'risk_red': red_cnt,
+                'risk_amber': amber_cnt,
+                'risk_green': green_cnt,
+                'risk_top_note': top_risk_note,
+                'overdue_exc_total': len(overdue_excs),
+                'open_exc_total': len(open_excs),
+                'overdue_exc_top': [
+                    {'cat1': b['cat1'], 'count': b['count']} for b in overdue_blockers[:3]
+                ],
+                'cutting_load_pct': cutting['load_pct'],
+                'cutting_devices_count': len(cutting['devices']),
+                'cutting_done_cuts': cutting['done_cuts'],
+                'cutting_total_cuts': cutting['total_cuts'],
+                'cutting_progress_pct': cutting['progress_pct'],
+            },
+            'project_health': project_health,
+            'trend_14d': trend_14d,
+            'overdue_blockers': overdue_blockers,
+        },
+        'mid': {
+            'alerts': {
+                'due_today_open': due_today_open,
+                'overdue_exc': len(overdue_excs),
+                'weekly_missing': weekly_audit.get('total_missing', 0),
+                'cutting_unreported': cutting['unreported_cuts'],
+            },
+            'matrix': {
+                'selected_project': selected_project,
+                'project_type': sel_ptype,
+                'unit': sel_unit,
+                'dates': matrix_dates,
+                'supervisors': matrix_supervisors,
+                'cells': cells,
+            },
+            'weekly_audit': weekly_audit,
+            'supervisor_exc': supervisor_exc,
+            'cutting': {
+                'batch': cutting['batch'],
+                'batch_name': cutting['batch_name'],
+                'load_pct': cutting['load_pct'],
+                'progress_pct': cutting['progress_pct'],
+                'total_cuts': cutting['total_cuts'],
+                'done_cuts': cutting['done_cuts'],
+                'devices': cutting['devices'],
+            },
+        },
+        'front': {
+            'target_name': target_name,
+            'can_switch_who': is_admin or not user,
+            'supervisors': all_sups,
+            'missing_weekly': my_missing_weekly,
+            'todos': todo_data.get('items') or [],
+            'todo_counts': todo_data.get('counts') or {},
+            'cutting_tasks': cutting['tasks'],
+        },
+    }
