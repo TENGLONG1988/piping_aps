@@ -1351,7 +1351,7 @@ class Handler(BaseHTTPRequestHandler):
             skipped_rows = []
             ok, updated, synced, fail, upd_rows = plan.bulk_insert(
                 c, recs, user['name'], actor=user, skipped_rows=skipped_rows)
-            log_event(c, '', '导入', '计划明细 xlsx：' + os.path.basename(fn) +
+            log_event(c, '', '导入', '日计划明细 xlsx：' + os.path.basename(fn) +
                       '（新增 %d / 更新 %d / 跳过 %d / 转异常 %d / 失败 %d）' % (
                           ok, updated, len(skipped_rows), synced, len(fail)), user['name'])
             return self.send_json({
@@ -1412,6 +1412,13 @@ class Handler(BaseHTTPRequestHandler):
                 'project_rules': proj_rules,
                 'project_types': proj_types,
             })
+        if p == '/api/plan/weekly_list':
+            q_kw = (q.get('q') or [''])[0]
+            cyc = (q.get('cycle') or ['current'])[0]
+            st = (q.get('status') or ['all'])[0]
+            ow = (q.get('owner') or [''])[0]
+            ref_d = (q.get('date') or [''])[0] or None
+            return self.send_json({'ok': True, **plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d)})
         if p == '/api/plan/weekly_audit':
             ref_d = (q.get('date') or [''])[0] or None
             return self.send_json({'ok': True, **plan.get_weekly_audit(c, ref_date=ref_d)})
@@ -1421,9 +1428,9 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
         if p == '/api/plan/export':
-            return self.send_xlsx(plan.build_export_xlsx(plan.all_rows(c)), '计划明细.xlsx')
+            return self.send_xlsx(plan.build_export_xlsx(plan.all_rows(c)), '日计划明细.xlsx')
         if p == '/api/plan/template':
-            return self.send_xlsx(plan.build_template_xlsx(c), '计划明细导入模板.xlsx')
+            return self.send_xlsx(plan.build_template_xlsx(c), '日计划明细导入模板.xlsx')
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def plan_post(self, p, b, c, who, user=None):
