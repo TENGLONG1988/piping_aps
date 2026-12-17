@@ -19,13 +19,19 @@ from http.server import ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.common.by import By
-from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
+try:
+    from selenium import webdriver
+    from selenium.webdriver.chrome.options import Options
+    from selenium.webdriver.chrome.service import Service
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.common.keys import Keys
+    from selenium.webdriver.support.ui import WebDriverWait
+    from selenium.webdriver.support import expected_conditions as EC
+    _SELENIUM_READY = True
+    _SELENIUM_ERR = ''
+except ImportError as exc:  # selenium 是可选端到端测试依赖，缺失时优雅跳过，不影响 CI 其余用例
+    _SELENIUM_READY = False
+    _SELENIUM_ERR = str(exc)
 
 from server import app as srv_app
 
@@ -37,6 +43,9 @@ def _find_chrome_and_driver():
 
 
 def main():
+    if not _SELENIUM_READY:
+        print('SKIP: 未安装 selenium（可选端到端测试依赖，不影响主功能）：%s' % _SELENIUM_ERR)
+        return
     chrome_bin, driver_bin = _find_chrome_and_driver()
     if not chrome_bin:
         print('SKIP: 未检测到 chromium / google-chrome')
