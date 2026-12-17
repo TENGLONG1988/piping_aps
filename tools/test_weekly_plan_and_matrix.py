@@ -1,0 +1,118 @@
+# -*- coding: utf-8 -*-
+"""周计划导入、上周五~本周四日计划分解遗漏校验、项目海工/商船类型与寸径/重量匹配回归测试。"""
+import io
+import os
+import sqlite3
+import sys
+from datetime import date
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from server import exc, plan
+
+
+def make_db():
+    c = sqlite3.connect(':memory:')
+    exc.init_exc_db(c)
+    plan.init_plan_db(c)
+    return c
+
+
+def test_fri_thu_cycle():
+    # 周四 2026-12-17 -> 上周五 2026-12-11 ~ 本周四 2026-12-17
+    assert plan.fri_thu_cycle(date(2026, 12, 17)) == ('2026-12-11', '2026-12-17')
+    # 周五 2026-12-11 -> 2026-12-11 ~ 2026-12-17
+    assert plan.fri_thu_cycle(date(2026, 12, 11)) == ('2026-12-11', '2026-12-17')
+    # 周三 2026-12-16 -> 2026-12-11 ~ 2026-12-17
+    assert plan.fri_thu_cycle(date(2026, 12, 16)) == ('2026-12-11', '2026-12-17')
+    # 周五 2026-12-18 -> 新周期 2026-12-18 ~ 2026-12-24
+    assert plan.fri_thu_cycle(date(2026, 12, 18)) == ('2026-12-18', '2026-12-24')
+
+
+def test_project_types_offshore_and_merchant():
+    c = make_db()
+    # 支持对象形式设置海工/商船
+    n = exc.set_project_rules(c, [
+        {'project_no': 'F502HULL', 'project_type': '海工'},
+        {'project_no': 'S416-1', 'project_type': '商船'},
+        {'project_no': 'F450TOPSIDE'},  # 缺省默认海工
+    ])
+    assert n == 3
+    projs, on = exc.get_project_rules(c)
+    assert on and set(projs) == {'F502HULL', 'S416-1', 'F450TOPSIDE'}
+    pt = exc.get_project_types(c)
+    assert pt['F502HULL'] == '海工'
+    assert pt['S416-1'] == '商船'
+    assert pt['F450TOPSIDE'] == '海工'
+
+    # 兼容旧字符串列表保存时保留既有项目类型
+    exc.set_project_rules(c, ['F502HULL', 'S416-1'])
+    pt2 = exc.get_project_types(c)
+    assert pt2['S416-1'] == '商船'
+    assert pt2['F502HULL'] == '海工'
+
+
+def test_weekly_import_serial_date_audit_and_qty_match():
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(plan.WEEKLY_HEADERS)
+    # 含正常日期与 Excel 序列号日期 (46374 -> 2026-12-18, 下周期; 46370 -> 2026-12-14, 本周期)
+    ws.append([1, 'F502HULL', '2026-12-07', 'NA', 'L300', 'L300-49-SP1', 2, 12.5, None,
+               'DNV III', '316L', '成品管', '船坞D', 'NA', '下料-组对', '李晟豪', '2026-12-12', ''])
+    ws.append([2, 'F502HULL', '2026-12-07', 'NA', 'L300', 'L300-49-SP1', 2, 12.5, None,
+               'DNV III', '316L', '成品管', '船坞D', 'NA', '焊前-焊后', '王云龙', 46370, ''])
+    ws.append([3, 'S416-1', '2026-12-08', 'NA', 'B101', 'B101-01-SP1', 4, None, 1850.0,
+               'CCS', 'CS', '成品管', '总段', 'NA', '焊前-焊后', '王云龙', '2026-12-15', ''])
+    # 下周期 (2026-12-18) 不应计入 12-11~12-17 校验
+    ws.append([4, 'F502HULL', '2026-12-10', 'NA', 'L300', 'L300-99-SP1', 3, 20.0, None,
+               'DNV III', '316L', '成品管', '船坞D', 'NA', '下料-组对', '李晟豪', 46374, ''])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    head, recs = plan.parse_weekly_xlsx(buf.getvalue())
+    assert len(recs) == 4
+    assert recs[1]['plan_date'] == '2026-12-14'
+    assert recs[3]['plan_date'] == '2026-12-18'
+
+    c = make_db()
+    res = plan.import_weekly_items(c, recs, who='测试员')
+    assert res['added'] == 4 and res['updated'] == 0 and res['failed_count'] == 0
+    # 幂等重导应走 update 而不重复插入
+    res2 = plan.import_weekly_items(c, recs, who='测试员')
+    assert res2['added'] == 0 and res2['updated'] == 4
+
+    # 录入部分日计划：李晟豪已分解 L300-49-SP1，王云龙仅分解了 L300-49-SP1，遗漏了 B101-01-SP1
+    plan.create_item(c, {'项目号': 'F502HULL', '管段号': 'L300-49-SP1', '计划完成日期': '2026-12-12', '主管': '李晟豪'}, '测试员')
+    plan.create_item(c, {'项目号': 'F502HULL', '管段号': 'L300-49-SP1', '计划完成日期': '2026-12-14', '主管': '王云龙'}, '测试员')
+
+    # 验证 all_rows 自动按管段号匹配到预制寸径（不去重出错、也不重复翻倍）
+    rows = plan.all_rows(c)
+    assert len(rows) == 2
+    assert all(r['prefab_inch'] == 12.5 for r in rows)
+
+    # 模拟周四 2026-12-17 07:00 校验上周五(12-11)~本周四(12-17)
+    audit = plan.run_weekly_audit(c, ref_date=date(2026, 12, 17), trigger_type='scheduled', who='系统定时', save=True)
+    assert audit['cycle_start'] == '2026-12-11'
+    assert audit['cycle_end'] == '2026-12-17'
+    assert audit['total_weekly'] == 3  # 第 4 条 12-18 属于下周期，不在本周期内
+    assert audit['total_decomposed'] == 2
+    assert audit['total_missing'] == 1
+    sup_map = {s['supervisor']: s for s in audit['supervisors']}
+    assert sup_map['李晟豪']['missing_count'] == 0
+    assert sup_map['王云龙']['missing_count'] == 1
+    assert sup_map['王云龙']['missing_items'][0]['pipe_no'] == 'B101-01-SP1'
+
+    # 快照可读回
+    snap = plan.get_weekly_audit(c, ref_date=date(2026, 12, 17))
+    assert snap['from_snapshot'] is True
+    assert snap['total_missing'] == 1
+
+
+if __name__ == '__main__':
+    test_fri_thu_cycle()
+    test_project_types_offshore_and_merchant()
+    test_weekly_import_serial_date_audit_and_qty_match()
+    print('ALL WEEKLY PLAN & MATRIX TESTS PASSED')
