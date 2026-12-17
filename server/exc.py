@@ -581,8 +581,14 @@ def sync_to_plan(c, exc_row, touched=None):
     if not (pipe_no and solver):
         return 0
     hits = c.execute(
-        'SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items WHERE pipe_no=? AND supervisor=?',
-        (pipe_no, solver)).fetchall()
+        'SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items WHERE exc_id=? ORDER BY plan_date DESC, id DESC',
+        (eid,)).fetchall() if eid is not None else []
+    if not hits:
+        hits = c.execute(
+            "SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items "
+            "WHERE pipe_no=? AND supervisor=? "
+            "ORDER BY CASE WHEN COALESCE(actual_date, '') = '' THEN 0 ELSE 1 END, plan_date DESC, id DESC LIMIT 1",
+            (pipe_no, solver)).fetchall()
     if not hits:
         return 0
     done_date = date10(exc_row.get('done_date')) if norm(exc_row.get('done_date')) else ''
