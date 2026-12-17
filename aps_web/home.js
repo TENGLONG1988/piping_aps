@@ -420,7 +420,12 @@
       '</div>' +
       '<div class="home-grid-2">' +
         '<div class="panel">' +
-          '<div class="panel-head"><h2>周计划分解校验（周五~下周四）</h2><span class="panel-note">点击工程师卡片下钻周计划明细</span></div>' +
+          '<div class="panel-head"><h2>周计划分解校验（上周五~本周四）</h2>' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              '<span class="panel-note">点击工程师卡片下钻周计划明细</span>' +
+              '<button class="btn btn-primary" type="button" id="homeMidAuditRunBtn">手动校验</button>' +
+            '</div>' +
+          '</div>' +
           auditHtml +
         '</div>' +
         '<div style="display:flex;flex-direction:column;gap:14px">' +
@@ -543,6 +548,30 @@
       '</div>';
   }
 
+  /* ---------- 写操作：手动触发周计划分解校验 ---------- */
+  async function runWeeklyAudit(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = '校验中…'; }
+    try {
+      const r = await fetch('/api/plan/weekly_audit/run', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-APS-Client': '1' },
+        body: JSON.stringify({}),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.error) {
+        toast(j.error || ('校验失败（HTTP ' + r.status + '）'), true);
+        return;
+      }
+      toast('校验完成（' + (j.cycle_start || '') + ' ~ ' + (j.cycle_end || '') + '）：共遗漏 ' + (j.total_missing || 0) + ' 条');
+      await fetchOverview();
+    } catch (e) {
+      toast('校验失败：' + e.message, true);
+    } finally {
+      if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = '手动校验'; }
+    }
+  }
+
   /* ---------- 写操作：待办完工 ---------- */
   async function completeTodos(items) {
     if (!items || !items.length) return;
@@ -633,6 +662,10 @@
       });
     });
 
+    const auditBtn = $('homeMidAuditRunBtn');
+    if (auditBtn) {
+      auditBtn.addEventListener('click', () => runWeeklyAudit(auditBtn));
+    }
     const projSel = $('homeMidProjSel');
     if (projSel) {
       projSel.addEventListener('change', () => {
