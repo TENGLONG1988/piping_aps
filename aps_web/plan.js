@@ -113,7 +113,7 @@ const PLAN = (function () {
   function applyPerm() {
     const canEdit = perm('plan_edit');
     const canDel = perm('plan_delete');
-    ['planBtnNew', 'planBtnUpload', 'planBtnWeeklyUpload', 'planBtnAuditRun', 'planBtnImport', 'planBtnComplete'].forEach(id => {
+    ['planBtnNew', 'planBtnUpload', 'planBtnWeeklyUpload', 'planBtnAuditRun', 'planBtnWeeklyAuditRun', 'planBtnImport', 'planBtnComplete'].forEach(id => {
       const b = $(id);
       if (b) b.style.display = canEdit ? '' : 'none';
     });
@@ -825,6 +825,10 @@ const PLAN = (function () {
       ST.audit = await api('weekly_audit/run', {});
       ST.audit.has_weekly_data = (ST.audit.total_weekly || 0) > 0 || (ST.audit.weekly_total_all || 0) > 0;
       renderWeeklyAudit();
+      if (ST.view === 'weekly') {
+        await loadWeeklyRows();
+        renderWeeklyGrid();
+      }
       toast('校验完成（' + ST.audit.cycle_start + ' ~ ' + ST.audit.cycle_end + '）：共遗漏 ' + (ST.audit.total_missing || 0) + ' 条');
     } catch (e) { toast('校验失败：' + e.message, true); }
   }
@@ -1270,6 +1274,7 @@ const PLAN = (function () {
     on('planBtnUpload', openUpload);
     on('planBtnWeeklyUpload', openWeeklyUpload);
     on('planBtnAuditRun', runWeeklyAuditNow);
+    on('planBtnWeeklyAuditRun', runWeeklyAuditNow);
     on('planBtnImport', openImport);
     on('planBtnComplete', () => quickComplete([...ST.sel].map(Number)));
     on('planBtnDel', async () => {
