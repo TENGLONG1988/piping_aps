@@ -1,7 +1,7 @@
 /* ==========================================================================
    Piping APS — 首页看板（经营总览 / 车间调度 / 我的工作台）
    统一数据源：GET /api/home/overview
-   写操作复用既有接口：POST /api/plan/create、POST /api/todo/batch
+   写操作复用既有接口：POST /api/plan/weekly_audit/run、POST /api/todo/batch
    ========================================================================== */
 (function () {
   'use strict';
@@ -18,11 +18,32 @@
     selectedTodoKeys: new Set(),
   };
 
+  const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
   function $(id) { return document.getElementById(id); }
   function esc(s) {
     return String(s == null ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function hasPerm(k) {
+    return (window.EXC && typeof window.EXC.perm === 'function') ? window.EXC.perm(k) : true;
+  }
+  function permTitle(k) {
+    const label = (window.EXC && typeof window.EXC.permName === 'function') ? window.EXC.permName(k) : k;
+    return '无权限：需要「' + label + '」权限';
+  }
+  function lockBtn(el, permKey, opts) {
+    if (!el) return;
+    if (window.EXC && typeof window.EXC.lockBtn === 'function') {
+      window.EXC.lockBtn(el, permKey, opts);
+      return;
+    }
+    const ok = hasPerm(permKey);
+    el.classList.toggle('perm-locked', !ok);
+    el.disabled = !ok || !!(opts && opts.disabled);
+    if (!ok) { el.title = permTitle(permKey); el.dataset.permTitleSet = '1'; }
+    else if (el.dataset.permTitleSet) { el.removeAttribute('title'); delete el.dataset.permTitleSet; }
   }
   function toast(msg, bad) {
     if (window.EXC && typeof window.EXC.toast === 'function') {
@@ -35,22 +56,31 @@
     t.className = 'toast show' + (bad ? ' bad' : '');
     setTimeout(() => { t.className = 'toast'; }, 2600);
   }
-  function barTone(pct) {
-    if (pct == null) return 'b-blue';
-    if (pct >= 90) return 'b-green';
-    if (pct >= 80) return 'b-amber';
-    return 'b-red';
-  }
   function pctColor(pct) {
     if (pct == null) return 'var(--ink-3)';
     if (pct >= 90) return 'var(--green)';
     if (pct >= 80) return 'var(--orange)';
     return 'var(--red)';
   }
+  function cellCls(pct, isFuture) {
+    if (pct == null) return isFuture ? 'future' : 'warn';
+    if (pct >= 90) return 'ok';
+    if (pct >= 80) return 'warn';
+    return isFuture ? 'future' : 'err';
+  }
   function fmtNum(v, digits) {
     if (v == null || isNaN(v)) return '-';
     const n = Number(v);
     return digits === 0 ? String(Math.round(n)) : n.toFixed(digits).replace(/\.0+$/, '').replace(/(\.\d*[1-9])0+$/, '$1');
+  }
+  function avatarChar(name) {
+    const s = String(name || '?').trim();
+    return s ? s.slice(0, 1) : '?';
+  }
+  function dayWeekday(iso, todayIso) {
+    if (iso === todayIso) return '今天';
+    const d = new Date(iso + 'T00:00:00');
+    return isNaN(d.getTime()) ? '' : WEEKDAYS[d.getDay()];
   }
 
   async function fetchOverview() {
@@ -79,8 +109,8 @@
     } catch (e) {
       const body = $('homeBody');
       if (body) {
-        body.innerHTML = '<div class="panel"><div class="home-empty">首页看板数据暂未连接后端服务（' +
-          esc(e.message) + '）。请通过 <code>python -m server</code> 启动后查看实时数据。</div></div>';
+        body.innerHTML = '<div class="panel"><div class="panel-body"><div class="home-empty">首页看板数据暂未连接后端服务（' +
+          esc(e.message) + '）。请通过 <code>python -m server</code> 启动后查看实时数据。</div></div></div>';
       }
     } finally {
       ST.loading = false;
@@ -127,7 +157,7 @@
       return '<div class="home-empty">近 14 天暂无计划记录</div>';
     }
     const isDi = mode === 'di';
-    const W = 680, H = 220, padL = 42, padR = 42, padT = 18, padB = 30;
+    const W = 680, H = 228, padL = 42, padR = 44, padT = 18, padB = 30;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const maxVal = Math.max(
@@ -135,20 +165,28 @@
       ...rows.map(r => isDi ? Math.max(r.plan_di || 0, r.done_di || 0) : Math.max(r.plan_qty || 0, r.done_qty || 0))
     );
     const step = plotW / rows.length;
-    const barW = Math.max(8, Math.min(20, step * 0.42));
+    const barW = Math.max(8, Math.min(20, step * 0.44));
+
+    const defs = '<defs>' +
+      '<linearGradient id="homeTrendAreaGrad" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0%" stop-color="var(--green)" stop-opacity="0.18"/>' +
+        '<stop offset="100%" stop-color="var(--green)" stop-opacity="0.01"/>' +
+      '</linearGradient>' +
+      '</defs>';
 
     let gridSvg = '';
     for (let i = 0; i <= 4; i++) {
       const y = padT + (plotH * i) / 4;
       const v = Math.round(maxVal * (1 - i / 4));
       const pctTick = Math.round(100 * (1 - i / 4));
-      gridSvg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--line-2)" stroke-width="1"/>';
-      gridSvg += '<text x="' + (padL - 6) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" font-size="10" fill="var(--ink-4)">' + v + '</text>';
-      gridSvg += '<text x="' + (W - padR + 6) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="start" font-size="10" fill="var(--ink-4)">' + pctTick + '%</text>';
+      const dash = i === 4 ? '' : ' stroke-dasharray="3 3"';
+      gridSvg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--line)" stroke-width="1"' + dash + '/>';
+      gridSvg += '<text x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" font-size="10" font-family="var(--font-mono)" fill="var(--ink-4)">' + v + '</text>';
+      gridSvg += '<text x="' + (W - padR + 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="start" font-size="10" font-family="var(--font-mono)" fill="var(--ink-4)">' + pctTick + '%</text>';
     }
 
     let barsSvg = '';
-    let linePts = [];
+    let lineCoords = [];
     let dotsSvg = '';
     let labelsSvg = '';
 
@@ -165,30 +203,38 @@
       const tip = r.date + ' · 计划 ' + fmtNum(pv, isDi ? 1 : 0) + (isDi ? ' DI' : ' 根') +
         ' / 完成 ' + fmtNum(dv, isDi ? 1 : 0) + (rate != null ? '（' + rate + '%）' : '');
 
-      barsSvg += '<rect x="' + (cx - barW / 2).toFixed(1) + '" y="' + py.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + ph.toFixed(1) + '" rx="3" fill="var(--line)" opacity="0.75"><title>' + esc(tip) + '</title></rect>';
-      barsSvg += '<rect x="' + (cx - barW / 2).toFixed(1) + '" y="' + dy.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + dh.toFixed(1) + '" rx="3" fill="' + (isDi ? 'var(--cyan)' : 'var(--blue)') + '"><title>' + esc(tip) + '</title></rect>';
+      barsSvg += '<rect x="' + (cx - barW / 2).toFixed(1) + '" y="' + py.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + ph.toFixed(1) + '" rx="3.5" fill="var(--line)" opacity="0.65"><title>' + esc(tip) + '</title></rect>';
+      barsSvg += '<rect x="' + (cx - barW / 2).toFixed(1) + '" y="' + dy.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + dh.toFixed(1) + '" rx="3.5" fill="' + (isDi ? 'var(--cyan)' : 'var(--blue)') + '" opacity="0.92"><title>' + esc(tip) + '</title></rect>';
 
       if (rate != null) {
         const ly = padT + plotH * (1 - Math.min(100, Math.max(0, rate)) / 100);
-        linePts.push(cx.toFixed(1) + ',' + ly.toFixed(1));
-        dotsSvg += '<circle cx="' + cx.toFixed(1) + '" cy="' + ly.toFixed(1) + '" r="3.2" fill="var(--surface)" stroke="var(--green)" stroke-width="2"><title>' + esc(tip) + '</title></circle>';
+        lineCoords.push([cx, ly]);
+        dotsSvg += '<circle cx="' + cx.toFixed(1) + '" cy="' + ly.toFixed(1) + '" r="3.5" fill="var(--surface)" stroke="var(--green)" stroke-width="2"><title>' + esc(tip) + '</title></circle>';
       }
       if (idx % 2 === 0 || idx === rows.length - 1) {
-        labelsSvg += '<text x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--ink-3)">' + esc(r.label) + '</text>';
+        labelsSvg += '<text x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" font-family="var(--font-mono)" fill="var(--ink-3)">' + esc(r.label) + '</text>';
       }
     });
 
+    const linePts = lineCoords.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1));
+    let areaSvg = '';
+    if (lineCoords.length >= 2) {
+      const firstX = lineCoords[0][0].toFixed(1);
+      const lastX = lineCoords[lineCoords.length - 1][0].toFixed(1);
+      const baseY = (padT + plotH).toFixed(1);
+      areaSvg = '<polygon fill="url(#homeTrendAreaGrad)" points="' + firstX + ',' + baseY + ' ' + linePts.join(' ') + ' ' + lastX + ',' + baseY + '"/>';
+    }
     const polySvg = linePts.length >= 2
-      ? '<polyline fill="none" stroke="var(--green)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' + linePts.join(' ') + '"/>'
+      ? '<polyline fill="none" stroke="var(--green)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="' + linePts.join(' ') + '"/>'
       : '';
 
     return '<div class="home-svg-wrap"><svg class="home-svg-chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet">' +
-      gridSvg + barsSvg + polySvg + dotsSvg + labelsSvg +
+      defs + gridSvg + areaSvg + barsSvg + polySvg + dotsSvg + labelsSvg +
       '</svg></div>' +
       '<div class="home-chart-legend">' +
       '<span><i class="home-legend-dot" style="background:var(--line)"></i>计划' + (isDi ? '寸径(DI)' : '根数') + '</span>' +
       '<span><i class="home-legend-dot" style="background:' + (isDi ? 'var(--cyan)' : 'var(--blue)') + '"></i>完成' + (isDi ? '寸径(DI)' : '根数') + '</span>' +
-      '<span><i class="home-legend-dot" style="background:var(--green)"></i>日达成率(%)</span>' +
+      '<span><i class="home-legend-line"></i>日达成率(%)</span>' +
       '</div>';
   }
 
@@ -200,28 +246,30 @@
 
     const riskText = (k.risk_red || 0) + ' 红 · ' + (k.risk_amber || 0) + ' 黄';
     const excTopStr = (k.overdue_exc_top || []).map(x => x.cat1 + ' ' + x.count).join(' · ') || '当前无超期异常';
+    const riskCls = (k.risk_red || 0) > 0 ? 'kpi-danger' : ((k.risk_amber || 0) > 0 ? 'kpi-warn' : 'kpi-ok');
+    const excCls = (k.overdue_exc_total || 0) > 0 ? 'kpi-warn' : 'kpi-ok';
 
     const kpiHtml =
-      '<div class="home-kpi-grid">' +
-        '<div class="home-kpi-card clickable" data-jump="plan">' +
-          '<div class="home-kpi-label">本周期全厂计划达成</div>' +
-          '<div class="home-kpi-val is-blue">' + fmtNum(k.week_plan_rate, 1) + '%</div>' +
-          '<div class="home-kpi-sub">' + (k.week_plan_done || 0) + ' / ' + (k.week_plan_total || 0) + ' 根（周五~下周四）</div>' +
+      '<div class="kpis home-kpis-4">' +
+        '<div class="kpi accent plan-kpi-click" data-jump="plan" title="点击进入计划看板">' +
+          '<div class="kpi-label">本周期全厂计划达成</div>' +
+          '<div class="kpi-value">' + fmtNum(k.week_plan_rate, 1) + '%</div>' +
+          '<div class="kpi-sub">' + (k.week_plan_done || 0) + ' / ' + (k.week_plan_total || 0) + ' 根（周五~下周四）</div>' +
         '</div>' +
-        '<div class="home-kpi-card clickable" data-jump="mid">' +
-          '<div class="home-kpi-label">交付风险项目</div>' +
-          '<div class="home-kpi-val ' + ((k.risk_red || 0) > 0 ? 'is-red' : ((k.risk_amber || 0) > 0 ? 'is-amber' : 'is-green')) + '">' + riskText + '</div>' +
-          '<div class="home-kpi-sub">' + esc(k.risk_top_note || ('受控项目 ' + (k.risk_green || 0) + ' 个')) + '</div>' +
+        '<div class="kpi ' + riskCls + ' plan-kpi-click" data-jump="mid" title="点击切换车间调度视角">' +
+          '<div class="kpi-label">交付风险项目</div>' +
+          '<div class="kpi-value">' + riskText + '</div>' +
+          '<div class="kpi-sub">' + esc(k.risk_top_note || ('受控项目 ' + (k.risk_green || 0) + ' 个')) + '</div>' +
         '</div>' +
-        '<div class="home-kpi-card clickable" data-jump="exception">' +
-          '<div class="home-kpi-label">跨部门超期异常</div>' +
-          '<div class="home-kpi-val ' + ((k.overdue_exc_total || 0) > 0 ? 'is-amber' : 'is-green') + '">' + (k.overdue_exc_total || 0) + ' 条</div>' +
-          '<div class="home-kpi-sub">' + esc(excTopStr) + '（未闭环共 ' + (k.open_exc_total || 0) + ' 条）</div>' +
+        '<div class="kpi ' + excCls + ' plan-kpi-click" data-jump="exception" title="点击查看异常管理">' +
+          '<div class="kpi-label">跨部门超期异常</div>' +
+          '<div class="kpi-value">' + (k.overdue_exc_total || 0) + ' 条</div>' +
+          '<div class="kpi-sub">' + esc(excTopStr) + '（未闭环共 ' + (k.open_exc_total || 0) + ' 条）</div>' +
         '</div>' +
-        '<div class="home-kpi-card clickable" data-jump="cutting">' +
-          '<div class="home-kpi-label">下料设备综合负荷</div>' +
-          '<div class="home-kpi-val is-green">' + fmtNum(k.cutting_load_pct, 1) + '%</div>' +
-          '<div class="home-kpi-sub">' + (k.cutting_devices_count || 0) + ' 台设备 · 报工 ' + (k.cutting_done_cuts || 0) + '/' + (k.cutting_total_cuts || 0) + ' 刀</div>' +
+        '<div class="kpi kpi-ok plan-kpi-click" data-jump="cutting" title="点击查看下料作业看板">' +
+          '<div class="kpi-label">下料设备综合负荷</div>' +
+          '<div class="kpi-value">' + fmtNum(k.cutting_load_pct, 1) + '%</div>' +
+          '<div class="kpi-sub">' + (k.cutting_devices_count || 0) + ' 台设备 · 报工 ' + (k.cutting_done_cuts || 0) + '/' + (k.cutting_total_cuts || 0) + ' 刀</div>' +
         '</div>' +
       '</div>';
 
@@ -235,7 +283,7 @@
           const engLabel = isShip ? '重量' : '寸径';
           const engText = p.eng_total > 0 ? (fmtNum(p.eng_done, isShip ? 2 : 1) + '/' + fmtNum(p.eng_total, isShip ? 2 : 1) + ' ' + p.unit) : '待导入周计划';
           const engPct = p.eng_rate != null ? p.eng_rate + '%' : '-';
-          return '<div class="home-proj-card risk-' + p.risk_level + '" data-drill-proj="' + esc(p.project_no) + '">' +
+          return '<div class="home-proj-card risk-' + p.risk_level + '" data-drill-proj="' + esc(p.project_no) + '" title="点击下钻至该项目的车间调度矩阵">' +
             '<div class="home-proj-head">' +
               '<div class="home-proj-title"><span>' + esc(p.project_no) + '</span>' + typeTag + '</div>' +
               riskTag +
@@ -258,14 +306,15 @@
 
     const maxBlocker = Math.max(1, ...blockers.map(b => b.count || 0));
     const blockersHtml = blockers.length
-      ? '<div class="home-blocker-list">' + blockers.map((b, i) => {
-          const w = Math.max(14, Math.round((b.count / maxBlocker) * 100));
-          return '<div class="home-blocker-item" data-blocker-idx="' + i + '">' +
-            '<div class="home-blocker-top">' +
-              '<strong>' + esc(b.cat1) + (b.projects && b.projects.length ? ' <span style="font-weight:400;color:var(--ink-3)">(' + esc(b.projects.join(' / ')) + ')</span>' : '') + '</strong>' +
-              '<span class="meta">' + b.count + ' 条 · 最长 +' + b.max_delay + '天</span>' +
+      ? '<div class="rank-list">' + blockers.map((b, i) => {
+          const w = Math.max(12, Math.round((b.count / maxBlocker) * 100));
+          const projStr = b.projects && b.projects.length ? ' <span style="font-weight:400;color:var(--ink-3);font-size:11.5px">(' + esc(b.projects.join(' / ')) + ')</span>' : '';
+          return '<div class="rank-row" data-blocker-idx="' + i + '" title="点击查看超期异常明细">' +
+            '<div class="rank-top">' +
+              '<span class="rank-name">' + esc(b.cat1) + projStr + '</span>' +
+              '<span class="rank-meta"><b style="color:var(--red)">' + b.count + '</b> 条 · 最长 +' + b.max_delay + '天</span>' +
             '</div>' +
-            '<div class="home-bar"><i class="b-red" style="width:' + w + '%"></i></div>' +
+            '<div class="rank-track"><span class="rank-seg" style="width:' + w + '%;background:var(--red)"></span></div>' +
           '</div>';
         }).join('') + '</div>'
       : '<div class="home-empty">当前无超期阻塞异常</div>';
@@ -273,22 +322,24 @@
     return kpiHtml +
       '<div class="panel">' +
         '<div class="panel-head"><h2>项目交付健康度（按风险排序）</h2><span class="panel-note">海工核算预制寸径 DI · 商船核算重量 t · 点击项目卡片穿透至车间调度</span></div>' +
-        projCardsHtml +
+        '<div class="panel-body">' + projCardsHtml + '</div>' +
       '</div>' +
       '<div class="home-grid-2-wide">' +
         '<div class="panel">' +
           '<div class="panel-head">' +
             '<h2>近 14 天车间产出与达成率趋势</h2>' +
-            '<div class="home-pill-group">' +
-              '<button class="home-pill ' + (ST.trendMode === 'qty' ? 'active' : '') + '" data-trend-mode="qty">按管段数量</button>' +
-              '<button class="home-pill ' + (ST.trendMode === 'di' ? 'active' : '') + '" data-trend-mode="di">按预制寸径 (DI)</button>' +
+            '<div class="panel-head-r">' +
+              '<div class="seg-tabs">' +
+                '<button class="seg-tab ' + (ST.trendMode === 'qty' ? 'active' : '') + '" type="button" data-trend-mode="qty">按管段数量</button>' +
+                '<button class="seg-tab ' + (ST.trendMode === 'di' ? 'active' : '') + '" type="button" data-trend-mode="di">按预制寸径 (DI)</button>' +
+              '</div>' +
             '</div>' +
           '</div>' +
-          renderTrendSvg(ex.trend_14d || [], ST.trendMode) +
+          '<div class="panel-body">' + renderTrendSvg(ex.trend_14d || [], ST.trendMode) + '</div>' +
         '</div>' +
         '<div class="panel">' +
           '<div class="panel-head"><h2>跨部门阻塞 Top 超期异常</h2><span class="panel-note">点击查看超期明细并督办</span></div>' +
-          blockersHtml +
+          '<div class="panel-body">' + blockersHtml + '</div>' +
         '</div>' +
       '</div>';
   }
@@ -304,23 +355,31 @@
     const meta = ST.data.meta || {};
     const projs = meta.projects || [];
 
+    const dueCls = (alerts.due_today_open || 0) > 0 ? 'kpi-danger' : 'kpi-ok';
+    const excCls = (alerts.overdue_exc || 0) > 0 ? 'kpi-danger' : 'kpi-ok';
+    const missCls = (alerts.weekly_missing || 0) > 0 ? 'kpi-warn' : 'kpi-ok';
+
     const alertHtml =
-      '<div class="home-alert-grid">' +
-        '<div class="home-alert-pill is-red" data-jump="plan">' +
-          '<div><div class="lbl">今日到期未完计划</div><div class="sub">含历史逾期未闭环日计划</div></div>' +
-          '<div class="num">' + (alerts.due_today_open || 0) + '</div>' +
+      '<div class="kpis home-kpis-4">' +
+        '<div class="kpi ' + dueCls + ' plan-kpi-click" data-jump="plan" title="点击进入计划管理">' +
+          '<div class="kpi-label">今日到期未完计划</div>' +
+          '<div class="kpi-value">' + (alerts.due_today_open || 0) + '</div>' +
+          '<div class="kpi-sub">含历史逾期未闭环日计划</div>' +
         '</div>' +
-        '<div class="home-alert-pill is-red" data-jump="exception">' +
-          '<div><div class="lbl">已延期异常需督办</div><div class="sub">点击跳转异常明细</div></div>' +
-          '<div class="num">' + (alerts.overdue_exc || 0) + '</div>' +
+        '<div class="kpi ' + excCls + ' plan-kpi-click" data-jump="exception" title="点击跳转异常明细">' +
+          '<div class="kpi-label">已延期异常需督办</div>' +
+          '<div class="kpi-value">' + (alerts.overdue_exc || 0) + '</div>' +
+          '<div class="kpi-sub">点击跳转异常明细处理</div>' +
         '</div>' +
-        '<div class="home-alert-pill is-amber" data-jump="plan">' +
-          '<div><div class="lbl">本周周计划漏分解</div><div class="sub">每周四 07:00 自动校验</div></div>' +
-          '<div class="num">' + (alerts.weekly_missing || 0) + '</div>' +
+        '<div class="kpi ' + missCls + ' plan-kpi-click" data-jump="plan" title="点击进入计划管理">' +
+          '<div class="kpi-label">本周周计划漏分解</div>' +
+          '<div class="kpi-value">' + (alerts.weekly_missing || 0) + '</div>' +
+          '<div class="kpi-sub">每周四 07:00 自动校验</div>' +
         '</div>' +
-        '<div class="home-alert-pill is-blue" data-jump="cutting">' +
-          '<div><div class="lbl">下料待报工刀次</div><div class="sub">' + esc(cut.batch_name || cut.batch || '当前批次') + '</div></div>' +
-          '<div class="num">' + (alerts.cutting_unreported || 0) + '</div>' +
+        '<div class="kpi accent plan-kpi-click" data-jump="cutting" title="点击进入下料作业">' +
+          '<div class="kpi-label">下料待报工刀次</div>' +
+          '<div class="kpi-value">' + (alerts.cutting_unreported || 0) + '</div>' +
+          '<div class="kpi-sub">' + esc(cut.batch_name || cut.batch || '当前批次') + '</div>' +
         '</div>' +
       '</div>';
 
@@ -338,71 +397,105 @@
     if (!sups.length) {
       matrixHtml = '<div class="home-empty">当前筛选周期内暂无工程师日计划数据</div>';
     } else {
-      const thead = '<thead><tr><th>工程师</th>' + dates.map(d => {
+      const legendHtml = '<div class="dm-legend">' +
+        '<span><i class="dot-ok"></i>≥90% 达标</span>' +
+        '<span><i class="dot-warn"></i>80%–89% 预警</span>' +
+        '<span><i class="dot-bad"></i>&lt;80% 滞后</span>' +
+        '<span><i class="dot-prog"></i>未来日计划</span>' +
+        (isSingle ? '<span style="margin-left:auto;color:var(--ink-2)">双指标模式：上行管段数量 · 下行' + esc(m.unit) + '工程量</span>' : '') +
+      '</div>';
+      const thead = '<thead><tr><th class="dm-sticky-l">工程师</th>' + dates.map(d => {
         const isToday = d === meta.today;
-        return '<th class="' + (isToday ? 'is-today' : '') + '">' + esc(d.slice(5)) + (isToday ? ' · 今' : '') + '</th>';
+        const wd = dayWeekday(d, meta.today);
+        return '<th class="' + (isToday ? 'dm-today-col' : '') + '">' +
+          '<span class="dm-day-main">' + esc(d.slice(5)) + '</span>' +
+          '<span class="dm-day-sub">' + esc(wd) + '</span>' +
+        '</th>';
       }).join('') + '</tr></thead>';
       const tbody = '<tbody>' + sups.map(sup => {
         const tds = dates.map(d => {
           const c = (cells[sup] && cells[sup][d]) || null;
           if (!c || !c.qty_total) {
-            return '<td><div class="home-mcell-empty">—</div></td>';
+            return '<td><span class="dm-empty">—</span></td>';
           }
-          let inner = '<div class="home-mcell">' +
-            '<div class="home-mcell-block">' +
-              '<div class="home-mcell-row"><span>' + c.qty_done + '/' + c.qty_total + '</span><span class="pct" style="color:' + pctColor(c.qty_rate) + '">' + fmtNum(c.qty_rate, 0) + '%</span></div>' +
-              '<div class="home-bar"><i class="' + barTone(c.qty_rate) + '" style="width:' + Math.min(100, c.qty_rate) + '%"></i></div>' +
-            '</div>';
+          const isFuture = meta.today && d > meta.today;
+          const cls = cellCls(c.qty_rate, isFuture);
           if (isSingle) {
-            const engStr = c.eng_total > 0 ? (fmtNum(c.eng_done, isShip ? 2 : 1) + '/' + fmtNum(c.eng_total, isShip ? 2 : 1) + ' ' + m.unit) : '无周计划量';
+            const engStr = c.eng_total > 0
+              ? (fmtNum(c.eng_done, isShip ? 2 : 1) + '/' + fmtNum(c.eng_total, isShip ? 2 : 1) + '<span class="dm-a-unit">' + esc(m.unit) + '</span>')
+              : '<span class="dm-a-unit">无周量</span>';
             const engPct = c.eng_rate != null ? fmtNum(c.eng_rate, 0) + '%' : '-';
-            inner += '<div class="home-mcell-block">' +
-              '<div class="home-mcell-row"><span style="color:var(--ink-3)">' + esc(engStr) + '</span><span class="pct" style="color:' + pctColor(c.eng_rate) + '">' + esc(engPct) + '</span></div>' +
-              '<div class="home-bar"><i class="' + (isShip ? 'b-violet' : 'b-cyan') + '" style="width:' + (c.eng_rate != null ? Math.min(100, c.eng_rate) : 0) + '%"></i></div>' +
-            '</div>';
+            const engW = c.eng_rate != null ? Math.min(100, c.eng_rate) : 0;
+            return '<td><div class="dm-cell dual-mode ' + cls + '">' +
+              '<div class="dm-a-row"><span class="dm-a-val">' + c.qty_done + '/' + c.qty_total + '</span><span class="dm-a-pct">' + fmtNum(c.qty_rate, 0) + '%</span></div>' +
+              '<div class="dm-cell-bar"><i style="width:' + Math.min(100, c.qty_rate) + '%"></i></div>' +
+              '<div class="dm-a-row dm-a-eng"><span class="dm-a-val">' + engStr + '</span><span class="dm-a-pct">' + esc(engPct) + '</span></div>' +
+              '<div class="dm-cell-bar dm-eng-bar"><i style="width:' + engW + '%;background:' + (isShip ? 'var(--violet)' : 'var(--cyan)') + '"></i></div>' +
+            '</div></td>';
           }
-          inner += '</div>';
-          return '<td>' + inner + '</td>';
+          return '<td><div class="dm-cell ' + cls + '">' +
+            '<div class="dm-cell-frac">' + c.qty_done + '/' + c.qty_total + '</div>' +
+            '<div class="dm-cell-pct">' + fmtNum(c.qty_rate, 0) + '%</div>' +
+            '<div class="dm-cell-bar"><i style="width:' + Math.min(100, c.qty_rate) + '%"></i></div>' +
+          '</div></td>';
         }).join('');
-        return '<tr><td class="sup-col">' + esc(sup) + '</td>' + tds + '</tr>';
+        return '<tr><td class="dm-sticky-l"><span class="dm-sup-btn" style="cursor:default"><span class="dm-avatar">' + esc(avatarChar(sup)) + '</span><span>' + esc(sup) + '</span></span></td>' + tds + '</tr>';
       }).join('') + '</tbody>';
-      matrixHtml = '<div class="home-matrix-wrap"><table class="home-matrix">' + thead + tbody + '</table></div>';
+      matrixHtml = legendHtml + '<div class="dm-wrap"><table class="dm-table">' + thead + tbody + '</table></div>';
     }
 
     const auditSups = audit.supervisors || [];
     const auditCycKey = (audit.cycle_start && audit.cycle_end) ? (audit.cycle_start + '~' + audit.cycle_end) : 'current';
     const auditHtml = auditSups.length
-      ? '<div class="home-audit-list">' + auditSups.map(s => {
-          const badge = s.missing_count > 0
-            ? '<span class="home-tag is-amber">漏分解 ' + s.missing_count + ' 根</span>'
-            : '<span class="home-tag is-green">已全部覆盖</span>';
-          return '<div class="home-audit-card" style="cursor:pointer" data-drill-weekly="1" data-owner="' + esc(s.supervisor) +
+      ? '<div class="plan-audit-cards">' + auditSups.map(s => {
+          const hasMiss = (s.missing_count || 0) > 0;
+          const badge = hasMiss
+            ? '<span class="plan-status s-late">漏分解 ' + s.missing_count + '</span>'
+            : '<span class="plan-status s-done">全部覆盖</span>';
+          const rate = s.rate != null ? Math.min(100, Math.max(0, Number(s.rate))) : 0;
+          return '<div class="plan-audit-card ' + (hasMiss ? 'has-miss' : 'all-ok') + '" data-drill-weekly="1" data-owner="' + esc(s.supervisor) +
             '" data-miss="' + (s.missing_count || 0) + '" data-cycle="' + esc(auditCycKey) + '" title="点击下钻「周计划明细」">' +
-            '<div class="home-audit-head">' +
-              '<div><strong>' + esc(s.supervisor) + '</strong> <span style="font-size:11.5px;color:var(--ink-3)">' + esc(s.task_label || '') + ' · 分解 ' + s.decomposed_count + '/' + s.weekly_count + '（' + fmtNum(s.rate, 1) + '%）</span></div>' +
+            '<div class="plan-audit-top">' +
+              '<span class="plan-audit-name"><span class="dm-avatar">' + esc(avatarChar(s.supervisor)) + '</span><span>' + esc(s.supervisor) + '</span></span>' +
               badge +
             '</div>' +
+            '<div class="plan-audit-nums">' +
+              '<span>' + esc(s.task_label || '周计划分解') + '</span>' +
+              '<span><b>' + s.decomposed_count + '/' + s.weekly_count + '</b>（' + fmtNum(s.rate, 1) + '%）</span>' +
+            '</div>' +
+            '<div class="plan-audit-bar"><i style="width:' + rate + '%;background:' + (hasMiss ? 'var(--orange)' : 'var(--green)') + '"></i></div>' +
           '</div>';
         }).join('') + '</div>'
       : '<div class="home-empty">本周期暂无周计划数据，可在「计划管理 → 周计划明细」导入周计划 Excel。</div>';
 
     const maxSupOpen = Math.max(1, ...supExc.map(x => x.open || 0));
     const supExcHtml = supExc.length
-      ? '<div class="home-blocker-list">' + supExc.slice(0, 6).map(x => {
+      ? '<div class="rank-list">' + supExc.slice(0, 6).map(x => {
           const w = Math.max(10, Math.round((x.open / maxSupOpen) * 100));
-          return '<div class="home-blocker-item" data-jump="exception">' +
-            '<div class="home-blocker-top"><strong>' + esc(x.solver) + '</strong><span class="meta">未闭环 ' + x.open + ' · 超期 ' + x.overdue + '</span></div>' +
-            '<div class="home-bar"><i class="' + (x.overdue > 0 ? 'b-red' : 'b-amber') + '" style="width:' + w + '%"></i></div>' +
+          const overdueW = x.open > 0 ? Math.round((x.overdue / x.open) * w) : 0;
+          const normalW = Math.max(0, w - overdueW);
+          return '<div class="rank-row" data-jump="exception" title="点击进入异常管理">' +
+            '<div class="rank-top">' +
+              '<span class="rank-name"><span class="dm-avatar">' + esc(avatarChar(x.solver)) + '</span><span>' + esc(x.solver) + '</span></span>' +
+              '<span class="rank-meta">未闭环 <b>' + x.open + '</b> · 超期 <b style="color:' + (x.overdue > 0 ? 'var(--red)' : 'var(--ink-3)') + '">' + x.overdue + '</b></span>' +
+            '</div>' +
+            '<div class="rank-track">' +
+              (overdueW > 0 ? '<span class="rank-seg" style="width:' + overdueW + '%;background:var(--red)"></span>' : '') +
+              (normalW > 0 ? '<span class="rank-seg" style="width:' + normalW + '%;background:var(--orange)"></span>' : '') +
+            '</div>' +
           '</div>';
         }).join('') + '</div>'
       : '<div class="home-empty">当前无未闭环异常</div>';
 
     const devs = cut.devices || [];
     const cutHtml = devs.length
-      ? '<div class="home-blocker-list">' + devs.map(d =>
-          '<div class="home-blocker-item" data-jump="cutting">' +
-            '<div class="home-blocker-top"><strong>' + esc(d.name) + '</strong><span class="meta" style="color:' + (d.status === 'bottleneck' ? 'var(--red)' : 'var(--blue)') + '">负荷 ' + fmtNum(d.load_pct, 0) + '% · 报工 ' + d.done_cuts + '/' + d.total_cuts + '</span></div>' +
-            '<div class="home-bar"><i class="' + (d.status === 'bottleneck' ? 'b-red' : 'b-blue') + '" style="width:' + Math.min(100, d.progress_pct) + '%"></i></div>' +
+      ? '<div class="rank-list">' + devs.map(d =>
+          '<div class="rank-row" data-jump="cutting" title="点击进入下料作业看板">' +
+            '<div class="rank-top">' +
+              '<span class="rank-name">' + esc(d.name) + (d.status === 'bottleneck' ? ' <span class="home-tag is-red">瓶颈</span>' : '') + '</span>' +
+              '<span class="rank-meta">负荷 <b style="color:' + (d.status === 'bottleneck' ? 'var(--red)' : 'var(--blue)') + '">' + fmtNum(d.load_pct, 0) + '%</b> · 报工 ' + d.done_cuts + '/' + d.total_cuts + '</span>' +
+            '</div>' +
+            '<div class="rank-track"><span class="rank-seg" style="width:' + Math.min(100, d.progress_pct) + '%;background:' + (d.status === 'bottleneck' ? 'var(--red)' : 'var(--blue)') + '"></span></div>' +
           '</div>'
         ).join('') + '</div>'
       : '<div class="home-empty">当前批次暂无下料设备排程明细</div>';
@@ -411,26 +504,26 @@
       '<div class="panel">' +
         '<div class="panel-head">' +
           '<h2>每日 × 工程师日计划完成矩阵' + (isSingle ? '（' + esc(m.selected_project) + ' · 数量 + ' + esc(m.unit) + ' 双指标）' : '（全部项目合计）') + '</h2>' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-            '<select id="homeMidProjSel" style="padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font-size:12px">' + projOpts + '</select>' +
+          '<div class="panel-head-r">' +
+            '<label class="board-select"><span>项目</span><select id="homeMidProjSel">' + projOpts + '</select></label>' +
             '<button class="btn" type="button" data-jump="plan">进入计划看板 →</button>' +
           '</div>' +
         '</div>' +
-        matrixHtml +
+        '<div class="panel-body">' + matrixHtml + '</div>' +
       '</div>' +
       '<div class="home-grid-2">' +
         '<div class="panel">' +
           '<div class="panel-head"><h2>周计划分解校验（上周五~本周四）</h2>' +
-            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-              '<span class="panel-note">点击工程师卡片下钻周计划明细</span>' +
+            '<div class="panel-head-r">' +
+              '<span class="panel-note">点击卡片下钻周计划明细</span>' +
               '<button class="btn btn-primary" type="button" id="homeMidAuditRunBtn">手动校验</button>' +
             '</div>' +
           '</div>' +
-          auditHtml +
+          '<div class="panel-body">' + auditHtml + '</div>' +
         '</div>' +
-        '<div style="display:flex;flex-direction:column;gap:14px">' +
-          '<div class="panel"><div class="panel-head"><h2>工程师异常积压</h2><span class="panel-note">按超期数排序</span></div>' + supExcHtml + '</div>' +
-          '<div class="panel"><div class="panel-head"><h2>下料设备负荷与进度</h2><span class="panel-note">' + esc(cut.batch_name || cut.batch || '') + '</span></div>' + cutHtml + '</div>' +
+        '<div class="home-stack">' +
+          '<div class="panel"><div class="panel-head"><h2>工程师异常积压</h2><span class="panel-note">按超期数排序</span></div><div class="panel-body">' + supExcHtml + '</div></div>' +
+          '<div class="panel"><div class="panel-head"><h2>下料设备负荷与进度</h2><span class="panel-note">' + esc(cut.batch_name || cut.batch || '') + '</span></div><div class="panel-body">' + cutHtml + '</div></div>' +
         '</div>' +
       '</div>';
   }
@@ -452,8 +545,8 @@
     });
 
     const whoSelect = fr.can_switch_who && sups.length
-      ? '<label style="font-size:12px;color:var(--ink-3);display:inline-flex;align-items:center;gap:6px">当前视角人 ' +
-          '<select id="homeFrontWhoSel" style="padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);font-size:12px">' +
+      ? '<label class="board-select"><span>视角人</span>' +
+          '<select id="homeFrontWhoSel">' +
           sups.map(s => '<option value="' + esc(s) + '"' + (s === target ? ' selected' : '') + '>' + esc(s) + '</option>').join('') +
           '</select></label>'
       : '<span class="home-tag is-blue">当前执行人：' + esc(target || '未登录') + '</span>';
@@ -462,12 +555,12 @@
       '<div class="home-front-bar">' +
         '<div class="home-front-left">' +
           whoSelect +
-          '<div class="home-pill-group">' +
-            '<button class="home-pill ' + (ST.frontRoleMode === 'sup' ? 'active' : '') + '" data-frole="sup">工程师待办工作台</button>' +
-            '<button class="home-pill ' + (ST.frontRoleMode === 'op' ? 'active' : '') + '" data-frole="op">操作工下料报工</button>' +
+          '<div class="seg-tabs">' +
+            '<button class="seg-tab ' + (ST.frontRoleMode === 'sup' ? 'active' : '') + '" type="button" data-frole="sup">工程师待办工作台</button>' +
+            '<button class="seg-tab ' + (ST.frontRoleMode === 'op' ? 'active' : '') + '" type="button" data-frole="op">操作工下料报工</button>' +
           '</div>' +
         '</div>' +
-        '<div style="display:flex;gap:8px">' +
+        '<div class="home-front-right">' +
           '<button class="btn" type="button" data-jump="todo">完整待办表 →</button>' +
           '<button class="btn" type="button" data-jump="cutting-report">完整工人报工 →</button>' +
         '</div>' +
@@ -492,36 +585,38 @@
       return topBar +
         '<div class="panel">' +
           '<div class="panel-head"><h2>下料刀次任务清单（精简防误触）</h2><span class="panel-note">点击「去报工」直达对应原料刀次</span></div>' +
-          opHtml +
+          '<div class="panel-body">' + opHtml + '</div>' +
         '</div>';
     }
 
     const missHtml = miss.length
-      ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 2px">' +
-          '<div style="font-size:13px;color:var(--ink-2)">本周周计划尚有 <b style="color:var(--red)">' + miss.length + '</b> 项管段未分解到日计划，请前往「周计划明细」查看筛选结果。</div>' +
+      ? '<div class="home-miss-banner">' +
+          '<div style="font-size:13px;color:var(--ink)">本周周计划尚有 <b style="color:var(--red);font-family:var(--font-mono)">' + miss.length + '</b> 项管段未分解到日计划，请前往「周计划明细」查看筛选结果。</div>' +
           '<button class="btn" type="button" data-drill-weekly="1" data-owner="' + esc(target) + '" data-miss="' + miss.length + '" data-cycle="current">查看周计划明细 →</button>' +
         '</div>'
-      : '<div class="home-empty" style="padding:14px">本周周计划已全部覆盖，暂无遗漏管段。</div>';
+      : '<div class="home-miss-banner-ok">✓ 本周周计划已全部覆盖，暂无遗漏管段。</div>';
 
     const selCount = ST.selectedTodoKeys.size;
     const todoHtml = filteredTodos.length
       ? '<div class="home-todo-list">' + filteredTodos.map(it => {
           const key = it.kind + ':' + it.id;
-          const checked = ST.selectedTodoKeys.has(key) ? ' checked' : '';
+          const needPerm = it.kind === 'exc' ? 'close' : 'plan_edit';
+          const canAct = hasPerm(needPerm);
+          const checked = (canAct && ST.selectedTodoKeys.has(key)) ? ' checked' : '';
           const kindTag = it.kind === 'exc'
             ? '<span class="home-tag is-red">异常</span>'
             : '<span class="home-tag is-blue">计划</span>';
           const lateTag = it.late ? '<span class="home-tag is-red">逾期</span>' : '';
           return '<div class="home-todo-row ' + (it.late ? 'is-late' : '') + '">' +
             '<div class="home-todo-main">' +
-              '<input type="checkbox" class="home-todo-chk" data-tkey="' + esc(key) + '"' + checked + '>' +
+              '<input type="checkbox" class="home-todo-chk" data-tkey="' + esc(key) + '"' + checked + (canAct ? '' : ' disabled title="' + esc(permTitle(needPerm)) + '"') + '>' +
               kindTag + lateTag +
               '<div style="min-width:0">' +
                 '<div class="home-todo-title">' + esc(it.pipe_no || it.title || ('#' + it.id)) + (it.project ? ' · ' + esc(it.project) : '') + '</div>' +
                 '<div class="home-todo-meta">' + esc(it.title || it.descr || '') + ' · 截止 ' + esc(it.due || '-') + '</div>' +
               '</div>' +
             '</div>' +
-            '<button class="btn" type="button" data-done-kind="' + esc(it.kind) + '" data-done-id="' + esc(it.id) + '">' + (it.kind === 'exc' ? '关闭' : '完工') + '</button>' +
+            '<button class="btn' + (canAct ? '' : ' perm-locked') + '" type="button" data-done-kind="' + esc(it.kind) + '" data-done-id="' + esc(it.id) + '"' + (canAct ? '' : ' disabled title="' + esc(permTitle(needPerm)) + '"') + '>' + (it.kind === 'exc' ? '关闭' : '完工') + '</button>' +
           '</div>';
         }).join('') + '</div>'
       : '<div class="home-empty">当前筛选条件下暂无待办事项</div>';
@@ -529,27 +624,31 @@
     return topBar +
       '<div class="panel">' +
         '<div class="panel-head"><h2>本周周计划漏分解提醒（' + miss.length + ' 项）</h2><span class="panel-note">点击右侧按钮下钻周计划明细查看遗漏项</span></div>' +
-        missHtml +
+        '<div class="panel-body">' + missHtml + '</div>' +
       '</div>' +
       '<div class="panel">' +
         '<div class="panel-head">' +
           '<h2>统一待办流（共 ' + allTodos.length + ' 项）</h2>' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-            '<div class="home-pill-group">' +
-              '<button class="home-pill ' + (ST.todoFilter === 'all' ? 'active' : '') + '" data-tfilter="all">全部</button>' +
-              '<button class="home-pill ' + (ST.todoFilter === 'late' ? 'active' : '') + '" data-tfilter="late">仅逾期</button>' +
-              '<button class="home-pill ' + (ST.todoFilter === 'plan' ? 'active' : '') + '" data-tfilter="plan">日计划</button>' +
-              '<button class="home-pill ' + (ST.todoFilter === 'exc' ? 'active' : '') + '" data-tfilter="exc">异常</button>' +
+          '<div class="panel-head-r">' +
+            '<div class="seg-tabs">' +
+              '<button class="seg-tab ' + (ST.todoFilter === 'all' ? 'active' : '') + '" type="button" data-tfilter="all">全部</button>' +
+              '<button class="seg-tab ' + (ST.todoFilter === 'late' ? 'active' : '') + '" type="button" data-tfilter="late">仅逾期</button>' +
+              '<button class="seg-tab ' + (ST.todoFilter === 'plan' ? 'active' : '') + '" type="button" data-tfilter="plan">日计划</button>' +
+              '<button class="seg-tab ' + (ST.todoFilter === 'exc' ? 'active' : '') + '" type="button" data-tfilter="exc">异常</button>' +
             '</div>' +
             (selCount > 0 ? '<button class="btn btn-primary" type="button" id="homeBatchDoneBtn">批量完工 (' + selCount + ')</button>' : '') +
           '</div>' +
         '</div>' +
-        todoHtml +
+        '<div class="panel-body">' + todoHtml + '</div>' +
       '</div>';
   }
 
   /* ---------- 写操作：手动触发周计划分解校验 ---------- */
   async function runWeeklyAudit(btn) {
+    if (!hasPerm('plan_edit')) {
+      toast(permTitle('plan_edit'), true);
+      return;
+    }
     if (btn) { btn.disabled = true; btn.textContent = '校验中…'; }
     try {
       const r = await fetch('/api/plan/weekly_audit/run', {
@@ -568,7 +667,10 @@
     } catch (e) {
       toast('校验失败：' + e.message, true);
     } finally {
-      if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = '手动校验'; }
+      if (btn && document.body.contains(btn)) {
+        btn.textContent = '手动校验';
+        lockBtn(btn, 'plan_edit');
+      }
     }
   }
 
@@ -623,7 +725,12 @@
         if (window.EXC) { window.EXC.closeModal(); window.EXC.switchPage('exception'); window.EXC.switchExcView('detail'); }
       };
     }
-    mask.classList.add('show');
+    mask.classList.add('active');
+  }
+
+  function applyHomePerm() {
+    const auditBtn = $('homeMidAuditRunBtn');
+    if (auditBtn) lockBtn(auditBtn, 'plan_edit');
   }
 
   function bindBodyEvents() {
@@ -664,6 +771,7 @@
 
     const auditBtn = $('homeMidAuditRunBtn');
     if (auditBtn) {
+      lockBtn(auditBtn, 'plan_edit');
       auditBtn.addEventListener('click', () => runWeeklyAudit(auditBtn));
     }
     const projSel = $('homeMidProjSel');
@@ -702,11 +810,13 @@
     });
     body.querySelectorAll('[data-done-id]').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (btn.disabled) return;
         completeTodos([{ kind: btn.dataset.doneKind, id: Number(btn.dataset.doneId) }]);
       });
     });
     body.querySelectorAll('.home-todo-chk').forEach(chk => {
       chk.addEventListener('change', () => {
+        if (chk.disabled) return;
         const k = chk.dataset.tkey;
         if (chk.checked) ST.selectedTodoKeys.add(k);
         else ST.selectedTodoKeys.delete(k);
@@ -734,6 +844,7 @@
     else if (ST.tier === 'mid') body.innerHTML = renderMid();
     else body.innerHTML = renderFront();
     bindBodyEvents();
+    applyHomePerm();
   }
 
   function initDom() {
@@ -753,6 +864,10 @@
     setTier,
     drillToMid,
     refresh: fetchOverview,
+    refreshPerm() {
+      if (ST.data) render();
+      else applyHomePerm();
+    },
   };
 
   // 无侵入接入全站导航与默认首页落位（不修改 exc.js 内部代码）
