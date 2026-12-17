@@ -19,7 +19,7 @@ const EXC = (function () {
     {k:'cat1',n:'大类',w:90,type:'cats'},
     {k:'cat2',n:'小类',w:110},
     {k:'descr',n:'描述',w:240},
-    {k:'solver',n:'主管',w:100},
+    {k:'solver',n:'工程师',w:100},
     {k:'due_date',n:'应完成',w:118},
     {k:'status',n:'状态',w:96,ro:true},
     {k:'done_date',n:'实完成',w:118},
@@ -273,7 +273,7 @@ const EXC = (function () {
   /* ---------- 异常看板（与计划看板统一视觉语言与交互下钻） ---------- */
   const EXC_COL_LABELS = {
     raise_date:'提出日期', raiser:'提出人', pipe_no:'管段号', cat1:'异常大类',
-    project:'项目', cat2:'异常小类', descr:'异常描述', solver:'主管', due_date:'要求完成日期',
+    project:'项目', cat2:'异常小类', descr:'异常描述', solver:'工程师', due_date:'要求完成日期',
     status:'处理状态', done_date:'实际完成日期'
   };
 
@@ -313,7 +313,7 @@ const EXC = (function () {
     const solvers = [...new Set(all.map(r => (r.solver || '').trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b, 'zh'));
     cSel.innerHTML = '<option value="">全部大类</option>' + cats.map(c =>
       '<option value="' + esc(c) + '"' + (c === ST.boardCat1 ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
-    sSel.innerHTML = '<option value="">全部主管</option>' + solvers.map(sv =>
+    sSel.innerHTML = '<option value="">全部工程师</option>' + solvers.map(sv =>
       '<option value="' + esc(sv) + '"' + (sv === ST.boardSolver ? ' selected' : '') + '>' + esc(sv) + '</option>').join('');
   }
 
@@ -355,7 +355,7 @@ const EXC = (function () {
       drillToDetail(c && c.flt ? c.flt : null);
     }));
 
-    // 0. Hero: 各主管剩余任务（待处理 + 已延期）
+    // 0. Hero: 各工程师剩余任务（待处理 + 已延期）
     const blEl = $('excBacklogMatrix');
     if (blEl) {
       const nowD = new Date();
@@ -389,7 +389,7 @@ const EXC = (function () {
         blEl.innerHTML = '<div class="empty">当前无未闭环异常（待处理 0 · 已延期 0）</div>';
       } else {
         const thead = '<thead><tr>' +
-          '<th class="dm-sticky-l">主管</th>' +
+          '<th class="dm-sticky-l">工程师</th>' +
           '<th style="width:100px">剩余合计</th>' +
           '<th style="width:92px">已延期</th>' +
           '<th style="width:92px">待处理</th>' +
@@ -426,7 +426,7 @@ const EXC = (function () {
         }).join('') + '</tbody>';
 
         const tfoot = '<tfoot><tr>' +
-          '<td class="dm-sticky-l">合计（' + openSups.length + ' 位主管）</td>' +
+          '<td class="dm-sticky-l">合计（' + openSups.length + ' 位工程师）</td>' +
           '<td><span class="dm-sum-main">' + openCnt + '</span></td>' +
           '<td><span class="dm-sum-main" style="color:' + (lateCnt ? 'var(--red)' : 'var(--ink-3)') + '">' + lateCnt + '</span></td>' +
           '<td><span class="dm-sum-main" style="color:var(--blue)">' + waitCnt + '</span></td>' +
@@ -446,7 +446,7 @@ const EXC = (function () {
         }));
       }
       const blSum = $('excBacklogSum');
-      if (blSum) blSum.textContent = openSups.length + ' 位主管有剩余 · 共 ' + openCnt + ' 条（已延期 ' + lateCnt + ' / 待处理 ' + waitCnt + '）';
+      if (blSum) blSum.textContent = openSups.length + ' 位工程师有剩余 · 共 ' + openCnt + ' 条（已延期 ' + lateCnt + ' / 待处理 ' + waitCnt + '）';
     }
 
     // 1. 近 N 天提出与关闭趋势（与计划看板同款）
@@ -477,7 +477,7 @@ const EXC = (function () {
     $('excRange').textContent = days[0] + ' 至 ' + days[days.length - 1];
     $('excChartSum').textContent = ST.boardDays + ' 天提出 ' + news.reduce((a,b)=>a+b,0) + ' / 关闭 ' + closes.reduce((a,b)=>a+b,0);
 
-    // 2. 各解决人处理负载排行（与计划看板各主管排行同款横向堆积条）
+    // 2. 各解决人处理负载排行（与计划看板各工程师排行同款横向堆积条）
     const by = {};
     rows.forEach(r => {
       const k = (r.solver || '').trim() || '未指派';
@@ -510,7 +510,7 @@ const EXC = (function () {
     }));
     $('excLegendSolver').innerHTML = segOrder.map(k =>
       '<span><i style="background:' + colors[k] + '"></i>' + k + '</span>').join('');
-    $('excSolverSum').textContent = names.length + ' 位主管 · 点击行下钻明细';
+    $('excSolverSum').textContent = names.length + ' 位工程师 · 点击行下钻明细';
 
     // 3. 分布图: 大类 / 小类 / 高频描述 Top 10（统一色板 + 点击下钻）
     const hbar = (el, items, color, sumEl, field, limit) => {
@@ -553,7 +553,7 @@ const EXC = (function () {
       ? '<div class="lead" style="margin-bottom:8px">' + (pend
           ? '<b style="color:#FF7D00">' + pend + ' 个账号待审批</b>：点「批准」给编辑权限，或用下拉设为其他角色。'
           : '没有待审批账号。') +
-        '姓名直接在表格里改（回车保存、Esc 放弃）：姓名是待办归属的唯一依据，改名会同步迁移该账号名下的「异常主管」与「计划主管」；提出人属历史记录不改。姓名不可与其他账号重复。' + '</div>' +
+        '姓名直接在表格里改（回车保存、Esc 放弃）：姓名是待办归属的唯一依据，改名会同步迁移该账号名下的「异常工程师」与「计划工程师」；提出人属历史记录不改。姓名不可与其他账号重复。' + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th style="width:150px">姓名（可直接改）</th><th style="width:130px">角色</th><th>修改权限（点「权限」逐项勾选）</th><th style="width:150px">操作</th><th>注册时间</th></tr></thead><tbody>' +
         rows.map(u => '<tr' + (u.role === 'pending' ? ' style="background:#FFF7E8"' : '') + '><td>' + esc(u.email) + '</td>' +
           '<td><input class="nameEdit" data-email="' + esc(u.email) + '" data-old="' + esc(u.name || '') +
@@ -581,12 +581,12 @@ const EXC = (function () {
         if (!val) { restore(); toast('姓名不能为空', true); return; }
         inp.disabled = true;
         try {
-          // 姓名是跨模块身份键（异常解决人/计划主管），服务端会同步迁移归属
+          // 姓名是跨模块身份键（异常解决人/计划工程师），服务端会同步迁移归属
           const j = await authApi('name', {email: inp.dataset.email, name: val});
           toast('已改名为 ' + j.name);
           // 面板重渲染会清空 #authMsg，提示必须写在重渲染之后，否则等于没提示
           await reloadAdminPanel('已改名：' + (j.old || '（空）') + ' → ' + j.name +
-            '；同步迁移异常主管 ' + (j.exc || 0) + ' 条、计划主管 ' + (j.plan || 0) + ' 条');
+            '；同步迁移异常工程师 ' + (j.exc || 0) + ' 条、计划工程师 ' + (j.plan || 0) + ' 条');
           if (inp.dataset.email === ST.user.email) {
             await refreshSelf();
             if (typeof TODO !== 'undefined' && TODO.refreshBadge) TODO.refreshBadge();
@@ -635,8 +635,8 @@ const EXC = (function () {
       cut_run:'交付表输出「执行本阶段」（列准备/DIN/APS/派工单）',
       cut_report:'工人报工提交与余料入库编号登记',
       cut_params:'排程参数编辑/恢复默认、新增车间/设备',
-      plan_edit:'新增/编辑/导入计划明细、标记完工及触发异常联动',
-      plan_delete:'删除计划明细记录',
+      plan_edit:'新增/编辑/导入日计划明细、标记完工及触发异常联动',
+      plan_delete:'删除日计划明细记录',
       add:'异常登记表单', import:'导入Excel/粘贴导入', edit:'明细表编辑与单条修改',
       close:'批量/单条关闭', delete:'删除明细', revert:'改动记录回退', rules:'填写规范设置',
       users:'用户与权限面板、审批注册'
@@ -706,8 +706,8 @@ const EXC = (function () {
       html += '<h3 style="margin:20px 0 8px">项目号填写规范与类型设置（计划管理与异常管理共用）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.project_enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用（' + projItems.length + ' 个）</b>：计划明细与异常明细须在以下项目号范围内；单项目计划看板按「海工→寸径 / 商船→重量」展示工程量。'
-          : '未设置：计划明细与异常明细均不限制项目号。设置后立即对双明细、导入模板及单项目看板工程量生效。') + '</div>' +
+          ? '<b style="color:var(--red,#f53f3f)">已启用（' + projItems.length + ' 个）</b>：日计划明细与异常明细须在以下项目号范围内；单项目计划看板按「海工→寸径 / 商船→重量」展示工程量。'
+          : '未设置：日计划明细与异常明细均不限制项目号。设置后立即对双明细、导入模板及单项目看板工程量生效。') + '</div>' +
         projTableHtml;
       if (canEditRules) {
         html += '<div class="lead" style="margin:10px 0 6px">每行填写 <code>项目号 + Tab + 海工/商船</code>（省略类型默认海工，可直接从 Excel 粘贴两列），保存后全量替换：</div>' +
@@ -725,7 +725,7 @@ const EXC = (function () {
       html += '<h3 style="margin:24px 0 8px">分类填写规范（异常大类 → 允许的异常小类）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+主管组合不允许重复导入。'
+          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+工程师组合不允许重复导入。'
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
         rowsHtml + '</tbody></table></div>';
@@ -1100,7 +1100,7 @@ const EXC = (function () {
   }
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，项目号与大类+小类组合须符合规范；非管理员仅可导入/更新主管或提出人为本人的异常（自己提出的异常可修改处理主管，未改动的他人行自动跳过）。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:8px">从 Excel 复制含表头的整块区域粘贴到下方（制表符分隔）。填写规范启用时，项目号与大类+小类组合须符合规范；非管理员仅可导入/更新工程师或提出人为本人的异常（自己提出的异常可修改处理工程师，未改动的他人行自动跳过）。</div><label class="full">粘贴区域<textarea id="excPaste" style="min-height:180px"></textarea></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excImportGo">导入</button>';
     $('excImportGo').onclick = async () => {
       const txt = $('excPaste').value.replace(/\r/g,'').trim();
@@ -1108,7 +1108,7 @@ const EXC = (function () {
       const lines = txt.split('\n').filter(Boolean).map(l => l.split('\t'));
       const head = lines.shift().map(x=>x.trim());
       const rows = lines.map(l => head.map((_, i) => (l[i]||'').trim()));
-      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { const nk = h === '解决人' ? '主管' : h; if (F2K[nk] || nk === '记录ID') o[nk] = cells[i]; }); return o; });
+      const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { const nk = (h === '解决人' || h === '工程师') ? '主管' : h; if (F2K[nk] || nk === '记录ID') o[nk] = cells[i]; }); return o; });
       try {
         const j = await api('import', {recs: recs, head: head, rows: rows});
         await loadRows(); renderGrid(); renderOverview();
@@ -1119,7 +1119,7 @@ const EXC = (function () {
   }
   function openUpload() {
     $('excModalTitle').textContent = '导入 Excel';
-    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，项目号与大类+小类组合须符合规范；非管理员仅可导入/更新主管或提出人为本人的异常（自己提出的异常可修改处理主管，未改动的他人行自动跳过）。</div>' +
+    $('excModalBody').innerHTML = '<div class="lead" style="margin-bottom:12px">先点「下载导入模板」，在「异常明细」表填好数据行后上传。按表头名匹配，8 列必填；处理状态、解决天数自动推导，无需填写。填写规范启用时，项目号与大类+小类组合须符合规范；非管理员仅可导入/更新工程师或提出人为本人的异常（自己提出的异常可修改处理工程师，未改动的他人行自动跳过）。</div>' +
       '<label class="full">选择 xlsx 文件<input type="file" id="excFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excUploadGo">上传并导入</button>';
     $('excUploadGo').onclick = async () => {
@@ -1142,7 +1142,7 @@ const EXC = (function () {
     $('excModalTitle').textContent = '批量处理关闭';
     $('excModalBody').innerHTML =
       '<label>实际完成日期<input id="excDoneDate" type="date" value="' + today + '"></label>' +
-      '<label>统一主管<input id="excOwner" placeholder="可留空"></label>' +
+      '<label>统一工程师<input id="excOwner" placeholder="可留空"></label>' +
       '<label class="full">统一进展说明<textarea id="excNote" placeholder="可留空，将追加到各记录进展"></textarea></label>' +
       '<label class="full">统一备注<textarea id="excRemark" placeholder="可留空，将追加到各记录备注"></textarea></label>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excCloseGo">确认关闭</button>';
