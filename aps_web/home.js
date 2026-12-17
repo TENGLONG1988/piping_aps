@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Piping APS — 首页三层级看板（高层经营驾驶舱 / 中层车间作战室 / 基层我的工作台）
+   Piping APS — 首页看板（经营总览 / 车间调度 / 我的工作台）
    统一数据源：GET /api/home/overview
    写操作复用既有接口：POST /api/plan/create、POST /api/todo/batch
    ========================================================================== */
@@ -113,15 +113,15 @@
       btn.classList.toggle('active', btn.dataset.tier === ST.tier);
     });
     const subMap = {
-      exec: '高层视角 · 全局交付健康度、近14天产能趋势与跨部门阻塞',
-      mid: '中层视角 · 今日预警、每日×主管双指标矩阵、周计划漏项与下料负荷',
-      front: '基层视角 · 个人周计划漏项一键补录、统一待办闭环与下料报工',
+      exec: '经营总览 · 全局交付健康度、近14天产能趋势与跨部门阻塞',
+      mid: '车间调度 · 今日预警、每日×主管双指标矩阵、周计划漏项与下料负荷',
+      front: '我的工作台 · 个人周计划漏项一键补录、统一待办闭环与下料报工',
     };
     const sub = $('homeTierSub');
     if (sub) sub.textContent = subMap[ST.tier] || '';
   }
 
-  /* ---------- 1. 高层 · 经营驾驶舱 ---------- */
+  /* ---------- 1. 经营总览 ---------- */
   function renderTrendSvg(rows, mode) {
     if (!rows || !rows.length) {
       return '<div class="home-empty">近 14 天暂无计划记录</div>';
@@ -272,7 +272,7 @@
 
     return kpiHtml +
       '<div class="panel">' +
-        '<div class="panel-head"><h2>项目交付健康度（按风险排序）</h2><span class="panel-note">海工核算预制寸径 DI · 商船核算重量 t · 点击项目卡片穿透至中层作战室</span></div>' +
+        '<div class="panel-head"><h2>项目交付健康度（按风险排序）</h2><span class="panel-note">海工核算预制寸径 DI · 商船核算重量 t · 点击项目卡片穿透至车间调度</span></div>' +
         projCardsHtml +
       '</div>' +
       '<div class="home-grid-2-wide">' +
@@ -293,7 +293,7 @@
       '</div>';
   }
 
-  /* ---------- 2. 中层 · 车间作战室 ---------- */
+  /* ---------- 2. 车间调度 ---------- */
   function renderMid() {
     const mid = ST.data.mid || {};
     const alerts = mid.alerts || {};
@@ -436,7 +436,7 @@
       '</div>';
   }
 
-  /* ---------- 3. 基层 · 我的工作台 ---------- */
+  /* ---------- 3. 我的工作台 ---------- */
   function renderFront() {
     const fr = ST.data.front || {};
     const sups = fr.supervisors || [];
