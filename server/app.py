@@ -1419,6 +1419,17 @@ class Handler(BaseHTTPRequestHandler):
             ow = (q.get('owner') or [''])[0]
             ref_d = (q.get('date') or [''])[0] or None
             return self.send_json({'ok': True, **plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d)})
+        if p == '/api/plan/weekly_export':
+            q_kw = (q.get('q') or [''])[0]
+            cyc = (q.get('cycle') or ['current'])[0]
+            st = (q.get('status') or ['all'])[0]
+            ow = (q.get('owner') or [''])[0]
+            ref_d = (q.get('date') or [''])[0] or None
+            data = plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d)
+            act_cyc = data.get('active_cycle') or 'all'
+            cyc_tag = '全部周期' if act_cyc == 'all' else act_cyc.replace('~', '至')
+            fname = '周计划明细_%s.xlsx' % cyc_tag
+            return self.send_xlsx(plan.build_weekly_export_xlsx(data['rows']), fname)
         if p == '/api/plan/weekly_audit':
             ref_d = (q.get('date') or [''])[0] or None
             return self.send_json({'ok': True, **plan.get_weekly_audit(c, ref_date=ref_d)})

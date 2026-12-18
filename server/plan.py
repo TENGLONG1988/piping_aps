@@ -929,11 +929,13 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
     sql += ' ORDER BY plan_date, owner, project_no, pipe_no, id'
     raw = c.execute(sql, tuple(params)).fetchall()
 
-    # 已分解的 (管段号, 工程师) 集合
-    day_keys = set(
-        (norm(r[0]), norm(r[1]))
-        for r in c.execute('SELECT pipe_no, supervisor FROM plan_items').fetchall()
-    )
+    # 已分解的 (管段号, 工程师) -> [(日计划日期, 日计划完成日期), ...]
+    day_map = {}
+    for pipe_v, sup_v, pdate_v, adate_v in c.execute(
+        'SELECT pipe_no, supervisor, plan_date, actual_date FROM plan_items '
+        'ORDER BY plan_date ASC, id ASC'
+    ).fetchall():
+        day_map.setdefault((norm(pipe_v), norm(sup_v)), []).append((norm(pdate_v), norm(adate_v)))
 
     owners_set = set()
     all_items = []
@@ -941,7 +943,10 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         pipe = norm(r[2])
         ow = norm(r[4]) or '未指派'
         owners_set.add(ow)
-        decomposed = (pipe, ow) in day_keys
+        hits = day_map.get((pipe, ow)) or []
+        decomposed = bool(hits)
+        day_plan_dates = list(dict.fromkeys(p for p, _ in hits if p))
+        day_actual_dates = list(dict.fromkeys(a for _, a in hits if a))
         all_items.append({
             'id': r[0],
             'project_no': r[1],
@@ -960,6 +965,8 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
             'work_stage': r[14],
             'tray_no': r[15],
             'plan_date': r[16],
+            'day_plan_date': ' / '.join(day_plan_dates),
+            'day_actual_date': ' / '.join(day_actual_dates),
             'note': r[17],
             'week_start': r[18],
             'week_end': r[19],
@@ -981,6 +988,7 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
             if kw in ' '.join([
                 x['project_no'], x['pipe_no'], x['owner'], x['task_item'],
                 x['block_no'], x['tray_no'], x['note'],
+                x['day_plan_date'], x['day_actual_date'],
             ]).lower()
         ]
 
@@ -1005,3 +1013,50 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         'cycles': cycles,
         'owners': sorted(owners_set),
     }
+
+
+WEEKLY_EXPORT_WIDTHS = {
+    '序号': 8, '分解状态': 11, '项目号': 14, '管段号': 18, '任务项': 14,
+    '工程师': 11, '计划完成时间': 14, '日计划日期': 18, '日计划完成日期': 18,
+    '预制寸径': 11, '重量KG': 11, '管径': 10, '分段号/模块号': 16,
+    '预制托盘号': 14, '开料日期': 13, '外场需求日期': 14,
+    '材质类别': 12, '作业阶段': 12, '备注': 26,
+}
+
+
+def build_weekly_export_xlsx(rows):
+    head = [
+        '序号', '分解状态', '项目号', '管段号', '任务项', '工程师',
+        '计划完成时间', '日计划日期', '日计划完成日期',
+        '预制寸径', '重量KG', '管径', '分段号/模块号', '预制托盘号',
+        '开料日期', '外场需求日期', '材质类别', '作业阶段', '备注',
+    ]
+    vals = []
+    for idx, r in enumerate(rows, start=1):
+        inch = r.get('prefab_inch')
+        wt = r.get('weight_kg')
+        vals.append([
+            exc._safe_xlsx_cell(idx),
+            exc._safe_xlsx_cell(r.get('decomp_status', '')),
+            exc._safe_xlsx_cell(r.get('project_no', '')),
+            exc._safe_xlsx_cell(r.get('pipe_no', '')),
+            exc._safe_xlsx_cell(r.get('task_item', '')),
+            exc._safe_xlsx_cell(r.get('owner', '')),
+            exc._safe_xlsx_cell(r.get('plan_date', '')),
+            exc._safe_xlsx_cell(r.get('day_plan_date', '')),
+            exc._safe_xlsx_cell(r.get('day_actual_date', '')),
+            exc._safe_xlsx_cell('' if inch is None else inch),
+            exc._safe_xlsx_cell('' if wt is None else wt),
+            exc._safe_xlsx_cell(r.get('pipe_dia', '')),
+            exc._safe_xlsx_cell(r.get('block_no', '')),
+            exc._safe_xlsx_cell(r.get('tray_no', '')),
+            exc._safe_xlsx_cell(r.get('cut_date', '')),
+            exc._safe_xlsx_cell(r.get('field_need_date', '')),
+            exc._safe_xlsx_cell(r.get('material', '')),
+            exc._safe_xlsx_cell(r.get('work_stage', '')),
+            exc._safe_xlsx_cell(r.get('note', '')),
+        ])
+    end_col = chr(64 + len(head))
+    xml = exc.sheet_xml(head, vals, WEEKLY_EXPORT_WIDTHS,
+                        autofilter='A1:%s%d' % (end_col, len(vals) + 1))
+    return exc.make_xlsx([('周计划明细', xml)])
