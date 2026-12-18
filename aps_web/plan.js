@@ -987,7 +987,7 @@ const PLAN = (function () {
       if (chips.length) {
         fBar.style.display = 'flex';
         fBar.innerHTML = '<span style="font-size:12px;color:var(--ink-3)">当前筛选：</span>' + chips.join('') +
-          '<button type="button" class="btn" style="padding:2px 8px;font-size:11.5px;margin-left:auto" id="planWeeklyClrAll">清除筛选</button>';
+          '<button type="button" class="btn" style="padding:2px 8px;font-size:12px;margin-left:auto" id="planWeeklyClrAll">清除筛选</button>';
         fBar.querySelectorAll('[data-wclr]').forEach(btn => btn.addEventListener('click', () => {
           const k = btn.dataset.wclr;
           if (k === 'status') ST.weeklyStatus = 'all';
