@@ -1067,6 +1067,75 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
     }
 
 
+def delete_weekly_items(c, ids=None, filters=None, actor=None, who=''):
+    """按勾选 ID 或当前筛选条件批量删除周计划明细，删除后同步刷新周计划校验快照。"""
+    target_pairs = []  # [(id, owner), ...]
+    ref_date = None
+    if ids is not None:
+        clean_ids = []
+        seen = set()
+        for x in ids:
+            if isinstance(x, bool):
+                raise ValueError('周计划记录 ID 无效')
+            try:
+                iv = int(x)
+            except (TypeError, ValueError):
+                raise ValueError('周计划记录 ID 无效')
+            if iv <= 0:
+                raise ValueError('周计划记录 ID 无效')
+            if iv not in seen:
+                seen.add(iv)
+                clean_ids.append(iv)
+        if not clean_ids:
+            raise ValueError('请至少选择一条周计划明细')
+        for i in range(0, len(clean_ids), 500):
+            chunk = clean_ids[i:i + 500]
+            rows = c.execute(
+                'SELECT id, owner FROM weekly_plan_items WHERE id IN (%s)' % ','.join('?' * len(chunk)),
+                chunk,
+            ).fetchall()
+            target_pairs.extend((int(r[0]), norm(r[1])) for r in rows)
+    elif isinstance(filters, dict):
+        ref_date = norm(filters.get('ref_date') or filters.get('date')) or None
+        matched = list_weekly_items(
+            c,
+            q=filters.get('q') or '',
+            cycle=filters.get('cycle') or 'current',
+            status=filters.get('status') or 'all',
+            owner=filters.get('owner') or '',
+            ref_date=ref_date,
+            priority=filters.get('priority') or '',
+        )
+        target_pairs = [(int(r['id']), norm(r.get('owner'))) for r in (matched.get('rows') or [])]
+    else:
+        raise ValueError('缺少删除条件（ids 或 filters）')
+
+    if not target_pairs:
+        return {'deleted': 0, 'ids': [], 'audit': None}
+
+    # 非管理员归属校验：仅允许删除工程师为本人的周计划
+    if actor and actor.get('role') != 'admin':
+        me = norm(actor.get('name'))
+        if not me:
+            raise PermissionError('账号未填写姓名，无法匹配周计划归属：请联系管理员补姓名或代为处理')
+        for _, ow in target_pairs:
+            if ow != me:
+                raise PermissionError(
+                    '只能删除工程师为本人的周计划：命中记录包含「%s」，需要管理员处理' % (ow or '（空）')
+                )
+
+    target_ids = [pid for pid, _ in target_pairs]
+    for i in range(0, len(target_ids), 500):
+        chunk = target_ids[i:i + 500]
+        c.execute(
+            'DELETE FROM weekly_plan_items WHERE id IN (%s)' % ','.join('?' * len(chunk)),
+            chunk,
+        )
+    c.commit()
+    audit = run_weekly_audit(c, ref_date=ref_date, trigger_type='manual', who=who, save=True)
+    return {'deleted': len(target_ids), 'ids': target_ids, 'audit': audit}
+
+
 WEEKLY_EXPORT_WIDTHS = {
     '序号': 8, '分解状态': 11, '项目号': 14, '管段号': 18, '任务项': 14,
     '工程师': 11, '计划完成时间': 14, '日计划日期': 18, '日计划完成日期': 18,
