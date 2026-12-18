@@ -1256,6 +1256,58 @@ const PLAN = (function () {
     $('excMask').classList.add('active');
   }
 
+  async function openWeeklyExport() {
+    if (!ST.cloud) { toast('本地演示模式不支持导出', true); return; }
+    if (!ST.weeklyData) await loadWeeklyRows();
+    const d = ST.weeklyData || { cycles: [], current_cycle: '' };
+    const cycs = d.cycles || [];
+    let opts = '<option value="current">当前周期（' + esc((d.current_cycle || '').replace('~', ' ~ ')) + '）</option>';
+    cycs.forEach(c => {
+      const val = c.start + '~' + c.end;
+      if (val !== d.current_cycle) {
+        opts += '<option value="' + esc(val) + '">' + esc(c.label) + '</option>';
+      }
+    });
+    opts += '<option value="all">全部周期</option>';
+    const curSel = (ST.weeklyCycle === d.current_cycle) ? 'current' : (ST.weeklyCycle || 'current');
+    const hasExtraFilter = !!(ST.weeklyOwner || ST.weeklyQ || (ST.weeklyStatus && ST.weeklyStatus !== 'all'));
+    const extraDesc = [];
+    if (ST.weeklyStatus === 'missing') extraDesc.push('漏分解');
+    else if (ST.weeklyStatus === 'decomposed') extraDesc.push('已分解');
+    if (ST.weeklyOwner) extraDesc.push('工程师：' + ST.weeklyOwner);
+    if (ST.weeklyQ) extraDesc.push('关键词：' + ST.weeklyQ);
+
+    $('excModalTitle').textContent = '导出周计划明细 Excel';
+    $('excModalBody').innerHTML =
+      '<div class="lead" style="margin-bottom:10px">选择要导出的周计划周期（含分解状态、日计划日期与日计划完成日期）。</div>' +
+      '<label class="full">导出周期<select id="planWeeklyExportCycle">' + opts + '</select></label>' +
+      (hasExtraFilter
+        ? '<label class="full" style="flex-direction:row;align-items:center;gap:8px;margin-top:6px"><input type="checkbox" id="planWeeklyExportKeepFilter" style="width:auto"><span>同时应用当前筛选条件（' + esc(extraDesc.join(' · ')) + '）</span></label>'
+        : '');
+    const selEl = $('planWeeklyExportCycle');
+    if (selEl) {
+      selEl.value = curSel;
+      if (!selEl.value) selEl.value = 'current';
+    }
+    $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planWeeklyExportGo">确认导出</button>';
+    $('planWeeklyExportGo').onclick = () => {
+      const cyc = (selEl && selEl.value) || 'current';
+      const keep = !!($('planWeeklyExportKeepFilter') && $('planWeeklyExportKeepFilter').checked);
+      const qs = new URLSearchParams({ cycle: cyc });
+      if (keep) {
+        if (ST.weeklyStatus && ST.weeklyStatus !== 'all') qs.set('status', ST.weeklyStatus);
+        if (ST.weeklyOwner) qs.set('owner', ST.weeklyOwner);
+        if (ST.weeklyQ) qs.set('q', ST.weeklyQ);
+      }
+      const a = document.createElement('a');
+      a.href = '/api/plan/weekly_export?' + qs.toString();
+      a.click();
+      EXC.closeModal();
+      toast('正在导出周计划明细…');
+    };
+    $('excMask').classList.add('active');
+  }
+
   function openImport() {
     $('excModalTitle').textContent = '粘贴 Excel 批量导入计划';
     $('excModalBody').innerHTML =
@@ -1290,6 +1342,7 @@ const PLAN = (function () {
     on('planBtnWeeklyUpload', openWeeklyUpload);
     on('planBtnAuditRun', runWeeklyAuditNow);
     on('planBtnWeeklyAuditRun', runWeeklyAuditNow);
+    on('planBtnWeeklyExport', openWeeklyExport);
     on('planBtnImport', openImport);
     on('planBtnComplete', () => quickComplete([...ST.sel].map(Number)));
     on('planBtnDel', async () => {
