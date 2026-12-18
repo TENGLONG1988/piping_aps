@@ -7,7 +7,7 @@
 启动: python -m server --port 8787
 网页 aps_web/index.html 由本服务同源托管，/api 与前端同域，无需跨域配置。
 """
-import os, re, sys, json, io, copy, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes, threading, zipfile, signal
+import os, re, sys, json, io, copy, gzip, sqlite3, hashlib, time, shutil, argparse, traceback, mimetypes, threading, zipfile, signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 from email.parser import BytesParser
@@ -140,15 +140,99 @@ def norm_layout(v):
             'heights': {k: heights[k] for k in heights}}
 
 
-def db():
+_DB_LOCAL = threading.local()
+_CACHE_LOCK = threading.Lock()
+_DATA_VER = 0
+_API_CACHE = {}
+_API_CACHE_MAX = 256
+_STATIC_CACHE = {}
+_STATIC_CACHE_LOCK = threading.Lock()
+_COMPRESSIBLE_TYPES = (
+    'text/', 'application/javascript', 'application/json',
+    'image/svg+xml', 'application/xml',
+)
+
+
+def bump_data_version():
+    """原子递增数据版本号并清空只读 API 内存缓存（写操作后立即可见）。"""
+    global _DATA_VER
+    with _CACHE_LOCK:
+        _DATA_VER += 1
+        _API_CACHE.clear()
+    return _DATA_VER
+
+
+class _PooledConn:
+    """线程局部复用的 SQLite 连接代理：close() 归还连接而不销毁句柄，消除每请求建连与 PRAGMA 开销。"""
+    __slots__ = ('_conn', '_path', '_ino')
+
+    def __init__(self, conn, path, ino):
+        self._conn = conn
+        self._path = path
+        self._ino = ino
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def close(self):
+        try:
+            if self._conn.in_transaction:
+                self._conn.rollback()
+        except Exception:
+            pass
+
+    def real_close(self):
+        try:
+            self._conn.close()
+        except Exception:
+            pass
+
+
+def _open_raw_db():
     os.makedirs(STORAGE, exist_ok=True)
     c = sqlite3.connect(DB_PATH, timeout=30)
     c.row_factory = sqlite3.Row
     c.execute('PRAGMA journal_mode=WAL')
     c.execute('PRAGMA synchronous=NORMAL')
+    c.execute('PRAGMA temp_store=MEMORY')
     c.execute('PRAGMA busy_timeout=30000')
     c.execute('PRAGMA cache_size=-32000')
+    c.execute('PRAGMA mmap_size=268435456')
     return c
+
+
+def db():
+    cur = getattr(_DB_LOCAL, 'pooled', None)
+    try:
+        st_ino = os.stat(DB_PATH).st_ino if os.path.exists(DB_PATH) else None
+    except OSError:
+        st_ino = None
+    if cur is not None:
+        if cur._path == DB_PATH and st_ino is not None and cur._ino == st_ino:
+            try:
+                if cur._conn.in_transaction:
+                    cur._conn.rollback()
+                return cur
+            except Exception:
+                pass
+        cur.real_close()
+        _DB_LOCAL.pooled = None
+    raw = _open_raw_db()
+    try:
+        st_ino = os.stat(DB_PATH).st_ino
+    except OSError:
+        st_ino = None
+    pooled = _PooledConn(raw, DB_PATH, st_ino)
+    _DB_LOCAL.pooled = pooled
+    return pooled
+
+
+def _db_cache_token(c):
+    try:
+        dv = c.execute('PRAGMA data_version').fetchone()[0]
+    except Exception:
+        dv = 0
+    return (DB_PATH, _DATA_VER, dv, time.strftime('%Y-%m-%d'))
 
 
 def init_db():
@@ -207,10 +291,19 @@ CREATE INDEX IF NOT EXISTS idx_remnants_batch ON remnants(batch);
 CREATE INDEX IF NOT EXISTS idx_events_batch_id ON events(batch, id);
 CREATE INDEX IF NOT EXISTS idx_stage_runs_batch_id ON stage_runs(batch, id);
 CREATE INDEX IF NOT EXISTS idx_exceptions_solver_status ON exceptions(solver, status);
+CREATE INDEX IF NOT EXISTS idx_exceptions_status_due ON exceptions(status, due_date);
+CREATE INDEX IF NOT EXISTS idx_exceptions_pipe ON exceptions(pipe_no);
 CREATE INDEX IF NOT EXISTS idx_plan_items_sup_date ON plan_items(supervisor, plan_date);
+CREATE INDEX IF NOT EXISTS idx_plan_items_date_act ON plan_items(plan_date, actual_date);
+CREATE INDEX IF NOT EXISTS idx_plan_items_pipe ON plan_items(pipe_no);
+CREATE INDEX IF NOT EXISTS idx_weekly_plan_week ON weekly_plan_items(week_start, week_end);
+CREATE INDEX IF NOT EXISTS idx_weekly_plan_prio ON weekly_plan_items(priority, week_start, week_end);
+CREATE INDEX IF NOT EXISTS idx_weekly_plan_owner ON weekly_plan_items(owner, week_start, week_end);
+CREATE INDEX IF NOT EXISTS idx_weekly_plan_pipe ON weekly_plan_items(pipe_no);
 ''')
     c.commit()
     c.close()
+    bump_data_version()
 
 
 def now():
@@ -678,6 +771,8 @@ def _paginate_rows(rows, q):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'APSCloud/1.0'
+    protocol_version = 'HTTP/1.1'
+    disable_nagle_algorithm = True
 
     def handle_one_request(self):
         self._req_t0 = time.time()
@@ -735,31 +830,103 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return False
 
-    def send_json(self, obj, code=200, cookie=None):
-        b = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+    def _accepts_gzip(self):
+        ae = self.headers.get('Accept-Encoding') or ''
+        return 'gzip' in ae.lower()
+
+    def _send_json_bytes(self, raw_b, gz_b=None, code=200, cookie=None, cache_hdr=None):
+        use_gz = bool(gz_b) and self._accepts_gzip()
+        payload = gz_b if use_gz else raw_b
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Content-Length', str(len(b)))
+        if use_gz:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
+        if cache_hdr:
+            self.send_header('X-APS-Cache', cache_hdr)
         self._sec_headers()
         if cookie:
             self.send_header('Set-Cookie', cookie)
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(payload)
+
+    def send_json(self, obj, code=200, cookie=None):
+        raw_b = json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        gz_b = None
+        if len(raw_b) > 512 and self._accepts_gzip():
+            gz_c = gzip.compress(raw_b, compresslevel=6)
+            if len(gz_c) < len(raw_b):
+                gz_b = gz_c
+        return self._send_json_bytes(raw_b, gz_b, code=code, cookie=cookie)
+
+    def send_cached_json(self, cache_key, builder):
+        with _CACHE_LOCK:
+            hit = _API_CACHE.get(cache_key)
+        if hit is not None:
+            raw_b, gz_b = hit
+            return self._send_json_bytes(raw_b, gz_b, code=200, cache_hdr='HIT')
+        obj = builder()
+        raw_b = json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        gz_b = None
+        if len(raw_b) > 512:
+            gz_c = gzip.compress(raw_b, compresslevel=6)
+            if len(gz_c) < len(raw_b):
+                gz_b = gz_c
+        with _CACHE_LOCK:
+            if len(_API_CACHE) >= _API_CACHE_MAX:
+                _API_CACHE.pop(next(iter(_API_CACHE)))
+            _API_CACHE[cache_key] = (raw_b, gz_b)
+        return self._send_json_bytes(raw_b, gz_b, code=200, cache_hdr='MISS')
 
     def send_file(self, path):
         if not os.path.isfile(path):
             return self.send_json({'error': '文件不存在'}, 404)
-        ct = mimetypes.guess_type(path)[0] or 'application/octet-stream'
-        if ct.startswith('text/') or ct in ('application/javascript', 'application/json'):
-            ct += '; charset=utf-8'
-        b = io.open(path, 'rb').read()
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+        with _STATIC_CACHE_LOCK:
+            ent = _STATIC_CACHE.get(path)
+        if ent is None or ent[0] != sig:
+            ct = mimetypes.guess_type(path)[0] or 'application/octet-stream'
+            if ct.startswith('text/') or ct in ('application/javascript', 'application/json'):
+                ct += '; charset=utf-8'
+            raw_b = io.open(path, 'rb').read()
+            etag = '"%s"' % hashlib.md5(raw_b).hexdigest()[:16]
+            gz_b = None
+            if len(raw_b) > 512 and any(ct.startswith(t) for t in _COMPRESSIBLE_TYPES):
+                gz_c = gzip.compress(raw_b, compresslevel=6)
+                if len(gz_c) < len(raw_b):
+                    gz_b = gz_c
+            ent = (sig, ct, etag, raw_b, gz_b)
+            with _STATIC_CACHE_LOCK:
+                if len(_STATIC_CACHE) > 256:
+                    _STATIC_CACHE.clear()
+                _STATIC_CACHE[path] = ent
+        _, ct, etag, raw_b, gz_b = ent
+        inm = (self.headers.get('If-None-Match') or '').strip()
+        if inm and (inm == etag or inm == 'W/' + etag):
+            self.send_response(304)
+            self.send_header('ETag', etag)
+            self.send_header('Cache-Control', 'public, max-age=60, must-revalidate')
+            self.send_header('Vary', 'Accept-Encoding')
+            self.send_header('Content-Length', '0')
+            self._sec_headers()
+            self.end_headers()
+            return
+        use_gz = bool(gz_b) and self._accepts_gzip()
+        payload = gz_b if use_gz else raw_b
         self.send_response(200)
         self.send_header('Content-Type', ct)
-        self.send_header('Content-Length', str(len(b)))
+        if use_gz:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('ETag', etag)
+        self.send_header('Cache-Control', 'public, max-age=60, must-revalidate')
+        self.send_header('Content-Length', str(len(payload)))
         self._sec_headers()
         self.end_headers()
-        self.wfile.write(b)
+        self.wfile.write(payload)
 
     def body_json(self):
         n = int(self.headers.get('Content-Length') or 0)
@@ -846,10 +1013,14 @@ class Handler(BaseHTTPRequestHandler):
                 proj = (q.get('project') or [''])[0].strip()
                 ref_date = (q.get('ref_date') or [''])[0].strip() or None
                 who_f = (q.get('who') or [''])[0].strip()
-                data = home.build_overview(
-                    c, user=user, batch=bid, project=proj, ref_date=ref_date, who_filter=who_f
-                )
-                return self.send_json({'ok': True, **data})
+                u_key = (user.get('email'), user.get('role'), user.get('name')) if user else None
+                ck = ('/api/home/overview', bid, proj, ref_date, who_f, u_key, _db_cache_token(c))
+                return self.send_cached_json(ck, lambda: {
+                    'ok': True,
+                    **home.build_overview(
+                        c, user=user, batch=bid, project=proj, ref_date=ref_date, who_filter=who_f
+                    ),
+                })
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
             finally:
@@ -883,10 +1054,13 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({'error': '请先登录后查看待办', 'ok': False}, 401)
                 if p == '/api/todo/list':
                     scope = (q.get('scope') or [None])[0] or None
-                    data = todo.collect(c, user, scope)
-                    return self.send_json({'ok': True,
-                                           'user': {'name': user.get('name'), 'role': user.get('role')},
-                                           **data})
+                    u_key = (user.get('email'), user.get('role'), user.get('name'))
+                    ck = ('/api/todo/list', scope, u_key, _db_cache_token(c))
+                    return self.send_cached_json(ck, lambda: {
+                        'ok': True,
+                        'user': {'name': user.get('name'), 'role': user.get('role')},
+                        **todo.collect(c, user, scope),
+                    })
                 if p == '/api/todo/export':
                     # 导出与页面同一口径：直接走 todo.collect，不另写筛选
                     scope = (q.get('scope') or [None])[0] or None
@@ -932,6 +1106,12 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_file(fp)
 
     def do_POST(self):
+        try:
+            return self._do_POST_inner()
+        finally:
+            bump_data_version()
+
+    def _do_POST_inner(self):
         u = urlparse(self.path)
         if u.path.startswith('/api/open/'):
             try:
@@ -1169,32 +1349,43 @@ class Handler(BaseHTTPRequestHandler):
 
     def exc_get(self, p, q, c):
         if p == '/api/exc/meta':
-            rules, rule_on = exc.get_rules(c)
-            proj_rules, proj_on = exc.get_project_rules(c)
-            return self.send_json({
-                'fields': exc.FIELDS, 'cats': exc.CAT1, 'statuses': exc.STATUS,
-                'rules_enabled': rule_on, 'rules_map': {a: sorted(bs) for a, bs in rules.items()},
-                'project_rules_enabled': proj_on, 'project_rules': proj_rules,
-            })
+            ck = ('/api/exc/meta', _db_cache_token(c))
+            def _build_meta():
+                rules, rule_on = exc.get_rules(c)
+                proj_rules, proj_on = exc.get_project_rules(c)
+                return {
+                    'fields': exc.FIELDS, 'cats': exc.CAT1, 'statuses': exc.STATUS,
+                    'rules_enabled': rule_on, 'rules_map': {a: sorted(bs) for a, bs in rules.items()},
+                    'project_rules_enabled': proj_on, 'project_rules': proj_rules,
+                }
+            return self.send_cached_json(ck, _build_meta)
         if p == '/api/exc/list':
+            kw = (q.get('q') or [''])[0]
+            pg = (q.get('page') or [''])[0].strip()
+            lm = (q.get('limit') or [''])[0].strip()
+            ck = ('/api/exc/list', kw, pg, lm, _db_cache_token(c))
             try:
-                return self.send_json(_paginate_rows(exc.all_rows(c, (q.get('q') or [''])[0]), q))
+                return self.send_cached_json(ck, lambda: _paginate_rows(exc.all_rows(c, kw), q))
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
         if p == '/api/exc/rules':
-            rules, rule_on = exc.get_rules(c)
-            proj_rules, proj_on = exc.get_project_rules(c)
-            proj_types = exc.get_project_types(c)
-            return self.send_json({
-                'ok': True, 'enabled': rule_on,
-                'rules': sorted((a, b) for a, bs in rules.items() for b in bs),
-                'project_enabled': proj_on, 'projects': proj_rules,
-                'project_types': proj_types,
-                'project_items': [{'project_no': x, 'project_type': proj_types.get(x, '海工')} for x in proj_rules],
-            })
+            ck = ('/api/exc/rules', _db_cache_token(c))
+            def _build_rules():
+                rules, rule_on = exc.get_rules(c)
+                proj_rules, proj_on = exc.get_project_rules(c)
+                proj_types = exc.get_project_types(c)
+                return {
+                    'ok': True, 'enabled': rule_on,
+                    'rules': sorted((a, b) for a, bs in rules.items() for b in bs),
+                    'project_enabled': proj_on, 'projects': proj_rules,
+                    'project_types': proj_types,
+                    'project_items': [{'project_no': x, 'project_type': proj_types.get(x, '海工')} for x in proj_rules],
+                }
+            return self.send_cached_json(ck, _build_rules)
         if p == '/api/exc/changes':
             rid = (q.get('rec_id') or [''])[0]
-            return self.send_json({'ok': True, 'rows': exc.list_changes(
+            ck = ('/api/exc/changes', rid, _db_cache_token(c))
+            return self.send_cached_json(ck, lambda: {'ok': True, 'rows': exc.list_changes(
                 c, rec_id=int(rid) if rid.isdigit() else None)})
         if p == '/api/exc/export':
             return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
@@ -1400,19 +1591,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def plan_get(self, p, q, c):
         if p == '/api/plan/meta':
-            rules, rule_on = exc.get_rules(c)
-            proj_rules, proj_on = exc.get_project_rules(c)
-            proj_types = exc.get_project_types(c)
-            return self.send_json({
-                'fields': plan.FIELDS,
-                'required': plan.REQUIRED,
-                'cats': exc.CAT1,
-                'rules_enabled': rule_on,
-                'rules_map': {a: sorted(bs) for a, bs in rules.items()},
-                'project_rules_enabled': proj_on,
-                'project_rules': proj_rules,
-                'project_types': proj_types,
-            })
+            ck = ('/api/plan/meta', _db_cache_token(c))
+            def _build_pmeta():
+                rules, rule_on = exc.get_rules(c)
+                proj_rules, proj_on = exc.get_project_rules(c)
+                proj_types = exc.get_project_types(c)
+                return {
+                    'fields': plan.FIELDS,
+                    'required': plan.REQUIRED,
+                    'cats': exc.CAT1,
+                    'rules_enabled': rule_on,
+                    'rules_map': {a: sorted(bs) for a, bs in rules.items()},
+                    'project_rules_enabled': proj_on,
+                    'project_rules': proj_rules,
+                    'project_types': proj_types,
+                }
+            return self.send_cached_json(ck, _build_pmeta)
         if p == '/api/plan/weekly_list':
             q_kw = (q.get('q') or [''])[0]
             cyc = (q.get('cycle') or ['current'])[0]
@@ -1420,7 +1614,8 @@ class Handler(BaseHTTPRequestHandler):
             ow = (q.get('owner') or [''])[0]
             pr = (q.get('priority') or [''])[0]
             ref_d = (q.get('date') or [''])[0] or None
-            return self.send_json({'ok': True, **plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d, priority=pr)})
+            ck = ('/api/plan/weekly_list', q_kw, cyc, st, ow, pr, ref_d, _db_cache_token(c))
+            return self.send_cached_json(ck, lambda: {'ok': True, **plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d, priority=pr)})
         if p == '/api/plan/weekly_template':
             return self.send_xlsx(plan.build_weekly_template_xlsx(c), '周计划明细导入模板.xlsx')
         if p == '/api/plan/weekly_priority_board':
@@ -1428,7 +1623,8 @@ class Handler(BaseHTTPRequestHandler):
             proj = (q.get('project') or [''])[0]
             ow = (q.get('owner') or [''])[0]
             ref_d = (q.get('date') or [''])[0] or None
-            return self.send_json({'ok': True, **plan.get_weekly_priority_board(c, cycle=cyc, project=proj, owner=ow, ref_date=ref_d)})
+            ck = ('/api/plan/weekly_priority_board', cyc, proj, ow, ref_d, _db_cache_token(c))
+            return self.send_cached_json(ck, lambda: {'ok': True, **plan.get_weekly_priority_board(c, cycle=cyc, project=proj, owner=ow, ref_date=ref_d)})
         if p == '/api/plan/weekly_export':
             q_kw = (q.get('q') or [''])[0]
             cyc = (q.get('cycle') or ['current'])[0]
@@ -1444,10 +1640,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_xlsx(plan.build_weekly_export_xlsx(data['rows']), fname)
         if p == '/api/plan/weekly_audit':
             ref_d = (q.get('date') or [''])[0] or None
-            return self.send_json({'ok': True, **plan.get_weekly_audit(c, ref_date=ref_d)})
+            ck = ('/api/plan/weekly_audit', ref_d, _db_cache_token(c))
+            return self.send_cached_json(ck, lambda: {'ok': True, **plan.get_weekly_audit(c, ref_date=ref_d)})
         if p == '/api/plan/list':
+            kw = (q.get('q') or [''])[0]
+            pg = (q.get('page') or [''])[0].strip()
+            lm = (q.get('limit') or [''])[0].strip()
+            ck = ('/api/plan/list', kw, pg, lm, _db_cache_token(c))
             try:
-                return self.send_json(_paginate_rows(plan.all_rows(c, (q.get('q') or [''])[0]), q))
+                return self.send_cached_json(ck, lambda: _paginate_rows(plan.all_rows(c, kw), q))
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
         if p == '/api/plan/export':
@@ -1554,36 +1755,45 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'name': who, 'role': 'planner', 'workshop': 'ws_carbon'})
             if p == '/api/layout':
                 # 概览卡片布局：全站共享，所有人可读；写入仅管理员（见 do_POST）
-                r = c.execute('SELECT v,updated_at,updated_by FROM app_layout WHERE k=?', ('exc_overview',)).fetchone()
-                return self.send_json({'ok': True, 'layout': json.loads(r['v']) if r else None,
-                                       'updated_at': r['updated_at'] if r else None,
-                                       'updated_by': r['updated_by'] if r else None})
+                ck = ('/api/layout', _db_cache_token(c))
+                def _build_layout():
+                    r = c.execute('SELECT v,updated_at,updated_by FROM app_layout WHERE k=?', ('exc_overview',)).fetchone()
+                    return {'ok': True, 'layout': json.loads(r['v']) if r else None,
+                            'updated_at': r['updated_at'] if r else None,
+                            'updated_by': r['updated_by'] if r else None}
+                return self.send_cached_json(ck, _build_layout)
             if p == '/api/batches':
                 inc = (q.get('include_archived') or [''])[0] == '1'
+                ck = ('/api/batches', inc, _db_cache_token(c))
                 sql = 'SELECT * FROM batches ORDER BY created_at DESC' if inc else "SELECT * FROM batches WHERE COALESCE(status,'active')!='archived' ORDER BY created_at DESC"
-                return self.send_json(rows_of(c, sql))
+                return self.send_cached_json(ck, lambda: rows_of(c, sql))
             if p == '/api/reports/export':
                 return self.send_reports_export(c, batch)
             if p == '/api/dashboard':
-                return self.send_json(self.dashboard(c, batch))
+                ck = ('/api/dashboard', batch, _db_cache_token(c))
+                return self.send_cached_json(ck, lambda: self.dashboard(c, batch))
             if p == '/api/rows':
                 device = (q.get('device') or [''])[0]
-                sql = 'SELECT * FROM detail_rows WHERE batch=?'
-                a = [batch]
-                if device:
-                    sql += ' AND device=?'; a.append(device)
-                rs = rows_of(c, sql + ' ORDER BY device,raw_no,cut_no', a)
-                if not rs and batch == 'F502-J001':
-                    rs = seed_rows()
+                ck = ('/api/rows', batch, device, _db_cache_token(c))
+                def _build_rows():
+                    sql = 'SELECT * FROM detail_rows WHERE batch=?'
+                    a = [batch]
                     if device:
-                        rs = [r for r in rs if r.get('设备') == device]
-                return self.send_json(rs)
+                        sql += ' AND device=?'; a.append(device)
+                    rs = rows_of(c, sql + ' ORDER BY device,raw_no,cut_no', a)
+                    if not rs and batch == 'F502-J001':
+                        rs = seed_rows()
+                        if device:
+                            rs = [r for r in rs if r.get('设备') == device]
+                    return rs
+                return self.send_cached_json(ck, _build_rows)
             if p == '/api/params':
                 ws = (q.get('workshop') or ['ws_carbon'])[0]
-                rs = rows_of(c, 'SELECT pkey,pvalue FROM params WHERE workshop=?', (ws,))
-                return self.send_json({x['pkey']: json.loads(x['pvalue']) for x in rs})
+                ck = ('/api/params', ws, _db_cache_token(c))
+                return self.send_cached_json(ck, lambda: {x['pkey']: json.loads(x['pvalue']) for x in rows_of(c, 'SELECT pkey,pvalue FROM params WHERE workshop=?', (ws,))})
             if p == '/api/events':
-                return self.send_json(rows_of(c, 'SELECT * FROM events WHERE batch=? ORDER BY id DESC LIMIT 200', (batch,)))
+                ck = ('/api/events', batch, _db_cache_token(c))
+                return self.send_cached_json(ck, lambda: rows_of(c, 'SELECT * FROM events WHERE batch=? ORDER BY id DESC LIMIT 200', (batch,)))
             if p == '/api/deliverables':
                 stage = (q.get('stage') or [''])[0]
                 return self.send_json(self.deliverables(batch, stage))
@@ -2122,7 +2332,11 @@ def main():
     ap.add_argument('--port', type=int, default=int(os.environ.get('PORT', '8787')))
     a = ap.parse_args()
     init_db()
-    srv = ThreadingHTTPServer(('0.0.0.0', a.port), Handler)
+    class _FastHTTPServer(ThreadingHTTPServer):
+        daemon_threads = True
+        allow_reuse_address = True
+
+    srv = _FastHTTPServer(('0.0.0.0', a.port), Handler)
 
     stop_evt = threading.Event()
     integrations.start_background_scheduler(db, lambda: STORAGE, lambda: DB_PATH, stop_evt)
