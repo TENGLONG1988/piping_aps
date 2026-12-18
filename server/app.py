@@ -105,6 +105,7 @@ PLAN_WRITE_PERM = {
     '/api/plan/report_xlsx': 'plan_edit',
     '/api/plan/weekly_audit/run': 'plan_edit',
     '/api/plan/delete': 'plan_delete',
+    '/api/plan/weekly_delete': 'plan_delete',
 }
 
 # 概览卡片布局：允许的卡片 id 与尺寸档（安全校验白名单，防注入任意数据）
@@ -1520,6 +1521,25 @@ class Handler(BaseHTTPRequestHandler):
             c.execute('DELETE FROM plan_items WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
             return self.send_json({'ok': True, 'deleted': len(ids)})
+        if p == '/api/plan/weekly_delete':
+            has_ids = 'ids' in b and b.get('ids') is not None
+            has_filters = isinstance(b.get('filters'), dict)
+            if not has_ids and not has_filters:
+                return self.send_json({'ok': False, 'error': '缺少删除条件（ids 或 filters）'}, 400)
+            try:
+                ids_arg = _safe_int_ids(b.get('ids')) if has_ids else None
+                res = plan.delete_weekly_items(
+                    c,
+                    ids=ids_arg,
+                    filters=b.get('filters') if not has_ids else None,
+                    actor=user,
+                    who=who,
+                )
+            except PermissionError as e:
+                return self.send_json({'ok': False, 'errs': [str(e)], 'error': str(e)}, 403)
+            except ValueError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 400)
+            return self.send_json({'ok': True, **res})
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
     def api_get(self, p, q):
