@@ -796,6 +796,8 @@ const PLAN = (function () {
         { k: 'task_item', n: '任务项' },
         { k: 'owner', n: '工程师' },
         { k: 'plan_date', n: '计划完成时间' },
+        { k: 'day_plan_date', n: '日计划日期' },
+        { k: 'day_actual_date', n: '日计划完成日期' },
         { k: 'prefab_inch', n: '预制寸径' },
         { k: 'weight_kg', n: '重量KG' },
         { k: 'pipe_dia', n: '管径' },
