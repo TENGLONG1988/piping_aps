@@ -1013,3 +1013,50 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         'cycles': cycles,
         'owners': sorted(owners_set),
     }
+
+
+WEEKLY_EXPORT_WIDTHS = {
+    '序号': 8, '分解状态': 11, '项目号': 14, '管段号': 18, '任务项': 14,
+    '工程师': 11, '计划完成时间': 14, '日计划日期': 18, '日计划完成日期': 18,
+    '预制寸径': 11, '重量KG': 11, '管径': 10, '分段号/模块号': 16,
+    '预制托盘号': 14, '开料日期': 13, '外场需求日期': 14,
+    '材质类别': 12, '作业阶段': 12, '备注': 26,
+}
+
+
+def build_weekly_export_xlsx(rows):
+    head = [
+        '序号', '分解状态', '项目号', '管段号', '任务项', '工程师',
+        '计划完成时间', '日计划日期', '日计划完成日期',
+        '预制寸径', '重量KG', '管径', '分段号/模块号', '预制托盘号',
+        '开料日期', '外场需求日期', '材质类别', '作业阶段', '备注',
+    ]
+    vals = []
+    for idx, r in enumerate(rows, start=1):
+        inch = r.get('prefab_inch')
+        wt = r.get('weight_kg')
+        vals.append([
+            exc._safe_xlsx_cell(idx),
+            exc._safe_xlsx_cell(r.get('decomp_status', '')),
+            exc._safe_xlsx_cell(r.get('project_no', '')),
+            exc._safe_xlsx_cell(r.get('pipe_no', '')),
+            exc._safe_xlsx_cell(r.get('task_item', '')),
+            exc._safe_xlsx_cell(r.get('owner', '')),
+            exc._safe_xlsx_cell(r.get('plan_date', '')),
+            exc._safe_xlsx_cell(r.get('day_plan_date', '')),
+            exc._safe_xlsx_cell(r.get('day_actual_date', '')),
+            exc._safe_xlsx_cell('' if inch is None else inch),
+            exc._safe_xlsx_cell('' if wt is None else wt),
+            exc._safe_xlsx_cell(r.get('pipe_dia', '')),
+            exc._safe_xlsx_cell(r.get('block_no', '')),
+            exc._safe_xlsx_cell(r.get('tray_no', '')),
+            exc._safe_xlsx_cell(r.get('cut_date', '')),
+            exc._safe_xlsx_cell(r.get('field_need_date', '')),
+            exc._safe_xlsx_cell(r.get('material', '')),
+            exc._safe_xlsx_cell(r.get('work_stage', '')),
+            exc._safe_xlsx_cell(r.get('note', '')),
+        ])
+    end_col = chr(64 + len(head))
+    xml = exc.sheet_xml(head, vals, WEEKLY_EXPORT_WIDTHS,
+                        autofilter='A1:%s%d' % (end_col, len(vals) + 1))
+    return exc.make_xlsx([('周计划明细', xml)])
