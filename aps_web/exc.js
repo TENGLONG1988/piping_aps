@@ -857,61 +857,82 @@ const EXC = (function () {
     const head = '<thead><tr>' + COLS.map(c =>
       c.k === '_sel' ? '<th style="min-width:26px"><input type="checkbox" id="excSelAll" title="全选本页"></th>'
         : '<th data-k="' + c.k + '" title="点击筛选">' + esc(c.n) + fltMark(c.k) + '</th>').join('') + '</tr></thead>';
-    const body = '<tbody>' + rows.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
+    const K2F_E = ST._k2f || (ST._k2f = Object.fromEntries(Object.entries(F2K).map(([k, v]) => [v, k])));
+    const lim = ST.gridLimit || 300;
+    const shown = rows.length > lim ? rows.slice(0, lim) : rows;
+    const moreTr = rows.length > shown.length
+      ? '<tr><td colspan="' + COLS.length + '" style="text-align:center;padding:10px;background:var(--bg-soft,#f8fafc)"><button type="button" class="btn" data-exc-more="1">已快速展示前 ' + shown.length + ' / ' + rows.length + ' 条 · 点击加载全部</button></td></tr>'
+      : '';
+    const body = '<tbody>' + shown.map((r,i) => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {
         if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="exc-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
         if (c.k === '_op') return '<td class="ro">' + (perm('edit') ? '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button>' : '') + '</td>';
         if (c.k === 'status') return '<td class="ro">' + statusTag(r.status) + '</td>';
         if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
-        return '<td data-k="' + c.k + '" data-f="' + esc(Object.keys(F2K).find(x=>F2K[x]===c.k)||'') + '">' + esc(r[c.k]) + '</td>';
-      }).join('') + '</tr>').join('') + '</tbody>';
+        return '<td data-k="' + c.k + '" data-f="' + esc(K2F_E[c.k] || '') + '">' + esc(r[c.k]) + '</td>';
+      }).join('') + '</tr>').join('') + moreTr + '</tbody>';
     el.innerHTML = head + body;
     $('excCount').textContent = '共 ' + rows.length + ' 条' + (ST.cloud ? '' : ' · 本地演示需部署到带后端的应用');
     bindGrid();
     fitGridHeight();
     updateButtons();
   }
+  function syncExcSelAll() {
+    const box = $('excSelAll'); if (!box) return;
+    const rows = filtered();
+    box.checked = rows.length > 0 && rows.every(r => ST.sel.has(String(r.id)));
+    box.indeterminate = !box.checked && rows.some(r => ST.sel.has(String(r.id)));
+  }
   function bindGrid() {
     const el = $('excGrid'); if (!el) return;
-    el.querySelectorAll('tbody td[data-k]').forEach(td => {
-      td.addEventListener('click', () => {
-        el.querySelectorAll('td.sel').forEach(x=>x.classList.remove('sel'));
+    syncExcSelAll();
+    if (el._delegated) return;
+    el._delegated = true;
+    el.addEventListener('click', e => {
+      const more = e.target.closest('[data-exc-more]');
+      if (more) { ST.gridLimit = Infinity; renderGrid(); return; }
+      const editBtn = e.target.closest('button[data-act="edit"]');
+      if (editBtn) {
+        const id = editBtn.closest('tr').dataset.id;
+        openForm(ST.rows.find(r => String(r.id) === id), true);
+        return;
+      }
+      const th = e.target.closest('th[data-k]');
+      if (th) {
+        if (e.target.closest('.exc-flt-panel')) return;
+        const k = th.dataset.k; if (k === 'seq' || k === '_op') return;
+        openColFilter(th, k);
+        return;
+      }
+      const td = e.target.closest('tbody td[data-k]');
+      if (td) {
+        if (ST.selCell) ST.selCell.classList.remove('sel');
         td.classList.add('sel'); ST.selCell = td;
-      });
-      td.addEventListener('dblclick', () => beginEdit(td));
+      }
     });
-    const syncSelAll = () => {
-      const box = $('excSelAll'); if (!box) return;
-      const rows = [...el.querySelectorAll('tr[data-id]')];
-      box.checked = rows.length > 0 && rows.every(r => ST.sel.has(r.dataset.id));
-      box.indeterminate = !box.checked && rows.some(r => ST.sel.has(r.dataset.id));
-    };
-    el.querySelectorAll('input.exc-pick').forEach(cb => cb.addEventListener('change', () => {
-      const tr = cb.closest('tr'), id = tr.dataset.id;
-      cb.checked ? ST.sel.add(id) : ST.sel.delete(id);
-      tr.style.background = cb.checked ? '#E8F3FF' : '';
-      updateButtons(); syncSelAll();
-    }));
-    const selAll = $('excSelAll');
-    if (selAll) selAll.addEventListener('change', () => {
-      el.querySelectorAll('tr[data-id]').forEach(tr => {
-        const id = tr.dataset.id;
-        selAll.checked ? ST.sel.add(id) : ST.sel.delete(id);
-        const cb = tr.querySelector('input.exc-pick'); if (cb) cb.checked = selAll.checked;
-        tr.style.background = selAll.checked ? '#E8F3FF' : '';
-      });
-      updateButtons(); syncSelAll();
+    el.addEventListener('dblclick', e => {
+      const td = e.target.closest('tbody td[data-k]');
+      if (td) beginEdit(td);
     });
-    syncSelAll();
-    el.querySelectorAll('button[data-act="edit"]').forEach(b => b.addEventListener('click', () => {
-      const id = b.closest('tr').dataset.id;
-      openForm(ST.rows.find(r => String(r.id) === id), true);
-    }));
-    el.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click', e => {
-      if (e.target.closest('.exc-flt-panel')) return;
-      const k = th.dataset.k; if (k === 'seq' || k === '_op') return;
-      openColFilter(th, k);
-    }));
+    el.addEventListener('change', e => {
+      const t = e.target;
+      if (t && t.id === 'excSelAll') {
+        const rows = filtered();
+        rows.forEach(r => { const id = String(r.id); t.checked ? ST.sel.add(id) : ST.sel.delete(id); });
+        el.querySelectorAll('tr[data-id]').forEach(tr => {
+          const cb = tr.querySelector('input.exc-pick'); if (cb) cb.checked = t.checked;
+          tr.style.background = t.checked ? '#E8F3FF' : '';
+        });
+        updateButtons(); syncExcSelAll();
+        return;
+      }
+      if (t && t.classList && t.classList.contains('exc-pick')) {
+        const tr = t.closest('tr'), id = tr.dataset.id;
+        t.checked ? ST.sel.add(id) : ST.sel.delete(id);
+        tr.style.background = t.checked ? '#E8F3FF' : '';
+        updateButtons(); syncExcSelAll();
+      }
+    });
   }
   function openColFilter(th, k) {
     const f = EXC_COL_LABELS[k] || Object.keys(F2K).find(x => F2K[x] === k) || k;
@@ -1182,7 +1203,8 @@ const EXC = (function () {
       catch(e) { toast('删除失败：' + e.message, true); }
     });
     const excQ = $('excQ');
-    if (excQ) excQ.addEventListener('input', () => loadRows().then(() => { renderGrid(); renderOverview(); }));
+    let _excQT = null;
+    if (excQ) excQ.addEventListener('input', () => { clearTimeout(_excQT); _excQT = setTimeout(() => { ST.gridLimit = 300; loadRows().then(() => { renderGrid(); renderOverview(); }); }, 180); });
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/exc/' + path; a.download = name; a.click(); };
     on('excBtnExport', () => dl('export','异常明细.xlsx'));
     on('excBtnChanges', openChanges);
@@ -1200,7 +1222,7 @@ const EXC = (function () {
     const mask = $('excMask');
     if (mask) mask.addEventListener('click', e => { if (e.target === mask) closeModal(); });
   }
-  function startTimer() { if (!ST.timer) ST.timer = setInterval(() => { if (ST.cloud && ST.view !== 'detail') loadRows().then(renderOverview); }, 8000); }
+  function startTimer() { if (!ST.timer) ST.timer = setInterval(() => { const pg = $('app-exception'); if (ST.cloud && !document.hidden && pg && pg.classList.contains('active') && ST.view !== 'detail') loadRows().then(renderOverview); }, 8000); }
   function stopTimer() { if (ST.timer) { clearInterval(ST.timer); ST.timer = null; } }
 
   async function jumpToPipe(pipeNo) {

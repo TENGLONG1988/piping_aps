@@ -11,6 +11,10 @@ const PLAN = (function () {
     '实际完成日期': 'actual_date', '主管': 'supervisor',
     '异常大类': 'cat1', '异常小类': 'cat2', '异常描述': 'descr'
   };
+  const K2F = Object.fromEntries(Object.entries(F2K).map(([k, v]) => [v, k]));
+  const RENDER_CHUNK = 300;
+  let _rowsSeq = 0, _weeklySeq = 0;
+  const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const COLS = [
     { k: '_sel', n: '', ro: true },
     { k: 'seq', n: '序号', ro: true },
@@ -58,6 +62,8 @@ const PLAN = (function () {
     prioCycle: 'current',
     prioStage: 'all',
     prioOwner: '',
+    gridLimit: RENDER_CHUNK,
+    weeklyLimit: RENDER_CHUNK,
     inited: false
   };
 
@@ -159,9 +165,12 @@ const PLAN = (function () {
 
   async function loadRows() {
     if (!ST.cloud) { ST.rows = []; return; }
+    const seq = ++_rowsSeq;
     const q = ($('planQ') && $('planQ').value.trim()) || '';
     const j = await api('list?q=' + encodeURIComponent(q));
+    if (seq !== _rowsSeq) return;
     ST.rows = j.rows || [];
+    ST.gridLimit = RENDER_CHUNK;
   }
 
   async function loadWeeklyAudit() {
@@ -921,10 +930,13 @@ const PLAN = (function () {
       owner: ST.weeklyOwner || '',
       priority: ST.weeklyPriority || '',
     });
+    const seq = ++_weeklySeq;
     try {
       const j = await api('weekly_list?' + qs.toString());
+      if (seq !== _weeklySeq) return;
       ST.weeklyData = j;
       ST.weeklyRows = j.rows || [];
+      ST.weeklyLimit = RENDER_CHUNK;
       const alive = new Set(ST.weeklyRows.map(r => String(r.id)));
       [...ST.weeklySel].forEach(id => { if (!alive.has(id)) ST.weeklySel.delete(id); });
     } catch (e) {
@@ -1042,12 +1054,16 @@ const PLAN = (function () {
         { k: 'priority', n: '优先级' },
       ];
       const rows = ST.weeklyRows || [];
+      const shownRows = rows.length > ST.weeklyLimit ? rows.slice(0, ST.weeklyLimit) : rows;
       const allChecked = rows.length > 0 && rows.every(r => ST.weeklySel.has(String(r.id)));
       const thead = '<thead><tr>' + WCOLS.map(c => {
         if (c.k === '_chk') return '<th style="width:34px;text-align:center"><input type="checkbox" id="planWeeklySelAll"' + (allChecked ? ' checked' : '') + ' title="全选当前筛选结果"></th>';
         return '<th>' + esc(c.n) + '</th>';
       }).join('') + '</tr></thead>';
-      const tbody = '<tbody>' + (rows.length ? rows.map((r, idx) => '<tr' + (ST.weeklySel.has(String(r.id)) ? ' class="sel"' : '') + '>' + WCOLS.map(c => {
+      const moreRow = rows.length > shownRows.length
+        ? '<tr><td colspan="' + WCOLS.length + '" style="text-align:center;padding:10px;background:var(--bg-soft,#f8fafc)"><button type="button" class="btn" data-weekly-more="1">已快速展示前 ' + shownRows.length + ' / ' + rows.length + ' 条 · 点击加载全部</button></td></tr>'
+        : '';
+      const tbody = '<tbody>' + (shownRows.length ? shownRows.map((r, idx) => '<tr' + (ST.weeklySel.has(String(r.id)) ? ' class="sel"' : '') + '>' + WCOLS.map(c => {
         if (c.k === '_chk') return '<td style="text-align:center"><input type="checkbox" class="weekly-pick" data-wid="' + r.id + '"' + (ST.weeklySel.has(String(r.id)) ? ' checked' : '') + '></td>';
         if (c.k === 'seq') return '<td style="text-align:center;color:var(--ink-3)">' + (idx + 1) + '</td>';
         if (c.k === 'decomp_status') {
@@ -1061,29 +1077,39 @@ const PLAN = (function () {
         const v = r[c.k];
         if (v == null || v === '') return '<td style="color:var(--ink-4)">—</td>';
         return '<td>' + esc(v) + '</td>';
-      }).join('') + '</tr>').join('') : '<tr><td colspan="' + WCOLS.length + '" class="empty">暂无符合条件的周计划明细，点击右上角「导入周计划」上传 Excel（通常由车间主管或管理员导入）</td></tr>') + '</tbody>';
+      }).join('') + '</tr>').join('') + moreRow : '<tr><td colspan="' + WCOLS.length + '" class="empty">暂无符合条件的周计划明细，点击右上角「导入周计划」上传 Excel（通常由车间主管或管理员导入）</td></tr>') + '</tbody>';
       tbl.innerHTML = thead + tbody;
-      const selAll = $('planWeeklySelAll');
-      if (selAll) {
-        selAll.addEventListener('change', () => {
-          if (selAll.checked) rows.forEach(r => ST.weeklySel.add(String(r.id)));
-          else rows.forEach(r => ST.weeklySel.delete(String(r.id)));
-          tbl.querySelectorAll('.weekly-pick').forEach(cb => {
-            cb.checked = selAll.checked;
-            const tr = cb.closest('tr');
-            if (tr) tr.classList.toggle('sel', selAll.checked);
-          });
-          syncWeeklyBatchBtns();
+      if (!tbl._delegated) {
+        tbl._delegated = true;
+        tbl.addEventListener('change', e => {
+          const t = e.target;
+          const curRows = ST.weeklyRows || [];
+          if (t && t.id === 'planWeeklySelAll') {
+            if (t.checked) curRows.forEach(r => ST.weeklySel.add(String(r.id)));
+            else curRows.forEach(r => ST.weeklySel.delete(String(r.id)));
+            tbl.querySelectorAll('.weekly-pick').forEach(cb => {
+              cb.checked = t.checked;
+              const tr = cb.closest('tr');
+              if (tr) tr.classList.toggle('sel', t.checked);
+            });
+            syncWeeklyBatchBtns();
+            return;
+          }
+          if (t && t.classList && t.classList.contains('weekly-pick')) {
+            const wid = String(t.dataset.wid);
+            if (t.checked) ST.weeklySel.add(wid); else ST.weeklySel.delete(wid);
+            const tr = t.closest('tr');
+            if (tr) tr.classList.toggle('sel', t.checked);
+            const sa = $('planWeeklySelAll');
+            if (sa) sa.checked = curRows.length > 0 && curRows.every(r => ST.weeklySel.has(String(r.id)));
+            syncWeeklyBatchBtns();
+          }
+        });
+        tbl.addEventListener('click', e => {
+          const btn = e.target && e.target.closest && e.target.closest('[data-weekly-more]');
+          if (btn) { ST.weeklyLimit = Infinity; renderWeeklyGrid(); }
         });
       }
-      tbl.querySelectorAll('.weekly-pick').forEach(cb => cb.addEventListener('change', () => {
-        const wid = String(cb.dataset.wid);
-        if (cb.checked) ST.weeklySel.add(wid); else ST.weeklySel.delete(wid);
-        const tr = cb.closest('tr');
-        if (tr) tr.classList.toggle('sel', cb.checked);
-        if (selAll) selAll.checked = rows.length > 0 && rows.every(r => ST.weeklySel.has(String(r.id)));
-        syncWeeklyBatchBtns();
-      }));
     }
     const cntEl = $('planWeeklyCount');
     if (cntEl) {
@@ -1232,7 +1258,11 @@ const PLAN = (function () {
         : '<th data-k="' + c.k + '" title="点击筛选">' + esc(c.n) + (c.k === 'seq' || c.k === '_op' ? '' : fltMark(c.k)) + '</th>'
     ).join('') + '</tr></thead>';
 
-    const body = '<tbody>' + (rows.length ? rows.map(r => '<tr data-id="' + esc(r.id) + '">' +
+    const shown = rows.length > ST.gridLimit ? rows.slice(0, ST.gridLimit) : rows;
+    const moreTr = rows.length > shown.length
+      ? '<tr><td colspan="' + COLS.length + '" style="text-align:center;padding:10px;background:var(--bg-soft,#f8fafc)"><button type="button" class="btn" data-plan-more="1">已快速展示前 ' + shown.length + ' / ' + rows.length + ' 条 · 点击加载全部</button></td></tr>'
+      : '';
+    const body = '<tbody>' + (shown.length ? shown.map(r => '<tr data-id="' + esc(r.id) + '">' +
       COLS.map(c => {
         if (c.k === '_sel') return '<td class="ro"><input type="checkbox" class="plan-pick" data-id="' + esc(r.id) + '"' + (ST.sel.has(String(r.id)) ? ' checked' : '') + '></td>';
         if (c.k === 'plan_status') return '<td class="ro">' + statusTag(r.plan_status) + '</td>';
@@ -1252,9 +1282,9 @@ const PLAN = (function () {
             '<button class="btn" data-act="edit" style="padding:2px 7px">编辑</button></td>';
         }
         if (c.ro) return '<td class="ro">' + esc(r[c.k]) + '</td>';
-        const fname = Object.keys(F2K).find(x => F2K[x] === c.k) || '';
+        const fname = K2F[c.k] || '';
         return '<td data-k="' + c.k + '" data-f="' + esc(fname) + '" title="' + (canEdit ? '双击编辑' : '') + '">' + esc(r[c.k]) + '</td>';
-      }).join('') + '</tr>').join('') : '<tr><td colspan="' + COLS.length + '" class="empty">暂无日计划明细，点击「＋ 新增计划」或「导入 Excel」开始</td></tr>') + '</tbody>';
+      }).join('') + '</tr>').join('') + moreTr : '<tr><td colspan="' + COLS.length + '" class="empty">暂无日计划明细，点击「＋ 新增计划」或「导入 Excel」开始</td></tr>') + '</tbody>';
 
     el.innerHTML = head + body;
     $('planCount').textContent = '共 ' + rows.length + ' 条计划' +
@@ -1264,50 +1294,64 @@ const PLAN = (function () {
     updateButtons();
   }
 
+  function syncPlanSelAll() {
+    const el = $('planGrid'), box = $('planSelAll');
+    if (!el || !box) return;
+    const rows = filteredDetail();
+    box.checked = rows.length > 0 && rows.every(r => ST.sel.has(String(r.id)));
+    box.indeterminate = !box.checked && rows.some(r => ST.sel.has(String(r.id)));
+  }
+
   function bindGrid() {
     const el = $('planGrid'); if (!el) return;
-    el.querySelectorAll('tbody td[data-k]').forEach(td => {
-      td.addEventListener('click', () => {
-        el.querySelectorAll('td.sel').forEach(x => x.classList.remove('sel'));
+    syncPlanSelAll();
+    if (el._delegated) return;
+    el._delegated = true;
+    el.addEventListener('click', e => {
+      const more = e.target.closest('[data-plan-more]');
+      if (more) { ST.gridLimit = Infinity; renderGrid(); return; }
+      const jmp = e.target.closest('[data-jump-exc]');
+      if (jmp) { jumpToExc(jmp.dataset.jumpExc); return; }
+      const actBtn = e.target.closest('button[data-act]');
+      if (actBtn) {
+        const id = actBtn.closest('tr').dataset.id;
+        if (actBtn.dataset.act === 'edit') openForm(ST.rows.find(r => String(r.id) === id), true);
+        else if (actBtn.dataset.act === 'done') quickComplete([Number(id)]);
+        return;
+      }
+      const th = e.target.closest('th[data-k]');
+      if (th) {
+        if (e.target.closest('.exc-flt-panel')) return;
+        const k = th.dataset.k;
+        if (k === 'seq' || k === '_op') return;
+        openColFilter(th, k);
+        return;
+      }
+      const td = e.target.closest('tbody td[data-k]');
+      if (td) {
+        if (ST.selCell) ST.selCell.classList.remove('sel');
         td.classList.add('sel'); ST.selCell = td;
-      });
-      td.addEventListener('dblclick', () => beginEdit(td));
+      }
     });
-    const syncSelAll = () => {
-      const box = $('planSelAll'); if (!box) return;
-      const rows = [...el.querySelectorAll('tr[data-id]')];
-      box.checked = rows.length > 0 && rows.every(r => ST.sel.has(r.dataset.id));
-      box.indeterminate = !box.checked && rows.some(r => ST.sel.has(r.dataset.id));
-    };
-    el.querySelectorAll('input.plan-pick').forEach(cb => cb.addEventListener('change', () => {
-      const tr = cb.closest('tr'), id = tr.dataset.id;
-      cb.checked ? ST.sel.add(id) : ST.sel.delete(id);
-      updateButtons(); syncSelAll();
-    }));
-    const selAll = $('planSelAll');
-    if (selAll) selAll.addEventListener('change', () => {
-      el.querySelectorAll('tr[data-id]').forEach(tr => {
-        const id = tr.dataset.id;
-        selAll.checked ? ST.sel.add(id) : ST.sel.delete(id);
-        const cb = tr.querySelector('input.plan-pick'); if (cb) cb.checked = selAll.checked;
-      });
-      updateButtons(); syncSelAll();
+    el.addEventListener('dblclick', e => {
+      const td = e.target.closest('tbody td[data-k]');
+      if (td) beginEdit(td);
     });
-    syncSelAll();
-    el.querySelectorAll('button[data-act="edit"]').forEach(b => b.addEventListener('click', () => {
-      const id = b.closest('tr').dataset.id;
-      openForm(ST.rows.find(r => String(r.id) === id), true);
-    }));
-    el.querySelectorAll('button[data-act="done"]').forEach(b => b.addEventListener('click', () => {
-      quickComplete([Number(b.closest('tr').dataset.id)]);
-    }));
-    el.querySelectorAll('[data-jump-exc]').forEach(b => b.addEventListener('click', () => jumpToExc(b.dataset.jumpExc)));
-    el.querySelectorAll('th[data-k]').forEach(th => th.addEventListener('click', e => {
-      if (e.target.closest('.exc-flt-panel')) return;
-      const k = th.dataset.k;
-      if (k === 'seq' || k === '_op') return;
-      openColFilter(th, k);
-    }));
+    el.addEventListener('change', e => {
+      const t = e.target;
+      if (t && t.id === 'planSelAll') {
+        const allRows = filteredDetail();
+        allRows.forEach(r => { const id = String(r.id); t.checked ? ST.sel.add(id) : ST.sel.delete(id); });
+        el.querySelectorAll('input.plan-pick').forEach(cb => { cb.checked = t.checked; });
+        updateButtons(); syncPlanSelAll();
+        return;
+      }
+      if (t && t.classList && t.classList.contains('plan-pick')) {
+        const tr = t.closest('tr'), id = tr.dataset.id;
+        t.checked ? ST.sel.add(id) : ST.sel.delete(id);
+        updateButtons(); syncPlanSelAll();
+      }
+    });
   }
 
   function openColFilter(th, k) {
@@ -1717,7 +1761,7 @@ const PLAN = (function () {
 
     const q = $('planQ');
     if (q) {
-      q.addEventListener('input', () => loadRows().then(() => { renderGrid(); }));
+      q.addEventListener('input', debounce(() => loadRows().then(() => { renderGrid(); }), 180));
       q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value = ''; loadRows().then(renderGrid); } });
     }
     const pSel = $('planFilterProj'), sSel = $('planFilterSup'), mpSel = $('planMatrixProj');
@@ -1726,7 +1770,7 @@ const PLAN = (function () {
     if (mpSel) mpSel.addEventListener('change', () => { ST.matrixProj = mpSel.value; renderBoard(); });
     const wq = $('planWeeklyQ');
     if (wq) {
-      wq.addEventListener('input', () => { ST.weeklyQ = wq.value.trim(); loadWeeklyRows().then(renderWeeklyGrid); });
+      wq.addEventListener('input', debounce(() => { ST.weeklyQ = wq.value.trim(); loadWeeklyRows().then(renderWeeklyGrid); }, 180));
       wq.addEventListener('keydown', e => { if (e.key === 'Escape') { wq.value = ''; ST.weeklyQ = ''; loadWeeklyRows().then(renderWeeklyGrid); } });
     }
     const wcSel = $('planWeeklyCycle');

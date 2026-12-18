@@ -1152,3 +1152,6 @@ select:focus, input:focus, textarea:focus {
   .report-cards { grid-template-columns: 1fr; }
   .rc-inputs { grid-template-columns: 1fr; }
 }
+
+/* 性能加速：大表格离屏行跳过布局与绘制 */
+.exc-grid tbody tr, .table-wrap tbody tr { content-visibility: auto; contain-intrinsic-size: auto 34px; }
