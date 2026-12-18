@@ -309,7 +309,7 @@
     const blockersHtml = blockers.length
       ? '<div class="rank-list">' + blockers.map((b, i) => {
           const w = Math.max(12, Math.round((b.count / maxBlocker) * 100));
-          const projStr = b.projects && b.projects.length ? ' <span style="font-weight:400;color:var(--ink-3);font-size:11.5px">(' + esc(b.projects.join(' / ')) + ')</span>' : '';
+          const projStr = b.projects && b.projects.length ? ' <span style="font-weight:400;color:var(--ink-3);font-size:12px">(' + esc(b.projects.join(' / ')) + ')</span>' : '';
           return '<div class="rank-row" data-blocker-idx="' + i + '" title="点击查看超期异常明细">' +
             '<div class="rank-top">' +
               '<span class="rank-name">' + esc(b.cat1) + projStr + '</span>' +

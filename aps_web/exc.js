@@ -716,7 +716,7 @@ const EXC = (function () {
         projTableHtml;
       if (canEditRules) {
         html += '<div class="lead" style="margin:10px 0 6px">每行填写 <code>项目号 + Tab + 海工/商船</code>（省略类型默认海工，可直接从 Excel 粘贴两列），保存后全量替换：</div>' +
-          '<textarea id="projRuleTsv" placeholder="如：\nF502HULL\t海工\nS416-1\t商船" style="width:100%;min-height:96px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(projText) + '</textarea>' +
+          '<textarea id="projRuleTsv" placeholder="如：\nF502HULL\t海工\nS416-1\t商船" style="width:100%;min-height:96px;font-family:var(--font-mono);font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(projText) + '</textarea>' +
           '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
           '<button class="btn btn-primary" id="projRuleSave">保存项目号设置</button>' +
           '<button class="btn" id="projRuleClear">清空项目号规范（关闭校验）</button>' +
@@ -736,7 +736,7 @@ const EXC = (function () {
         rowsHtml + '</tbody></table></div>';
       if (perm('rules')) {
         html += '<div class="lead" style="margin:12px 0 6px">直接在下方编辑或从 Excel 粘贴两列（每行：大类 + Tab + 小类），保存后全量替换：</div>' +
-          '<textarea id="ruleTsv" style="width:100%;min-height:130px;font-family:Menlo,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(tsv) + '</textarea>' +
+          '<textarea id="ruleTsv" style="width:100%;min-height:130px;font-family:var(--font-mono);font-size:12px;border:1px solid var(--line);border-radius:6px;padding:8px">' + esc(tsv) + '</textarea>' +
           '<div style="margin-top:8px;display:flex;gap:10px;align-items:center">' +
           '<button class="btn btn-primary" id="ruleSave">保存分类规范</button>' +
           '<button class="btn" id="ruleClear">清空分类规范（关闭校验）</button>' +
