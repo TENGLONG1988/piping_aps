@@ -47,6 +47,7 @@ const PLAN = (function () {
     audit: null,
     auditSup: '',
     weeklyRows: [],
+    weeklySel: new Set(),
     weeklyData: null,
     weeklyStatus: 'all',
     weeklyCycle: 'current',
@@ -124,6 +125,11 @@ const PLAN = (function () {
     });
     const del = $('planBtnDel');
     if (del) del.style.display = canDel ? '' : 'none';
+    ['planBtnWeeklyDelSel', 'planBtnWeeklyDelFiltered'].forEach(id => {
+      const b = $(id);
+      if (b) b.style.display = canDel ? '' : 'none';
+    });
+    syncWeeklyBatchBtns();
     if (ST.view === 'detail') renderGrid();
     if (ST.view === 'board') renderBoard();
   }
@@ -919,6 +925,8 @@ const PLAN = (function () {
       const j = await api('weekly_list?' + qs.toString());
       ST.weeklyData = j;
       ST.weeklyRows = j.rows || [];
+      const alive = new Set(ST.weeklyRows.map(r => String(r.id)));
+      [...ST.weeklySel].forEach(id => { if (!alive.has(id)) ST.weeklySel.delete(id); });
     } catch (e) {
       toast('加载周计划明细失败：' + e.message, true);
     }
@@ -1011,6 +1019,7 @@ const PLAN = (function () {
     const tbl = $('planWeeklyGrid');
     if (tbl) {
       const WCOLS = [
+        { k: '_chk', n: '' },
         { k: 'seq', n: '序号' },
         { k: 'decomp_status', n: '分解状态' },
         { k: 'project_no', n: '项目号' },
@@ -1033,8 +1042,13 @@ const PLAN = (function () {
         { k: 'priority', n: '优先级' },
       ];
       const rows = ST.weeklyRows || [];
-      const thead = '<thead><tr>' + WCOLS.map(c => '<th>' + esc(c.n) + '</th>').join('') + '</tr></thead>';
-      const tbody = '<tbody>' + (rows.length ? rows.map((r, idx) => '<tr>' + WCOLS.map(c => {
+      const allChecked = rows.length > 0 && rows.every(r => ST.weeklySel.has(String(r.id)));
+      const thead = '<thead><tr>' + WCOLS.map(c => {
+        if (c.k === '_chk') return '<th style="width:34px;text-align:center"><input type="checkbox" id="planWeeklySelAll"' + (allChecked ? ' checked' : '') + ' title="全选当前筛选结果"></th>';
+        return '<th>' + esc(c.n) + '</th>';
+      }).join('') + '</tr></thead>';
+      const tbody = '<tbody>' + (rows.length ? rows.map((r, idx) => '<tr' + (ST.weeklySel.has(String(r.id)) ? ' class="sel"' : '') + '>' + WCOLS.map(c => {
+        if (c.k === '_chk') return '<td style="text-align:center"><input type="checkbox" class="weekly-pick" data-wid="' + r.id + '"' + (ST.weeklySel.has(String(r.id)) ? ' checked' : '') + '></td>';
         if (c.k === 'seq') return '<td style="text-align:center;color:var(--ink-3)">' + (idx + 1) + '</td>';
         if (c.k === 'decomp_status') {
           return '<td><span class="plan-status ' + (r.decomposed ? 'ok' : 'err') + '">' + esc(r.decomp_status) + '</span></td>';
@@ -1049,11 +1063,115 @@ const PLAN = (function () {
         return '<td>' + esc(v) + '</td>';
       }).join('') + '</tr>').join('') : '<tr><td colspan="' + WCOLS.length + '" class="empty">暂无符合条件的周计划明细，点击右上角「导入周计划」上传 Excel（通常由车间主管或管理员导入）</td></tr>') + '</tbody>';
       tbl.innerHTML = thead + tbody;
+      const selAll = $('planWeeklySelAll');
+      if (selAll) {
+        selAll.addEventListener('change', () => {
+          if (selAll.checked) rows.forEach(r => ST.weeklySel.add(String(r.id)));
+          else rows.forEach(r => ST.weeklySel.delete(String(r.id)));
+          tbl.querySelectorAll('.weekly-pick').forEach(cb => {
+            cb.checked = selAll.checked;
+            const tr = cb.closest('tr');
+            if (tr) tr.classList.toggle('sel', selAll.checked);
+          });
+          syncWeeklyBatchBtns();
+        });
+      }
+      tbl.querySelectorAll('.weekly-pick').forEach(cb => cb.addEventListener('change', () => {
+        const wid = String(cb.dataset.wid);
+        if (cb.checked) ST.weeklySel.add(wid); else ST.weeklySel.delete(wid);
+        const tr = cb.closest('tr');
+        if (tr) tr.classList.toggle('sel', cb.checked);
+        if (selAll) selAll.checked = rows.length > 0 && rows.every(r => ST.weeklySel.has(String(r.id)));
+        syncWeeklyBatchBtns();
+      }));
     }
     const cntEl = $('planWeeklyCount');
     if (cntEl) {
-      cntEl.textContent = '共 ' + (ST.weeklyRows || []).length + ' 条周计划明细（已分解 ' + (d.decomposed_count || 0) + ' / 漏分解 ' + (d.missing_count || 0) + (d.high_priority_count ? (' / 高优先级 ' + d.high_priority_count) : '') + '）';
+      const selTxt = ST.weeklySel.size ? (' · 已勾选 ' + ST.weeklySel.size + ' 条') : '';
+      cntEl.textContent = '共 ' + (ST.weeklyRows || []).length + ' 条周计划明细（已分解 ' + (d.decomposed_count || 0) + ' / 漏分解 ' + (d.missing_count || 0) + (d.high_priority_count ? (' / 高优先级 ' + d.high_priority_count) : '') + '）' + selTxt;
     }
+    syncWeeklyBatchBtns();
+  }
+
+  function syncWeeklyBatchBtns() {
+    const canDel = perm('plan_delete');
+    const selN = ST.weeklySel.size;
+    const filN = (ST.weeklyRows || []).length;
+    const bSel = $('planBtnWeeklyDelSel');
+    if (bSel) {
+      bSel.textContent = selN ? ('删除所选 (' + selN + ')') : '删除所选';
+      bSel.disabled = !canDel || selN === 0;
+    }
+    const bFil = $('planBtnWeeklyDelFiltered');
+    if (bFil) {
+      bFil.textContent = filN ? ('按筛选批量删除 (' + filN + ')') : '按筛选批量删除';
+      bFil.disabled = !canDel || filN === 0;
+    }
+  }
+
+  function openWeeklyDelModal(mode) {
+    if (!ST.cloud) { toast('本地演示模式不支持删除周计划', true); return; }
+    if (!perm('plan_delete')) { toast('当前账号无计划删除权限', true); return; }
+    const isSel = mode === 'selected';
+    const d = ST.weeklyData || {};
+    const count = isSel ? ST.weeklySel.size : (ST.weeklyRows || []).length;
+    if (!count) { toast(isSel ? '请先勾选要删除的周计划明细' : '当前筛选无命中记录', true); return; }
+
+    const statusLabel = ST.weeklyStatus === 'missing' ? '漏分解' : (ST.weeklyStatus === 'decomposed' ? '已分解' : '全部状态');
+    const cycLabel = ST.weeklyCycle === 'all'
+      ? '全部周期'
+      : (ST.weeklyCycle === 'current' ? ('当前周期（' + (d.current_cycle || '').replace('~', ' ~ ') + '）') : ST.weeklyCycle.replace('~', ' ~ '));
+    const prioLabel = ST.weeklyPriority === 'high' ? '仅高优先级' : '全部优先级';
+
+    $('excModalTitle').textContent = isSel ? '确认删除勾选的周计划明细' : '按当前筛选批量删除周计划明细';
+    if (isSel) {
+      $('excModalBody').innerHTML =
+        '<div class="lead" style="margin-bottom:10px">确认永久删除勾选的 <strong style="color:var(--bad)">' + count + '</strong> 条周计划明细？</div>' +
+        '<div class="panel-note">仅删除周计划明细记录，不会删除已分解的日计划明细；删除后自动刷新漏分解校验与重点推进看板，且不可恢复。</div>';
+    } else {
+      $('excModalBody').innerHTML =
+        '<div class="lead" style="margin-bottom:10px">当前筛选条件共命中 <strong style="color:var(--bad)">' + count + '</strong> 条周计划明细，确认全部删除？</div>' +
+        '<div style="background:var(--bg-soft, #f6f8fa);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:13px;line-height:1.7">' +
+          '<div><b>周期：</b>' + esc(cycLabel) + '</div>' +
+          '<div><b>分解状态：</b>' + esc(statusLabel) + '</div>' +
+          '<div><b>工程师：</b>' + esc(ST.weeklyOwner || '全部工程师') + '</div>' +
+          '<div><b>优先级：</b>' + esc(prioLabel) + '</div>' +
+          '<div><b>关键词：</b>' + esc(ST.weeklyQ || '无') + '</div>' +
+        '</div>' +
+        '<div class="panel-note">仅删除周计划明细记录，不会删除已分解的日计划明细；非管理员仅可删除工程师为本人的记录；删除后不可恢复。</div>';
+    }
+    $('excModalFoot').innerHTML =
+      '<button class="btn" onclick="EXC.closeModal()">取消</button>' +
+      '<button class="btn btn-danger" id="planWeeklyDelGo">确认删除 ' + count + ' 条周计划</button>';
+    $('planWeeklyDelGo').onclick = async () => {
+      const btn = $('planWeeklyDelGo');
+      if (btn) { btn.disabled = true; btn.textContent = '删除中…'; }
+      try {
+        const payload = isSel
+          ? { ids: [...ST.weeklySel].map(Number) }
+          : {
+              filters: {
+                q: ST.weeklyQ || '',
+                cycle: ST.weeklyCycle || 'current',
+                status: ST.weeklyStatus || 'all',
+                owner: ST.weeklyOwner || '',
+                priority: ST.weeklyPriority || '',
+              }
+            };
+        const res = await api('weekly_delete', payload);
+        ST.weeklySel.clear();
+        EXC.closeModal();
+        await Promise.all([loadWeeklyRows(), loadWeeklyAudit(), loadPriorityBoard()]);
+        renderWeeklyGrid();
+        renderWeeklyAudit();
+        renderPriorityBoard();
+        toast('已删除 ' + (res.deleted || 0) + ' 条周计划明细');
+      } catch (e) {
+        toast('删除失败：' + e.message, true);
+        if (btn) { btn.disabled = false; btn.textContent = '确认删除 ' + count + ' 条周计划'; }
+      }
+    };
+    $('excMask').classList.add('active');
   }
 
   async function runWeeklyAuditNow() {
@@ -1573,6 +1691,8 @@ const PLAN = (function () {
     on('planBtnAuditRun', runWeeklyAuditNow);
     on('planBtnWeeklyAuditRun', runWeeklyAuditNow);
     on('planBtnWeeklyExport', openWeeklyExport);
+    on('planBtnWeeklyDelSel', () => openWeeklyDelModal('selected'));
+    on('planBtnWeeklyDelFiltered', () => openWeeklyDelModal('filtered'));
     on('planBtnImport', openImport);
     on('planBtnComplete', () => quickComplete([...ST.sel].map(Number)));
     on('planBtnDel', async () => {
