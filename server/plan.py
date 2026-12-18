@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS weekly_plan_items(
  owner TEXT NOT NULL,
  plan_date TEXT NOT NULL,
  note TEXT DEFAULT '',
+ priority TEXT DEFAULT '',
  week_start TEXT DEFAULT '',
  week_end TEXT DEFAULT '',
  importer TEXT DEFAULT '',
@@ -123,6 +124,9 @@ CREATE TABLE IF NOT EXISTS weekly_audit_logs(
  summary_json TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_wa_cycle ON weekly_audit_logs(cycle_start, cycle_end, id);
 ''')
+    wp_cols = [r[1] for r in c.execute('PRAGMA table_info(weekly_plan_items)')]
+    if 'priority' not in wp_cols:
+        c.execute("ALTER TABLE weekly_plan_items ADD COLUMN priority TEXT DEFAULT ''")
     c.commit()
 
 
@@ -588,8 +592,14 @@ def build_template_xlsx(c=None):
 WEEKLY_HEADERS = [
     '序号', '项目号', '开料日期', '外场需求日期', '分段号/模块号', '管段号',
     '管径', '预制寸径', '重量KG', '管道级别', '材质类别', '管段类型',
-    '作业阶段', '预制托盘号', '任务项', '责任人', '计划完成时间', '备注',
+    '作业阶段', '预制托盘号', '任务项', '责任人', '计划完成时间', '备注', '优先级',
 ]
+WEEKLY_TEMPLATE_WIDTHS = {
+    '序号': 8, '项目号': 14, '开料日期': 13, '外场需求日期': 14, '分段号/模块号': 16,
+    '管段号': 18, '管径': 10, '预制寸径': 11, '重量KG': 11, '管道级别': 11,
+    '材质类别': 12, '管段类型': 12, '作业阶段': 12, '预制托盘号': 14, '任务项': 14,
+    '责任人': 11, '计划完成时间': 14, '备注': 26, '优先级': 10,
+}
 WEEKLY_ALIAS = {
     '项目号': 'project_no', '项目': 'project_no',
     '开料日期': 'cut_date',
@@ -608,7 +618,35 @@ WEEKLY_ALIAS = {
     '责任人': 'owner', '主管': 'owner', '工程师': 'owner',
     '计划完成时间': 'plan_date', '计划完成日期': 'plan_date',
     '备注': 'note',
+    '优先级': 'priority',
 }
+
+
+def _norm_priority(v):
+    """优先级仅识别「高」，其余统一视作普通（空字符串）。"""
+    return '高' if norm(v) == '高' else ''
+
+
+def build_weekly_template_xlsx(c=None):
+    """生成 19 列周滚动计划导入模板（含「备注」后的「优先级」列与填写说明）。"""
+    head = list(WEEKLY_HEADERS)
+    dvs = [('S', ['高'])]
+    notes = [
+        ['必填列', '项目号、管段号、责任人、计划完成时间（4 项均不可为空）'],
+        ['日期格式', '开料日期、外场需求日期、计划完成时间支持 YYYY-MM-DD 或 Excel 日期格式'],
+        ['优先级', '位于「备注」列之后：仅需对重点推进管段填写「高」，普通管段留空即可'],
+        ['重点看板', '标记为「高」优先级的管段会自动进入计划看板「高优先级重点推进看板」，实时跟踪分解、异常阻塞与完工状态'],
+        ['去重更新', '同一「项目号 + 管段号 + 任务项 + 责任人」重复导入会自动更新该行字段（含优先级变更）'],
+    ]
+    if c is not None:
+        proj_rules, proj_on = exc.get_project_rules(c)
+        if proj_on and proj_rules:
+            dvs.insert(0, ('B', proj_rules))
+            notes.append(['项目号参考', ' / '.join(proj_rules)])
+    xml = exc.sheet_xml(head, [], WEEKLY_TEMPLATE_WIDTHS,
+                        autofilter='A1:%s1' % chr(64 + len(head)), dvs=dvs)
+    note = exc.sheet_xml(['项目', '说明'], notes, {'项目': 16, '说明': 68})
+    return exc.make_xlsx([('周计划明细', xml), ('填写说明', note)])
 
 
 def fri_thu_cycle(ref_date=None):
@@ -691,6 +729,8 @@ def parse_weekly_xlsx(data):
                     rec[k] = _parse_weekly_date(v)
                 elif k in ('prefab_inch', 'weight_kg'):
                     rec[k] = _parse_float(v)
+                elif k == 'priority':
+                    rec[k] = _norm_priority(v)
                 else:
                     sv = norm(v)
                     rec[k] = '' if sv.upper() in ('NA', 'NONE') else sv
@@ -705,6 +745,7 @@ def import_weekly_items(c, recs, who=''):
     """幂等导入周计划（按 project_no + pipe_no + task_item + owner 更新或新增）。"""
     added, updated, fail = 0, 0, []
     missing_inch, missing_weight = 0, 0
+    high_priority_count = 0
     cycles = set()
     ts = now()
     for i, rec in enumerate(recs, start=1):
@@ -737,18 +778,21 @@ def import_weekly_items(c, recs, who=''):
             'SELECT id FROM weekly_plan_items WHERE project_no=? AND pipe_no=? AND task_item=? AND owner=?',
             (pno, pipe, task_item, owner),
         ).fetchone()
+        prio = _norm_priority(rec.get('priority'))
+        if prio == '高':
+            high_priority_count += 1
         vals = (
             norm(rec.get('cut_date')), norm(rec.get('field_need_date')), norm(rec.get('block_no')),
             norm(rec.get('pipe_dia')), inch, wt,
             norm(rec.get('pipe_class')), norm(rec.get('material')), norm(rec.get('spool_type')),
             norm(rec.get('work_stage')), norm(rec.get('tray_no')), pdate, norm(rec.get('note')),
-            ws, we, who, ts,
+            prio, ws, we, who, ts,
         )
         if hit:
             c.execute(
                 'UPDATE weekly_plan_items SET cut_date=?, field_need_date=?, block_no=?, '
                 'pipe_dia=?, prefab_inch=?, weight_kg=?, pipe_class=?, material=?, spool_type=?, '
-                'work_stage=?, tray_no=?, plan_date=?, note=?, week_start=?, week_end=?, '
+                'work_stage=?, tray_no=?, plan_date=?, note=?, priority=?, week_start=?, week_end=?, '
                 'importer=?, imported_at=? WHERE id=?',
                 vals + (hit[0],),
             )
@@ -758,9 +802,9 @@ def import_weekly_items(c, recs, who=''):
                 'INSERT INTO weekly_plan_items('
                 'project_no, pipe_no, task_item, owner, '
                 'cut_date, field_need_date, block_no, pipe_dia, prefab_inch, weight_kg, '
-                'pipe_class, material, spool_type, work_stage, tray_no, plan_date, note, '
+                'pipe_class, material, spool_type, work_stage, tray_no, plan_date, note, priority, '
                 'week_start, week_end, importer, imported_at) '
-                'VALUES(' + ','.join('?' * 21) + ')',
+                'VALUES(' + ','.join('?' * 22) + ')',
                 (pno, pipe, task_item, owner) + vals,
             )
             added += 1
@@ -769,6 +813,7 @@ def import_weekly_items(c, recs, who=''):
         'total': len(recs),
         'added': added,
         'updated': updated,
+        'high_priority_count': high_priority_count,
         'missing_inch': missing_inch,
         'missing_weight': missing_weight,
         'cycles': [{'start': a, 'end': b} for a, b in sorted(cycles)],
@@ -891,7 +936,7 @@ def get_weekly_audit(c, ref_date=None):
     return live
 
 
-def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date=None):
+def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date=None, priority=''):
     """查询周计划明细，并实时比对 plan_items 标注每条是否已分解到日计划。"""
     cur_start, cur_end = fri_thu_cycle(ref_date)
     # 所有已导入的周期（降序）
@@ -907,7 +952,7 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
     sql = (
         'SELECT id, project_no, pipe_no, task_item, owner, cut_date, field_need_date, '
         'block_no, pipe_dia, prefab_inch, weight_kg, pipe_class, material, spool_type, '
-        'work_stage, tray_no, plan_date, note, week_start, week_end, importer, imported_at '
+        'work_stage, tray_no, plan_date, note, priority, week_start, week_end, importer, imported_at '
         'FROM weekly_plan_items WHERE 1=1'
     )
     params = []
@@ -968,18 +1013,20 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
             'day_plan_date': ' / '.join(day_plan_dates),
             'day_actual_date': ' / '.join(day_actual_dates),
             'note': r[17],
-            'week_start': r[18],
-            'week_end': r[19],
-            'importer': r[20],
-            'imported_at': r[21],
+            'priority': _norm_priority(r[18]),
+            'week_start': r[19],
+            'week_end': r[20],
+            'importer': r[21],
+            'imported_at': r[22],
             'decomposed': decomposed,
             'decomp_status': '已分解' if decomposed else '漏分解',
         })
 
-    # 基于周期内全量先计算汇总计数，再按工程师/状态/关键词筛选
+    # 基于周期内全量先计算汇总计数，再按工程师/关键词/优先级/状态筛选
     ow_f = norm(owner)
     kw = norm(q).lower()
     st_f = norm(status).lower()
+    pr_f = norm(priority).lower()
 
     scoped = [x for x in all_items if (not ow_f or x['owner'] == ow_f)]
     if kw:
@@ -987,10 +1034,14 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
             x for x in scoped
             if kw in ' '.join([
                 x['project_no'], x['pipe_no'], x['owner'], x['task_item'],
-                x['block_no'], x['tray_no'], x['note'],
+                x['block_no'], x['tray_no'], x['note'], x['priority'],
                 x['day_plan_date'], x['day_actual_date'],
             ]).lower()
         ]
+
+    high_cnt = sum(1 for x in scoped if x['priority'] == '高')
+    if pr_f in ('high', '高', '1', 'true'):
+        scoped = [x for x in scoped if x['priority'] == '高']
 
     tot = len(scoped)
     decomp_cnt = sum(1 for x in scoped if x['decomposed'])
@@ -1008,6 +1059,7 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         'total': tot,
         'decomposed_count': decomp_cnt,
         'missing_count': miss_cnt,
+        'high_priority_count': high_cnt,
         'current_cycle': cur_start + '~' + cur_end,
         'active_cycle': active_cycle,
         'cycles': cycles,
@@ -1020,7 +1072,7 @@ WEEKLY_EXPORT_WIDTHS = {
     '工程师': 11, '计划完成时间': 14, '日计划日期': 18, '日计划完成日期': 18,
     '预制寸径': 11, '重量KG': 11, '管径': 10, '分段号/模块号': 16,
     '预制托盘号': 14, '开料日期': 13, '外场需求日期': 14,
-    '材质类别': 12, '作业阶段': 12, '备注': 26,
+    '材质类别': 12, '作业阶段': 12, '备注': 26, '优先级': 9,
 }
 
 
@@ -1029,7 +1081,7 @@ def build_weekly_export_xlsx(rows):
         '序号', '分解状态', '项目号', '管段号', '任务项', '工程师',
         '计划完成时间', '日计划日期', '日计划完成日期',
         '预制寸径', '重量KG', '管径', '分段号/模块号', '预制托盘号',
-        '开料日期', '外场需求日期', '材质类别', '作业阶段', '备注',
+        '开料日期', '外场需求日期', '材质类别', '作业阶段', '备注', '优先级',
     ]
     vals = []
     for idx, r in enumerate(rows, start=1):
@@ -1055,8 +1107,302 @@ def build_weekly_export_xlsx(rows):
             exc._safe_xlsx_cell(r.get('material', '')),
             exc._safe_xlsx_cell(r.get('work_stage', '')),
             exc._safe_xlsx_cell(r.get('note', '')),
+            exc._safe_xlsx_cell(r.get('priority', '')),
         ])
     end_col = chr(64 + len(head))
     xml = exc.sheet_xml(head, vals, WEEKLY_EXPORT_WIDTHS,
                         autofilter='A1:%s%d' % (end_col, len(vals) + 1))
     return exc.make_xlsx([('周计划明细', xml)])
+
+
+def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date=None):
+    """第一性原理：高优先级周计划重点推进看板聚合。
+    围绕「是否已分解 -> 是否有异常阻塞 -> 是否已逾期/今日到期 -> 是否已完工」四段闭环状态，
+    实时串联 weekly_plan_items (priority='高')、plan_items 与未关闭 exceptions。"""
+    today = _parse_weekly_date(ref_date) or date.today().isoformat()
+    today_dt = date.fromisoformat(today)
+    cur_start, cur_end = fri_thu_cycle(today)
+
+    cyc_rows = c.execute(
+        'SELECT DISTINCT week_start, week_end FROM weekly_plan_items '
+        'WHERE week_start != "" AND week_end != "" ORDER BY week_start DESC'
+    ).fetchall()
+    cycles = [{'start': r[0], 'end': r[1], 'label': r[0] + ' ~ ' + r[1]} for r in cyc_rows]
+    if not any(x['start'] == cur_start and x['end'] == cur_end for x in cycles):
+        cycles.insert(0, {'start': cur_start, 'end': cur_end, 'label': cur_start + ' ~ ' + cur_end + '（当前周期）'})
+
+    total_high_all = c.execute(
+        "SELECT COUNT(*) FROM weekly_plan_items WHERE priority='高'"
+    ).fetchone()[0]
+
+    sql = (
+        'SELECT id, project_no, pipe_no, task_item, owner, plan_date, field_need_date, '
+        'prefab_inch, weight_kg, block_no, tray_no, work_stage, note, week_start, week_end '
+        "FROM weekly_plan_items WHERE priority='高'"
+    )
+    params = []
+    cyc = norm(cycle)
+    if cyc == 'current' or cyc == '':
+        sql += ' AND plan_date>=? AND plan_date<=?'
+        params.extend([cur_start, cur_end])
+        active_cycle = cur_start + '~' + cur_end
+    elif cyc == 'all':
+        active_cycle = 'all'
+    elif '~' in cyc:
+        a, b = cyc.split('~', 1)
+        sql += ' AND plan_date>=? AND plan_date<=?'
+        params.extend([a.strip(), b.strip()])
+        active_cycle = a.strip() + '~' + b.strip()
+    else:
+        active_cycle = 'all'
+
+    p_f = norm(project)
+    o_f = norm(owner)
+    if p_f:
+        sql += ' AND project_no=?'
+        params.append(p_f)
+    if o_f:
+        sql += ' AND owner=?'
+        params.append(o_f)
+    sql += ' ORDER BY plan_date ASC, field_need_date ASC, project_no ASC, pipe_no ASC, id ASC'
+    raw = c.execute(sql, tuple(params)).fetchall()
+
+    # 日计划映射：(pipe_no, supervisor) -> [{id, plan_date, actual_date, exc_id, cat1, cat2, descr}]
+    day_map = {}
+    for pid, pipe_v, sup_v, pdate_v, adate_v, exc_id, c1, c2, dsc in c.execute(
+        'SELECT id, pipe_no, supervisor, plan_date, actual_date, exc_id, cat1, cat2, descr '
+        'FROM plan_items ORDER BY plan_date ASC, id ASC'
+    ).fetchall():
+        day_map.setdefault((norm(pipe_v), norm(sup_v)), []).append({
+            'id': pid,
+            'plan_date': norm(pdate_v),
+            'actual_date': norm(adate_v),
+            'exc_id': exc_id,
+            'cat1': norm(c1),
+            'cat2': norm(c2),
+            'descr': norm(dsc),
+        })
+
+    # 未关闭异常映射：by id & by (pipe_no, solver) & by pipe_no
+    exc_by_id = {}
+    exc_by_pipe_owner = {}
+    exc_by_pipe = {}
+    for eid, epipe, esolver, ecat1, ecat2, edescr, edue, estatus in c.execute(
+        "SELECT id, pipe_no, solver, cat1, cat2, descr, due_date, status "
+        "FROM exceptions WHERE COALESCE(status,'') != '已关闭' ORDER BY id DESC"
+    ).fetchall():
+        info = {
+            'id': eid,
+            'pipe_no': norm(epipe),
+            'solver': norm(esolver),
+            'cat1': norm(ecat1),
+            'cat2': norm(ecat2),
+            'descr': norm(edescr),
+            'due_date': norm(edue),
+            'status': norm(estatus),
+        }
+        exc_by_id[eid] = info
+        exc_by_pipe_owner.setdefault((info['pipe_no'], info['solver']), []).append(info)
+        exc_by_pipe.setdefault(info['pipe_no'], []).append(info)
+
+    items = []
+    by_owner = {}
+    by_project = {}
+    stage_counts = {
+        'undecomposed': 0,
+        'blocked': 0,
+        'overdue': 0,
+        'due_today': 0,
+        'in_progress': 0,
+        'done': 0,
+    }
+
+    for r in raw:
+        wid, pno, pipe, task_item, ow, w_pdate, field_need, inch, wt, blk, tray, wstage, note, ws, we = r
+        pipe = norm(pipe)
+        ow = norm(ow) or '未指派'
+        w_pdate = norm(w_pdate)
+        field_need = norm(field_need)
+        hits = day_map.get((pipe, ow)) or []
+        decomposed = bool(hits)
+        day_plan_dates = list(dict.fromkeys(h['plan_date'] for h in hits if h['plan_date']))
+        day_actual_dates = list(dict.fromkeys(h['actual_date'] for h in hits if h['actual_date']))
+        completed = decomposed and all(bool(h['actual_date']) for h in hits)
+
+        # 收集关联的未关闭异常（去重）
+        open_excs = {}
+        for h in hits:
+            if h['exc_id'] and h['exc_id'] in exc_by_id:
+                open_excs[h['exc_id']] = exc_by_id[h['exc_id']]
+        for e in exc_by_pipe_owner.get((pipe, ow), []):
+            open_excs[e['id']] = e
+        if not open_excs:
+            for e in exc_by_pipe.get(pipe, []):
+                open_excs[e['id']] = e
+        exc_list = list(open_excs.values())
+        has_blocker = bool(exc_list) and not completed
+
+        # 到期判断：以周计划完成时间为硬底线（若日计划更晚也以周计划完成时间为交付承诺）
+        delay_days = None
+        is_overdue = False
+        is_due_today = False
+        if not completed and w_pdate:
+            try:
+                pd = date.fromisoformat(w_pdate)
+                diff = (today_dt - pd).days
+                if diff > 0:
+                    is_overdue = True
+                    delay_days = diff
+                elif diff == 0:
+                    is_due_today = True
+                    delay_days = 0
+                else:
+                    delay_days = diff  # 负数表示距离到期还有几天
+            except ValueError:
+                pass
+
+        # 外场需求倒计时（辅助紧急度提示）
+        field_days_left = None
+        if field_need:
+            try:
+                field_days_left = (date.fromisoformat(field_need) - today_dt).days
+            except ValueError:
+                pass
+
+        # 第一性原理主推进阶段（互斥、按风险从高到低排序）
+        if completed:
+            stage, stage_label, stage_rank = 'done', '已完工', 6
+        elif not decomposed:
+            stage = 'undecomposed'
+            stage_label = '未分解·已逾期' if is_overdue else ('未分解·今日到期' if is_due_today else '未分解')
+            stage_rank = 0 if is_overdue else 2
+        elif has_blocker:
+            stage = 'blocked'
+            stage_label = '异常阻塞'
+            stage_rank = 1
+        elif is_overdue:
+            stage = 'overdue'
+            stage_label = '已逾期'
+            stage_rank = 3
+        elif is_due_today:
+            stage = 'due_today'
+            stage_label = '今日到期'
+            stage_rank = 4
+        else:
+            stage = 'in_progress'
+            stage_label = '推进中'
+            stage_rank = 5
+
+        stage_counts[stage] += 1
+        exc_summary = '；'.join(
+            ('#%d %s/%s %s' % (e['id'], e['cat1'], e['cat2'], e['descr'])).strip()
+            for e in exc_list[:2]
+        )
+
+        item = {
+            'id': wid,
+            'project_no': norm(pno),
+            'pipe_no': pipe,
+            'task_item': norm(task_item),
+            'owner': ow,
+            'plan_date': w_pdate,
+            'field_need_date': field_need,
+            'field_days_left': field_days_left,
+            'day_plan_date': ' / '.join(day_plan_dates),
+            'day_actual_date': ' / '.join(day_actual_dates),
+            'prefab_inch': inch,
+            'weight_kg': wt,
+            'block_no': norm(blk),
+            'tray_no': norm(tray),
+            'work_stage': norm(wstage),
+            'note': norm(note),
+            'priority': '高',
+            'week_start': ws,
+            'week_end': we,
+            'decomposed': decomposed,
+            'completed': completed,
+            'is_overdue': is_overdue,
+            'is_due_today': is_due_today,
+            'delay_days': delay_days,
+            'has_blocker': has_blocker,
+            'open_exc_count': len(exc_list),
+            'open_exc_id': exc_list[0]['id'] if exc_list else None,
+            'open_exc_summary': exc_summary,
+            'stage': stage,
+            'stage_label': stage_label,
+            'stage_rank': stage_rank,
+        }
+        items.append(item)
+
+        ow_slot = by_owner.setdefault(ow, {
+            'owner': ow, 'total': 0, 'done': 0, 'undecomposed': 0,
+            'blocked': 0, 'urgent': 0, 'in_progress': 0,
+        })
+        ow_slot['total'] += 1
+        if stage == 'done':
+            ow_slot['done'] += 1
+        elif stage == 'undecomposed':
+            ow_slot['undecomposed'] += 1
+        elif stage == 'blocked':
+            ow_slot['blocked'] += 1
+        elif stage in ('overdue', 'due_today'):
+            ow_slot['urgent'] += 1
+        else:
+            ow_slot['in_progress'] += 1
+
+        pr_slot = by_project.setdefault(norm(pno) or '未填项目', {
+            'project_no': norm(pno) or '未填项目', 'total': 0, 'done': 0,
+            'risk': 0, 'undecomposed': 0, 'blocked': 0,
+        })
+        pr_slot['total'] += 1
+        if stage == 'done':
+            pr_slot['done'] += 1
+        elif stage in ('undecomposed', 'blocked', 'overdue', 'due_today'):
+            pr_slot['risk'] += 1
+            if stage == 'undecomposed':
+                pr_slot['undecomposed'] += 1
+            if stage == 'blocked':
+                pr_slot['blocked'] += 1
+
+    items.sort(key=lambda x: (x['stage_rank'], x['plan_date'] or '9999-99-99', x['field_need_date'] or '9999-99-99', x['pipe_no']))
+
+    owner_list = []
+    for o in by_owner.values():
+        o['risk'] = o['undecomposed'] + o['blocked'] + o['urgent']
+        o['rate'] = round(o['done'] / o['total'] * 100, 1) if o['total'] else 0.0
+        owner_list.append(o)
+    owner_list.sort(key=lambda x: (-x['risk'], -x['total'], x['owner']))
+
+    proj_list = []
+    for p in by_project.values():
+        p['rate'] = round(p['done'] / p['total'] * 100, 1) if p['total'] else 0.0
+        proj_list.append(p)
+    proj_list.sort(key=lambda x: (-x['risk'], -x['total'], x['project_no']))
+
+    total = len(items)
+    done_cnt = stage_counts['done']
+    decomp_cnt = sum(1 for x in items if x['decomposed'])
+    urgent_cnt = stage_counts['overdue'] + stage_counts['due_today']
+
+    return {
+        'today': today,
+        'current_cycle': cur_start + '~' + cur_end,
+        'active_cycle': active_cycle,
+        'cycles': cycles,
+        'total_high_all': total_high_all,
+        'summary': {
+            'total': total,
+            'done': done_cnt,
+            'undecomposed': stage_counts['undecomposed'],
+            'blocked': stage_counts['blocked'],
+            'overdue': stage_counts['overdue'],
+            'due_today': stage_counts['due_today'],
+            'urgent': urgent_cnt,
+            'in_progress': stage_counts['in_progress'],
+            'done_rate': round(done_cnt / total * 100, 1) if total else 0.0,
+            'decomposed_rate': round(decomp_cnt / total * 100, 1) if total else 0.0,
+        },
+        'by_owner': owner_list,
+        'by_project': proj_list,
+        'items': items,
+    }

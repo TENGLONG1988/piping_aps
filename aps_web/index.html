@@ -386,6 +386,23 @@
     <section class="view active" id="plan-view-board">
       <div class="kpis" id="planCards"></div>
 
+      <div class="panel prio-panel" id="planPriorityPanel">
+        <div class="panel-head">
+          <div>
+            <h2 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="prio-dot"></span>高优先级重点推进看板 <span id="planPrioBadge"></span></h2>
+            <span class="panel-note" id="planPrioSub">周计划标记为「高」优先级的重点管段 · 按「未分解 → 异常阻塞 → 逾期/今日到期 → 推进中 → 已完工」实时跟踪闭环</span>
+          </div>
+          <div class="panel-head-r">
+            <select class="board-select" id="planPrioCycle" title="按周计划周期查看高优先级重点管段">
+              <option value="current">当前周期</option>
+              <option value="all">全部周期</option>
+            </select>
+            <button type="button" class="btn" id="planBtnPrioWeekly">查看高优明细 →</button>
+          </div>
+        </div>
+        <div class="panel-body" id="planPrioBody"></div>
+      </div>
+
       <div class="panel">
         <div class="panel-head">
           <div>
@@ -510,7 +527,12 @@
             <select class="board-select" id="planWeeklyOwner" title="按工程师筛选">
               <option value="">全部工程师</option>
             </select>
+            <select class="board-select" id="planWeeklyPriority" title="按优先级筛选">
+              <option value="">全部优先级</option>
+              <option value="high">仅高优先级</option>
+            </select>
             <span class="exc-sep"></span>
+            <button class="btn" id="planBtnWeeklyTemplate">下载导入模板</button>
             <button class="btn btn-primary" id="planBtnWeeklyUpload">导入周计划</button>
             <button class="btn" id="planBtnWeeklyAuditRun">手动校验</button>
             <button class="btn" id="planBtnWeeklyExport">导出 Excel</button>

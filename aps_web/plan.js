@@ -51,7 +51,12 @@ const PLAN = (function () {
     weeklyStatus: 'all',
     weeklyCycle: 'current',
     weeklyOwner: '',
+    weeklyPriority: '',
     weeklyQ: '',
+    prioBoard: null,
+    prioCycle: 'current',
+    prioStage: 'all',
+    prioOwner: '',
     inited: false
   };
 
@@ -127,7 +132,7 @@ const PLAN = (function () {
     try {
       ST.meta = await api('meta');
       ST.cloud = true;
-      await Promise.all([loadRows(), loadWeeklyAudit()]);
+      await Promise.all([loadRows(), loadWeeklyAudit(), loadPriorityBoard()]);
       const sy = $('planSync'); if (sy) sy.textContent = '云端共享 · 异常自动联动';
       const fs = $('planFootStatus'); if (fs) fs.textContent = '共享库 · 异常闭环';
     } catch (e) {
@@ -159,6 +164,16 @@ const PLAN = (function () {
       ST.audit = await api('weekly_audit');
     } catch (e) {
       ST.audit = null;
+    }
+  }
+
+  async function loadPriorityBoard() {
+    if (!ST.cloud) { ST.prioBoard = null; return; }
+    try {
+      const qs = new URLSearchParams({ cycle: ST.prioCycle || 'current' });
+      ST.prioBoard = await api('weekly_priority_board?' + qs.toString());
+    } catch (e) {
+      ST.prioBoard = null;
     }
   }
 
@@ -623,7 +638,203 @@ const PLAN = (function () {
 
     $('planFocusList').querySelectorAll('[data-quick-done]').forEach(b => b.addEventListener('click', () => quickComplete([Number(b.dataset.quickDone)])));
     $('planFocusList').querySelectorAll('[data-jump-exc]').forEach(b => b.addEventListener('click', () => jumpToExc(b.dataset.jumpExc)));
+    renderPriorityBoard();
     renderWeeklyAudit();
+  }
+
+  function renderPriorityBoard() {
+    const bodyEl = $('planPrioBody');
+    const badgeEl = $('planPrioBadge');
+    const subEl = $('planPrioSub');
+    const cSel = $('planPrioCycle');
+    if (!bodyEl) return;
+    const pb = ST.prioBoard;
+    if (!pb) {
+      if (badgeEl) badgeEl.innerHTML = '';
+      bodyEl.innerHTML = '<div class="empty">加载高优先级重点推进看板中…</div>';
+      return;
+    }
+    if (cSel) {
+      const cycs = pb.cycles || [];
+      let opts = '<option value="current">当前周期（' + esc((pb.current_cycle || '').replace('~', ' ~ ')) + '）</option>';
+      cycs.forEach(c => {
+        const val = c.start + '~' + c.end;
+        if (val !== pb.current_cycle) {
+          opts += '<option value="' + esc(val) + '">' + esc(c.label) + '</option>';
+        }
+      });
+      opts += '<option value="all">全部周期</option>';
+      cSel.innerHTML = opts;
+      cSel.value = (ST.prioCycle === pb.current_cycle) ? 'current' : (ST.prioCycle || 'current');
+      if (!cSel.value) cSel.value = 'current';
+    }
+    // 联动顶部项目 / 工程师筛选
+    const items = (pb.items || []).filter(r =>
+      (!ST.boardProj || r.project_no === ST.boardProj) &&
+      (!ST.boardSup || r.owner === ST.boardSup));
+    if (ST.prioOwner && !items.some(r => r.owner === ST.prioOwner)) ST.prioOwner = '';
+
+    const total = items.length;
+    const doneCnt = items.filter(r => r.stage === 'done').length;
+    const undCnt = items.filter(r => r.stage === 'undecomposed').length;
+    const blkCnt = items.filter(r => r.stage === 'blocked').length;
+    const urgCnt = items.filter(r => r.stage === 'overdue' || r.stage === 'due_today').length;
+    const progCnt = items.filter(r => r.stage === 'in_progress').length;
+    const decompCnt = items.filter(r => r.decomposed).length;
+    const riskCnt = undCnt + blkCnt + urgCnt;
+    const doneRate = total ? Math.round(doneCnt / total * 100) : 0;
+    const decompRate = total ? Math.round(decompCnt / total * 100) : 0;
+
+    if (badgeEl) {
+      badgeEl.innerHTML = total
+        ? '<span class="prio-tag">高优 ' + total + ' 项</span>' +
+          (riskCnt > 0 ? ' <span class="plan-status err">待推进风险 ' + riskCnt + '</span>' : ' <span class="plan-status ok">全部受控</span>')
+        : '';
+    }
+    if (subEl) {
+      const cycTxt = pb.active_cycle === 'all' ? '全部周期' : (pb.active_cycle || '').replace('~', ' ~ ');
+      subEl.textContent = '周期：' + cycTxt + ' · 周计划优先级为「高」的重点管段 · 按「未分解 → 异常阻塞 → 逾期/今日到期 → 推进中 → 已完工」实时推进闭环';
+    }
+
+    if (!total) {
+      const otherHint = (pb.total_high_all > 0 && ST.prioCycle !== 'all')
+        ? '（其他周期共有 <b>' + pb.total_high_all + '</b> 项高优先级管段，<a href="javascript:void(0)" id="planPrioSwitchAll" style="color:var(--blue);font-weight:600">点击查看全部周期</a>）'
+        : '（在周计划明细 Excel 的「优先级」列填写「高」并导入后，将自动进入本重点看板）';
+      bodyEl.innerHTML = '<div class="empty" style="padding:18px 12px">当前筛选范围内暂无高优先级重点管段 ' + otherHint + '</div>';
+      const sw = $('planPrioSwitchAll');
+      if (sw) sw.addEventListener('click', () => {
+        ST.prioCycle = 'all';
+        loadPriorityBoard().then(renderPriorityBoard);
+      });
+      return;
+    }
+
+    // 1. 总推进进度条
+    const pDone = (doneCnt / total * 100).toFixed(1);
+    const pActive = (progCnt / total * 100).toFixed(1);
+    const pRisk = (riskCnt / total * 100).toFixed(1);
+    const progHtml =
+      '<div class="prio-progress-bar">' +
+        '<div class="prio-progress-track" title="已完工 ' + doneCnt + ' / 推进中 ' + progCnt + ' / 风险待推进 ' + riskCnt + '">' +
+          '<div class="prio-prog-done" style="width:' + pDone + '%"></div>' +
+          '<div class="prio-prog-active" style="width:' + pActive + '%"></div>' +
+          '<div class="prio-prog-risk" style="width:' + pRisk + '%"></div>' +
+        '</div>' +
+        '<div class="prio-progress-meta">' +
+          '<span>完工率 <b>' + doneCnt + '/' + total + ' (' + doneRate + '%)</b></span>' +
+          '<span>日计划分解率 <b>' + decompCnt + '/' + total + ' (' + decompRate + '%)</b></span>' +
+        '</div>' +
+      '</div>';
+
+    // 2. 六段推进漏斗筛选条
+    const stages = [
+      { k: 'all', l: '全部高优', n: total, sub: '点击查看全部', tone: '' },
+      { k: 'undecomposed', l: '未分解', n: undCnt, sub: '未拆入日计划', tone: undCnt ? 'tone-danger' : '' },
+      { k: 'blocked', l: '异常阻塞', n: blkCnt, sub: '存在未关异常', tone: blkCnt ? 'tone-danger' : '' },
+      { k: 'urgent', l: '逾期 / 今日到期', n: urgCnt, sub: '临期/超期未完', tone: urgCnt ? 'tone-warn' : '' },
+      { k: 'in_progress', l: '推进中', n: progCnt, sub: '已排日计划', tone: 'tone-info' },
+      { k: 'done', l: '已完工', n: doneCnt, sub: '日计划已闭环', tone: 'tone-ok' },
+    ];
+    const funnelHtml = '<div class="prio-funnel">' + stages.map(s =>
+      '<button type="button" class="prio-stage-btn ' + s.tone + (ST.prioStage === s.k ? ' active' : '') + '" data-prio-stage="' + s.k + '">' +
+        '<span class="prio-stage-lbl">' + esc(s.l) + '</span>' +
+        '<span class="prio-stage-num">' + s.n + '</span>' +
+        '<span class="prio-stage-sub">' + esc(s.sub) + '</span>' +
+      '</button>'
+    ).join('') + '</div>';
+
+    // 3. 责任工程师推进条
+    const ownerMap = {};
+    items.forEach(r => {
+      const o = ownerMap[r.owner] || (ownerMap[r.owner] = { owner: r.owner, total: 0, done: 0, risk: 0, und: 0, blk: 0, urg: 0 });
+      o.total++;
+      if (r.stage === 'done') o.done++;
+      else if (r.stage === 'undecomposed') { o.risk++; o.und++; }
+      else if (r.stage === 'blocked') { o.risk++; o.blk++; }
+      else if (r.stage === 'overdue' || r.stage === 'due_today') { o.risk++; o.urg++; }
+    });
+    const ownerArr = Object.values(ownerMap).sort((a, b) => b.risk - a.risk || b.total - a.total || a.owner.localeCompare(b.owner, 'zh'));
+    const ownerHtml = ownerArr.length > 1
+      ? '<div class="prio-owner-strip">' +
+        '<button type="button" class="prio-owner-chip' + (!ST.prioOwner ? ' active' : '') + '" data-prio-owner="">全部工程师 (' + total + ')</button>' +
+        ownerArr.map(o => {
+          const tags = [];
+          if (o.und) tags.push('未分解' + o.und);
+          if (o.blk) tags.push('阻塞' + o.blk);
+          if (o.urg) tags.push('急' + o.urg);
+          return '<button type="button" class="prio-owner-chip' + (o.risk ? ' has-risk' : '') + (ST.prioOwner === o.owner ? ' active' : '') + '" data-prio-owner="' + esc(o.owner) + '">' +
+            '<span class="dm-avatar" style="width:18px;height:18px;font-size:10px">' + esc(o.owner.slice(0, 1)) + '</span>' +
+            '<span>' + esc(o.owner) + '</span>' +
+            '<span class="prio-owner-stat">' + o.done + '/' + o.total + (tags.length ? ' · <b style="color:var(--red)">' + tags.join('/') + '</b>' : '') + '</span>' +
+          '</button>';
+        }).join('') + '</div>'
+      : '';
+
+    // 4. 筛选后的高优先级推进表
+    const shown = items.filter(r => {
+      if (ST.prioOwner && r.owner !== ST.prioOwner) return false;
+      if (ST.prioStage === 'all') return true;
+      if (ST.prioStage === 'urgent') return r.stage === 'overdue' || r.stage === 'due_today';
+      return r.stage === ST.prioStage;
+    });
+    const stageCls = s => s === 'done' ? 'ok' : (s === 'in_progress' ? 'plan' : (s === 'due_today' ? 'warn' : 'err'));
+    const tblHtml = shown.length
+      ? '<div class="table-wrap"><table><thead><tr>' +
+          '<th>推进状态</th><th>项目号</th><th>管段号</th><th>任务项</th><th>工程师</th>' +
+          '<th>周计划完成</th><th>外场需求</th><th>日计划日期</th><th>日计划完成</th><th>阻塞异常 / 备注</th><th>操作</th>' +
+        '</tr></thead><tbody>' +
+        shown.slice(0, 30).map(r => {
+          const dueMeta = (!r.completed && r.delay_days != null && r.delay_days > 0)
+            ? ' <span class="plan-delay late">+' + r.delay_days + '天</span>' : '';
+          const fieldMeta = (!r.completed && r.field_days_left != null && r.field_days_left <= 3)
+            ? ' <span class="plan-delay ' + (r.field_days_left < 0 ? 'late' : 'ontime') + '">' +
+              (r.field_days_left < 0 ? ('超' + (-r.field_days_left) + '天') : (r.field_days_left === 0 ? '今日' : ('剩' + r.field_days_left + '天'))) + '</span>'
+            : '';
+          const excCell = r.has_blocker
+            ? '<button type="button" class="plan-exc-link" data-prio-exc="' + esc(r.pipe_no) + '" title="' + esc(r.open_exc_summary) + '">异常 #' + r.open_exc_id + (r.open_exc_count > 1 ? (' +' + (r.open_exc_count - 1)) : '') + '</button>' +
+              (r.note ? ' <span class="prio-exc-note" title="' + esc(r.note) + '" style="color:var(--ink-3)">' + esc(r.note) + '</span>' : '')
+            : (r.note ? '<span class="prio-exc-note" title="' + esc(r.note) + '">' + esc(r.note) + '</span>' : '<span style="color:var(--ink-4)">—</span>');
+          const opBtn = r.decomposed
+            ? '<button type="button" class="btn" style="padding:2px 8px" data-prio-day="' + esc(r.pipe_no) + '" data-prio-sup="' + esc(r.owner) + '">看日计划</button>'
+            : '<button type="button" class="btn btn-primary" style="padding:2px 8px" data-prio-wk="' + esc(r.owner) + '">去分解</button>';
+          return '<tr>' +
+            '<td><span class="plan-status ' + stageCls(r.stage) + '">' + esc(r.stage_label) + '</span></td>' +
+            '<td><b>' + esc(r.project_no) + '</b></td>' +
+            '<td><b>' + esc(r.pipe_no) + '</b></td>' +
+            '<td>' + esc(r.task_item || '—') + '</td>' +
+            '<td>' + esc(r.owner) + '</td>' +
+            '<td>' + esc(r.plan_date || '—') + dueMeta + '</td>' +
+            '<td>' + esc(r.field_need_date || '—') + fieldMeta + '</td>' +
+            '<td>' + (r.day_plan_date ? esc(r.day_plan_date) : '<span style="color:var(--red)">未排日计划</span>') + '</td>' +
+            '<td>' + (r.day_actual_date ? '<span style="color:var(--green);font-weight:600">' + esc(r.day_actual_date) + '</span>' : '<span style="color:var(--ink-4)">—</span>') + '</td>' +
+            '<td>' + excCell + '</td>' +
+            '<td>' + opBtn + '</td>' +
+          '</tr>';
+        }).join('') +
+        '</tbody></table></div>' +
+        (shown.length > 30 ? '<div class="exc-foot">仅展示最紧急前 30 条（共 ' + shown.length + ' 条），点击右上角「查看高优明细」查看全部</div>' : '')
+      : '<div class="empty" style="padding:16px">当前筛选状态下无高优先级管段</div>';
+
+    bodyEl.innerHTML = progHtml + funnelHtml + ownerHtml + tblHtml;
+    bodyEl.querySelectorAll('[data-prio-stage]').forEach(b => b.addEventListener('click', () => {
+      ST.prioStage = b.dataset.prioStage;
+      renderPriorityBoard();
+    }));
+    bodyEl.querySelectorAll('[data-prio-owner]').forEach(b => b.addEventListener('click', () => {
+      ST.prioOwner = b.dataset.prioOwner;
+      renderPriorityBoard();
+    }));
+    bodyEl.querySelectorAll('[data-prio-exc]').forEach(b => b.addEventListener('click', () => {
+      jumpToExc(b.dataset.prioExc);
+    }));
+    bodyEl.querySelectorAll('[data-prio-day]').forEach(b => b.addEventListener('click', () => {
+      const flt = { pipe_no: b.dataset.prioDay };
+      if (b.dataset.prioSup && b.dataset.prioSup !== '未指派') flt.supervisor = b.dataset.prioSup;
+      drillToDetail({ filters: flt });
+    }));
+    bodyEl.querySelectorAll('[data-prio-wk]').forEach(b => b.addEventListener('click', () => {
+      openWeekly({ cycle: ST.prioCycle, owner: b.dataset.prioWk === '未指派' ? '' : b.dataset.prioWk, status: 'missing', priority: 'high' });
+    }));
   }
 
   function renderWeeklyAudit() {
@@ -681,6 +892,7 @@ const PLAN = (function () {
     if (o.cycle !== undefined) ST.weeklyCycle = o.cycle || 'current';
     if (o.owner !== undefined) ST.weeklyOwner = o.owner || '';
     if (o.status !== undefined) ST.weeklyStatus = o.status || 'all';
+    if (o.priority !== undefined) ST.weeklyPriority = o.priority || '';
     if (o.q !== undefined) {
       ST.weeklyQ = o.q || '';
       const qi = $('planWeeklyQ');
@@ -701,6 +913,7 @@ const PLAN = (function () {
       cycle: ST.weeklyCycle || 'current',
       status: ST.weeklyStatus || 'all',
       owner: ST.weeklyOwner || '',
+      priority: ST.weeklyPriority || '',
     });
     try {
       const j = await api('weekly_list?' + qs.toString());
@@ -755,6 +968,13 @@ const PLAN = (function () {
       ).join('');
       oSel.value = ST.weeklyOwner || '';
     }
+    // 优先级下拉
+    const prSel = $('planWeeklyPriority');
+    if (prSel) {
+      const hc = d.high_priority_count || 0;
+      prSel.innerHTML = '<option value="">全部优先级</option><option value="high">仅高优先级' + (hc ? '（' + hc + '）' : '') + '</option>';
+      prSel.value = ST.weeklyPriority || '';
+    }
     // 当前筛选条（下钻可见，支持一键清空）
     const fBar = $('planWeeklyActiveFilters');
     if (fBar) {
@@ -762,6 +982,7 @@ const PLAN = (function () {
       if (ST.weeklyStatus === 'missing') chips.push('<span class="af-chip">分解状态：漏分解 <button type="button" data-wclr="status">×</button></span>');
       if (ST.weeklyStatus === 'decomposed') chips.push('<span class="af-chip">分解状态：已分解 <button type="button" data-wclr="status">×</button></span>');
       if (ST.weeklyOwner) chips.push('<span class="af-chip">工程师：' + esc(ST.weeklyOwner) + ' <button type="button" data-wclr="owner">×</button></span>');
+      if (ST.weeklyPriority === 'high') chips.push('<span class="af-chip">优先级：高 <button type="button" data-wclr="priority">×</button></span>');
       if (ST.weeklyQ) chips.push('<span class="af-chip">关键词：' + esc(ST.weeklyQ) + ' <button type="button" data-wclr="q">×</button></span>');
       if (chips.length) {
         fBar.style.display = 'flex';
@@ -771,12 +992,13 @@ const PLAN = (function () {
           const k = btn.dataset.wclr;
           if (k === 'status') ST.weeklyStatus = 'all';
           if (k === 'owner') ST.weeklyOwner = '';
+          if (k === 'priority') ST.weeklyPriority = '';
           if (k === 'q') { ST.weeklyQ = ''; const qi = $('planWeeklyQ'); if (qi) qi.value = ''; }
           loadWeeklyRows().then(renderWeeklyGrid);
         }));
         const clr = $('planWeeklyClrAll');
         if (clr) clr.addEventListener('click', () => {
-          ST.weeklyStatus = 'all'; ST.weeklyOwner = ''; ST.weeklyQ = '';
+          ST.weeklyStatus = 'all'; ST.weeklyOwner = ''; ST.weeklyPriority = ''; ST.weeklyQ = '';
           const qi = $('planWeeklyQ'); if (qi) qi.value = '';
           loadWeeklyRows().then(renderWeeklyGrid);
         });
@@ -808,6 +1030,7 @@ const PLAN = (function () {
         { k: 'material', n: '材质类别' },
         { k: 'work_stage', n: '作业阶段' },
         { k: 'note', n: '备注' },
+        { k: 'priority', n: '优先级' },
       ];
       const rows = ST.weeklyRows || [];
       const thead = '<thead><tr>' + WCOLS.map(c => '<th>' + esc(c.n) + '</th>').join('') + '</tr></thead>';
@@ -815,6 +1038,11 @@ const PLAN = (function () {
         if (c.k === 'seq') return '<td style="text-align:center;color:var(--ink-3)">' + (idx + 1) + '</td>';
         if (c.k === 'decomp_status') {
           return '<td><span class="plan-status ' + (r.decomposed ? 'ok' : 'err') + '">' + esc(r.decomp_status) + '</span></td>';
+        }
+        if (c.k === 'priority') {
+          return r.priority === '高'
+            ? '<td style="text-align:center"><span class="prio-tag">高</span></td>'
+            : '<td style="text-align:center;color:var(--ink-4)">—</td>';
         }
         const v = r[c.k];
         if (v == null || v === '') return '<td style="color:var(--ink-4)">—</td>';
@@ -824,7 +1052,7 @@ const PLAN = (function () {
     }
     const cntEl = $('planWeeklyCount');
     if (cntEl) {
-      cntEl.textContent = '共 ' + (ST.weeklyRows || []).length + ' 条周计划明细（当前筛选范围内：已分解 ' + (d.decomposed_count || 0) + ' / 漏分解 ' + (d.missing_count || 0) + '）';
+      cntEl.textContent = '共 ' + (ST.weeklyRows || []).length + ' 条周计划明细（已分解 ' + (d.decomposed_count || 0) + ' / 漏分解 ' + (d.missing_count || 0) + (d.high_priority_count ? (' / 高优先级 ' + d.high_priority_count) : '') + '）';
     }
   }
 
@@ -1082,7 +1310,7 @@ const PLAN = (function () {
     try {
       const j = await api('complete', { ids: ids, actual_date: todayStr() });
       ST.sel.clear();
-      await loadRows();
+      await Promise.all([loadRows(), loadPriorityBoard()]);
       if (ST.view === 'board') renderBoard();
       else renderGrid();
       toast('已标记 ' + j.completed + ' 条今日完工（' + j.actual_date + '）' +
@@ -1154,7 +1382,7 @@ const PLAN = (function () {
       try {
         const j = await api(edit ? 'update' : 'create', edit ? { id: rec.id, patch: rec2, inline: false } : { rec: rec2 });
         EXC.closeModal();
-        await loadRows();
+        await Promise.all([loadRows(), loadPriorityBoard()]);
         renderGrid();
         if (ST.view === 'board') renderBoard();
         if (j.exc_sync === 'created') toast((edit ? '已保存' : '已新增') + '，并自动转入异常明细 #' + j.row.exc_id);
@@ -1227,7 +1455,7 @@ const PLAN = (function () {
   function openWeeklyUpload() {
     $('excModalTitle').textContent = '导入车间周滚动计划 Excel';
     $('excModalBody').innerHTML =
-      '<div class="lead" style="margin-bottom:10px">支持标准 18 列周滚动计划表头（项目号、管段号、预制寸径、重量KG、任务项、责任人、计划完成时间等），自动兼容 Excel 日期序列号。导入后自动匹配单项目寸径/重量，并触发本周期（上周五~本周四）日计划分解遗漏校验。</div>' +
+      '<div class="lead" style="margin-bottom:10px">支持标准 19 列周滚动计划表头（含「备注」列后的「优先级」列，重点推进管段填「高」），自动兼容 Excel 日期序列号。导入后自动匹配单项目寸径/重量、更新高优先级重点推进看板，并触发本周期日计划分解遗漏校验。</div>' +
       '<label class="full">选择周计划 xlsx 文件<input type="file" id="planWeeklyFile" accept=".xlsx"></label><div class="exc-fail" id="excFail"></div>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="planWeeklyUploadGo">上传并校验</button>';
     $('planWeeklyUploadGo').onclick = async () => {
@@ -1239,12 +1467,12 @@ const PLAN = (function () {
         const r = await fetch('/api/plan/weekly_import_xlsx', { method: 'POST', body: fd });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-        await Promise.all([loadRows(), loadWeeklyAudit(), loadWeeklyRows()]);
+        await Promise.all([loadRows(), loadWeeklyAudit(), loadWeeklyRows(), loadPriorityBoard()]);
         renderGrid(); renderBoard(); renderWeeklyGrid();
         const cycText = (j.cycles || []).map(c => c.start + '~' + c.end).join('、') || '无';
         const aud = j.audit || {};
         $('excFail').innerHTML =
-          '<div>导入完成：新增 <b>' + (j.added || 0) + '</b> 条，更新 <b>' + (j.updated || 0) + '</b> 条，失败 <b>' + (j.failed_count || 0) + '</b> 条。</div>' +
+          '<div>导入完成：新增 <b>' + (j.added || 0) + '</b> 条，更新 <b>' + (j.updated || 0) + '</b> 条，其中高优先级 <b style="color:var(--red)">' + (j.high_priority_count || 0) + '</b> 条，失败 <b>' + (j.failed_count || 0) + '</b> 条。</div>' +
           '<div style="margin-top:4px;color:var(--ink-2)">覆盖周期：' + esc(cycText) + ' · 缺寸径 ' + (j.missing_inch || 0) + ' 行 · 缺重量 ' + (j.missing_weight || 0) + ' 行</div>' +
           '<div style="margin-top:4px">本周期校验（' + esc(aud.cycle_start || '') + ' ~ ' + esc(aud.cycle_end || '') + '）：应分解 <b>' + (aud.total_weekly || 0) + '</b> 条，漏分解 <b style="color:var(--red)">' + (aud.total_missing || 0) + '</b> 条。</div>';
         toast('周计划导入成功，已完成日计划分解校验');
@@ -1270,11 +1498,12 @@ const PLAN = (function () {
     });
     opts += '<option value="all">全部周期</option>';
     const curSel = (ST.weeklyCycle === d.current_cycle) ? 'current' : (ST.weeklyCycle || 'current');
-    const hasExtraFilter = !!(ST.weeklyOwner || ST.weeklyQ || (ST.weeklyStatus && ST.weeklyStatus !== 'all'));
+    const hasExtraFilter = !!(ST.weeklyOwner || ST.weeklyPriority || ST.weeklyQ || (ST.weeklyStatus && ST.weeklyStatus !== 'all'));
     const extraDesc = [];
     if (ST.weeklyStatus === 'missing') extraDesc.push('漏分解');
     else if (ST.weeklyStatus === 'decomposed') extraDesc.push('已分解');
     if (ST.weeklyOwner) extraDesc.push('工程师：' + ST.weeklyOwner);
+    if (ST.weeklyPriority === 'high') extraDesc.push('仅高优先级');
     if (ST.weeklyQ) extraDesc.push('关键词：' + ST.weeklyQ);
 
     $('excModalTitle').textContent = '导出周计划明细 Excel';
@@ -1297,6 +1526,7 @@ const PLAN = (function () {
       if (keep) {
         if (ST.weeklyStatus && ST.weeklyStatus !== 'all') qs.set('status', ST.weeklyStatus);
         if (ST.weeklyOwner) qs.set('owner', ST.weeklyOwner);
+        if (ST.weeklyPriority) qs.set('priority', ST.weeklyPriority);
         if (ST.weeklyQ) qs.set('q', ST.weeklyQ);
       }
       const a = document.createElement('a');
@@ -1357,6 +1587,13 @@ const PLAN = (function () {
     const dl = (path, name) => { const a = document.createElement('a'); a.href = '/api/plan/' + path; a.download = name; a.click(); };
     on('planBtnExport', () => dl('export', '日计划明细.xlsx'));
     on('planBtnTemplate', () => dl('template', '日计划明细导入模板.xlsx'));
+    on('planBtnWeeklyTemplate', () => dl('weekly_template', '周计划明细导入模板.xlsx'));
+    on('planBtnPrioWeekly', () => openWeekly({
+      cycle: ST.prioCycle || 'current',
+      priority: 'high',
+      owner: ST.boardSup || ST.prioOwner || '',
+      status: 'all',
+    }));
 
     const q = $('planQ');
     if (q) {
@@ -1376,6 +1613,10 @@ const PLAN = (function () {
     if (wcSel) wcSel.addEventListener('change', () => { ST.weeklyCycle = wcSel.value; loadWeeklyRows().then(renderWeeklyGrid); });
     const woSel = $('planWeeklyOwner');
     if (woSel) woSel.addEventListener('change', () => { ST.weeklyOwner = woSel.value; loadWeeklyRows().then(renderWeeklyGrid); });
+    const wprSel = $('planWeeklyPriority');
+    if (wprSel) wprSel.addEventListener('change', () => { ST.weeklyPriority = wprSel.value; loadWeeklyRows().then(renderWeeklyGrid); });
+    const pcSel = $('planPrioCycle');
+    if (pcSel) pcSel.addEventListener('change', () => { ST.prioCycle = pcSel.value; ST.prioStage = 'all'; ST.prioOwner = ''; loadPriorityBoard().then(renderPriorityBoard); });
     const rTabs = $('planRangeTabs');
     if (rTabs) rTabs.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
       ST.boardDays = Number(b.dataset.days) || 7;

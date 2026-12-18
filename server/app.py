@@ -1417,18 +1417,29 @@ class Handler(BaseHTTPRequestHandler):
             cyc = (q.get('cycle') or ['current'])[0]
             st = (q.get('status') or ['all'])[0]
             ow = (q.get('owner') or [''])[0]
+            pr = (q.get('priority') or [''])[0]
             ref_d = (q.get('date') or [''])[0] or None
-            return self.send_json({'ok': True, **plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d)})
+            return self.send_json({'ok': True, **plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d, priority=pr)})
+        if p == '/api/plan/weekly_template':
+            return self.send_xlsx(plan.build_weekly_template_xlsx(c), '周计划明细导入模板.xlsx')
+        if p == '/api/plan/weekly_priority_board':
+            cyc = (q.get('cycle') or ['current'])[0]
+            proj = (q.get('project') or [''])[0]
+            ow = (q.get('owner') or [''])[0]
+            ref_d = (q.get('date') or [''])[0] or None
+            return self.send_json({'ok': True, **plan.get_weekly_priority_board(c, cycle=cyc, project=proj, owner=ow, ref_date=ref_d)})
         if p == '/api/plan/weekly_export':
             q_kw = (q.get('q') or [''])[0]
             cyc = (q.get('cycle') or ['current'])[0]
             st = (q.get('status') or ['all'])[0]
             ow = (q.get('owner') or [''])[0]
+            pr = (q.get('priority') or [''])[0]
             ref_d = (q.get('date') or [''])[0] or None
-            data = plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d)
+            data = plan.list_weekly_items(c, q=q_kw, cycle=cyc, status=st, owner=ow, ref_date=ref_d, priority=pr)
             act_cyc = data.get('active_cycle') or 'all'
             cyc_tag = '全部周期' if act_cyc == 'all' else act_cyc.replace('~', '至')
-            fname = '周计划明细_%s.xlsx' % cyc_tag
+            pr_tag = '_高优先级' if pr.strip().lower() in ('high', '高', '1', 'true') else ''
+            fname = '周计划明细_%s%s.xlsx' % (cyc_tag, pr_tag)
             return self.send_xlsx(plan.build_weekly_export_xlsx(data['rows']), fname)
         if p == '/api/plan/weekly_audit':
             ref_d = (q.get('date') or [''])[0] or None
