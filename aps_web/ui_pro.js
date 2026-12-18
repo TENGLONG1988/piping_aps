@@ -409,6 +409,8 @@ window.UI_PRO = (function () {
     { id: 'planBtnImport', perm: 'plan_edit' },
     { id: 'planBtnComplete', perm: 'plan_edit', keepDisabled: true },
     { id: 'planBtnDel', perm: 'plan_delete', keepDisabled: true },
+    { id: 'planBtnWeeklyDelSel', perm: 'plan_delete', keepDisabled: true },
+    { id: 'planBtnWeeklyDelFiltered', perm: 'plan_delete', keepDisabled: true },
     // 首页看板
     { id: 'homeMidAuditRunBtn', perm: 'plan_edit' },
     // 下料作业
