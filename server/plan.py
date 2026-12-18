@@ -929,11 +929,13 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
     sql += ' ORDER BY plan_date, owner, project_no, pipe_no, id'
     raw = c.execute(sql, tuple(params)).fetchall()
 
-    # 已分解的 (管段号, 工程师) 集合
-    day_keys = set(
-        (norm(r[0]), norm(r[1]))
-        for r in c.execute('SELECT pipe_no, supervisor FROM plan_items').fetchall()
-    )
+    # 已分解的 (管段号, 工程师) -> [(日计划日期, 日计划完成日期), ...]
+    day_map = {}
+    for pipe_v, sup_v, pdate_v, adate_v in c.execute(
+        'SELECT pipe_no, supervisor, plan_date, actual_date FROM plan_items '
+        'ORDER BY plan_date ASC, id ASC'
+    ).fetchall():
+        day_map.setdefault((norm(pipe_v), norm(sup_v)), []).append((norm(pdate_v), norm(adate_v)))
 
     owners_set = set()
     all_items = []
@@ -941,7 +943,10 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         pipe = norm(r[2])
         ow = norm(r[4]) or '未指派'
         owners_set.add(ow)
-        decomposed = (pipe, ow) in day_keys
+        hits = day_map.get((pipe, ow)) or []
+        decomposed = bool(hits)
+        day_plan_dates = list(dict.fromkeys(p for p, _ in hits if p))
+        day_actual_dates = list(dict.fromkeys(a for _, a in hits if a))
         all_items.append({
             'id': r[0],
             'project_no': r[1],
@@ -960,6 +965,8 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
             'work_stage': r[14],
             'tray_no': r[15],
             'plan_date': r[16],
+            'day_plan_date': ' / '.join(day_plan_dates),
+            'day_actual_date': ' / '.join(day_actual_dates),
             'note': r[17],
             'week_start': r[18],
             'week_end': r[19],
@@ -981,6 +988,7 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
             if kw in ' '.join([
                 x['project_no'], x['pipe_no'], x['owner'], x['task_item'],
                 x['block_no'], x['tray_no'], x['note'],
+                x['day_plan_date'], x['day_actual_date'],
             ]).lower()
         ]
 
