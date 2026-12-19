@@ -28,7 +28,7 @@ jobs:
 
       - name: Check frontend JavaScript syntax
         run: |
-          for f in aps_web/cloud.js aps_web/app.js aps_web/exc.js aps_web/plan.js aps_web/todo.js aps_web/ui_pro.js; do
+          for f in aps_web/cloud.js aps_web/app.js aps_web/exc.js aps_web/home.js aps_web/plan.js aps_web/todo.js aps_web/ui_pro.js; do
             node --check "$f"
           done
 

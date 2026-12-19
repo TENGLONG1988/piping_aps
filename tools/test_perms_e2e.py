@@ -214,8 +214,19 @@ def main():
     # 校验模板与导出 xlsx 可正常下载
     with urllib.request.urlopen(BASE + '/api/plan/template') as r:
         check('计划模板xlsx下载正常', r.status == 200 and r.read(2) == b'PK')
-    with urllib.request.urlopen(BASE + '/api/plan/export') as r:
-        check('计划导出xlsx下载正常', r.status == 200 and r.read(2) == b'PK')
+    try:
+        urllib.request.urlopen(BASE + '/api/plan/export')
+        check('计划导出未登录401', False)
+    except urllib.error.HTTPError as e:
+        check('计划导出未登录401', e.code == 401)
+    for exp_ep in ('/api/exc/export', '/api/plan/weekly_export', '/api/reports/export', '/api/deliverables/zip'):
+        try:
+            urllib.request.urlopen(BASE + exp_ep)
+            check(f'{exp_ep}未登录401', False)
+        except urllib.error.HTTPError as e:
+            check(f'{exp_ep}未登录401', e.code == 401)
+    with admin_op.open(BASE + '/api/plan/export') as r:
+        check('登录后计划导出xlsx下载正常', r.status == 200 and r.read(2) == b'PK')
 
     # 概览卡片布局：全站共享，仅管理员可写
     L = '/api/layout'
