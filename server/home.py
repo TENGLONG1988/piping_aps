@@ -194,16 +194,20 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
         ).fetchall()
     ]
 
-    # 汇总全量项目清单
-    all_proj_set = set(proj_types.keys())
-    for r in plan_rows:
-        if r.get('project_no'):
-            all_proj_set.add(r['project_no'])
-    for r in exc_rows:
-        if r.get('project'):
-            all_proj_set.add(r['project'])
-    for p in weekly_projects:
-        all_proj_set.add(p)
+    # 汇总项目清单：若已启用「项目号填写规范」（project_rules 非空），
+    # 严格区分大小写，仅展示符合规范清单的项目，过滤不在规范内或大小写不符的脏数据。
+    if proj_types:
+        all_proj_set = set(proj_types.keys())
+    else:
+        all_proj_set = set()
+        for r in plan_rows:
+            if r.get('project_no'):
+                all_proj_set.add(r['project_no'])
+        for r in exc_rows:
+            if r.get('project'):
+                all_proj_set.add(r['project'])
+        for p in weekly_projects:
+            all_proj_set.add(p)
 
     # 2. 按项目统计周计划缺失数
     missing_by_proj = {}
