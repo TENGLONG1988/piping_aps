@@ -229,10 +229,16 @@ def db():
 
 def _db_cache_token(c):
     try:
-        dv = c.execute('PRAGMA data_version').fetchone()[0]
-    except Exception:
-        dv = 0
-    return (DB_PATH, _DATA_VER, dv, time.strftime('%Y-%m-%d'))
+        st = os.stat(DB_PATH)
+        db_sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        db_sig = None
+    try:
+        wst = os.stat(DB_PATH + '-wal')
+        wal_sig = (wst.st_ino, wst.st_mtime_ns, wst.st_size)
+    except OSError:
+        wal_sig = None
+    return (DB_PATH, db_sig, wal_sig, _DATA_VER, time.strftime('%Y-%m-%d'))
 
 
 def init_db():
@@ -1348,6 +1354,8 @@ class Handler(BaseHTTPRequestHandler):
             c.close()
 
     def exc_get(self, p, q, c):
+        if os.environ.get('APS_REQUIRE_AUTH_READ') == '1' and not self.sess_user(c):
+            return self.send_json({'ok': False, 'error': '请先登录后查看数据'}, 401)
         if p == '/api/exc/meta':
             ck = ('/api/exc/meta', _db_cache_token(c))
             def _build_meta():
@@ -1388,6 +1396,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_cached_json(ck, lambda: {'ok': True, 'rows': exc.list_changes(
                 c, rec_id=int(rid) if rid.isdigit() else None)})
         if p == '/api/exc/export':
+            if not self.sess_user(c):
+                return self.send_json({'ok': False, 'error': '请先登录后导出异常明细'}, 401)
             return self.send_xlsx(exc.build_export_xlsx(exc.all_rows(c)), '异常明细.xlsx')
         if p == '/api/exc/template':
             return self.send_xlsx(exc.build_template_xlsx(c), '异常明细导入模板.xlsx')
@@ -1590,6 +1600,8 @@ class Handler(BaseHTTPRequestHandler):
             c.close()
 
     def plan_get(self, p, q, c):
+        if os.environ.get('APS_REQUIRE_AUTH_READ') == '1' and not self.sess_user(c):
+            return self.send_json({'ok': False, 'error': '请先登录后查看数据'}, 401)
         if p == '/api/plan/meta':
             ck = ('/api/plan/meta', _db_cache_token(c))
             def _build_pmeta():
@@ -1626,6 +1638,8 @@ class Handler(BaseHTTPRequestHandler):
             ck = ('/api/plan/weekly_priority_board', cyc, proj, ow, ref_d, _db_cache_token(c))
             return self.send_cached_json(ck, lambda: {'ok': True, **plan.get_weekly_priority_board(c, cycle=cyc, project=proj, owner=ow, ref_date=ref_d)})
         if p == '/api/plan/weekly_export':
+            if not self.sess_user(c):
+                return self.send_json({'ok': False, 'error': '请先登录后导出周计划明细'}, 401)
             q_kw = (q.get('q') or [''])[0]
             cyc = (q.get('cycle') or ['current'])[0]
             st = (q.get('status') or ['all'])[0]
@@ -1652,6 +1666,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
         if p == '/api/plan/export':
+            if not self.sess_user(c):
+                return self.send_json({'ok': False, 'error': '请先登录后导出日计划明细'}, 401)
             return self.send_xlsx(plan.build_export_xlsx(plan.all_rows(c)), '日计划明细.xlsx')
         if p == '/api/plan/template':
             return self.send_xlsx(plan.build_template_xlsx(c), '日计划明细导入模板.xlsx')
@@ -1751,6 +1767,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/health':
                 c.execute('SELECT 1').fetchone()
                 return self.send_json({'ok': True, 'db': 'ok', 'spec_version': load_spec()['spec_version']})
+            if os.environ.get('APS_REQUIRE_AUTH_READ') == '1' and not self.sess_user(c):
+                return self.send_json({'ok': False, 'error': '请先登录后查看数据'}, 401)
             if p == '/api/me':
                 return self.send_json({'name': who, 'role': 'planner', 'workshop': 'ws_carbon'})
             if p == '/api/layout':
@@ -1768,6 +1786,8 @@ class Handler(BaseHTTPRequestHandler):
                 sql = 'SELECT * FROM batches ORDER BY created_at DESC' if inc else "SELECT * FROM batches WHERE COALESCE(status,'active')!='archived' ORDER BY created_at DESC"
                 return self.send_cached_json(ck, lambda: rows_of(c, sql))
             if p == '/api/reports/export':
+                if not self.sess_user(c):
+                    return self.send_json({'ok': False, 'error': '请先登录后导出报工与余料台账'}, 401)
                 return self.send_reports_export(c, batch)
             if p == '/api/dashboard':
                 ck = ('/api/dashboard', batch, _db_cache_token(c))
@@ -1798,6 +1818,8 @@ class Handler(BaseHTTPRequestHandler):
                 stage = (q.get('stage') or [''])[0]
                 return self.send_json(self.deliverables(batch, stage))
             if p == '/api/deliverables/zip':
+                if not self.sess_user(c):
+                    return self.send_json({'ok': False, 'error': '请先登录后打包下载交付文件'}, 401)
                 return self.send_deliverables_zip(batch)
             if p == '/api/spec':
                 r = load_spec()
