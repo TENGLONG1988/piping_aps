@@ -11,9 +11,10 @@ import subprocess
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, quote
+from pathlib import Path
 from xml.sax.saxutils import escape
 
-BASE = r'E:\AI\APS\APS异常看板'
+BASE = os.environ.get('APS_BOARD_DIR') or str(Path(__file__).resolve().parent)
 DB = os.path.join(BASE, 'data', 'exceptions.db')
 os.makedirs(os.path.dirname(DB), exist_ok=True)
 
