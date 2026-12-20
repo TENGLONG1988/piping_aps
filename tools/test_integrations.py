@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from server import app as srv_app
+from server import auth as auth_mod
 
 
 def _req(port, method, path, body=None, headers=None):
@@ -104,7 +105,7 @@ def main():
 
         # 4. Alerts endpoint & Webhook dispatch (WeCom / DingTalk / Feishu / JSON)
         st, _, sc = _req(port, 'POST', '/api/auth/login',
-                         {'email': 'wangtenglong@wison.com', 'password': '12345678'},
+                         {'email': auth_mod.ADMIN_EMAIL, 'password': auth_mod.ADMIN_INIT_PWD},
                          headers={'X-APS-Client': '1'})
         assert st == 200
         cookie = sc.split(';', 1)[0]

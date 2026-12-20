@@ -6,15 +6,17 @@
 - 细粒度权限覆盖全站（下料作业 + 异常管理 + 系统管理），按类目管理(PERMS)，
   存 auth_users.perms JSON，是唯一判权依据；
   改角色=套用该角色预设，管理员可在「权限管理」面板逐项微调；
-- 预置管理员 wangtenglong@wison.com（初始密码 12345678，首次登录后应修改）；
+- 预置管理员邮箱由 APS_ADMIN_EMAIL 配置（默认 admin@example.com），初始密码由 APS_ADMIN_PASSWORD 配置（未设置时启动随机生成并输出警告，首次登录后应修改）；
 - 会话为 HttpOnly Cookie（aps_session），有效期 7 天。
 密码用标准库 scrypt 加随机盐存储，不存明文。
 """
-import hashlib, hmac, json, os, secrets, threading, time
+import hashlib, hmac, json, os, secrets, sys, threading, time
 
 DOMAIN = '@wison.com'
-ADMIN_EMAIL = 'wangtenglong@wison.com'
-ADMIN_INIT_PWD = os.environ.get('APS_ADMIN_PASSWORD') or '12345678'
+ADMIN_EMAIL = (os.environ.get('APS_ADMIN_EMAIL') or 'admin@example.com').strip().lower()
+_ADMIN_PWD_ENV = os.environ.get('APS_ADMIN_PASSWORD')
+ADMIN_INIT_PWD = _ADMIN_PWD_ENV if _ADMIN_PWD_ENV else secrets.token_urlsafe(18)
+_ADMIN_PWD_AUTO_GENERATED = not bool(_ADMIN_PWD_ENV)
 ROLES = ('admin', 'editor', 'viewer', 'pending')
 ROLE_NAMES = {'admin': '管理员', 'editor': '编辑', 'viewer': '只读', 'pending': '待审批'}
 SESSION_DAYS = 7
@@ -128,6 +130,11 @@ CREATE TABLE IF NOT EXISTS auth_sessions(
                 c.execute('UPDATE auth_users SET perms=? WHERE email=?',
                           (json.dumps(perms_of_role('editor')), email))
     if not c.execute('SELECT 1 FROM auth_users WHERE email=?', (ADMIN_EMAIL,)).fetchone():
+        if _ADMIN_PWD_AUTO_GENERATED:
+            sys.stderr.write(
+                '[APS auth] WARNING: APS_ADMIN_PASSWORD is not set; generated a random bootstrap '
+                'password for %s (set APS_ADMIN_PASSWORD to specify one).\n' % ADMIN_EMAIL
+            )
         salt = secrets.token_hex(16)
         c.execute('INSERT INTO auth_users(email,name,pwd_hash,salt,role,perms,created_at) '
                   'VALUES(?,?,?,?,?,?,?)',
@@ -310,11 +317,13 @@ def change_password(c, email, old_pwd, new_pwd):
 
 
 def is_using_default_admin_password(c, email):
-    """检测预置管理员是否仍在使用默认初始口令 12345678（上线安全自检用）。"""
+    """检测预置管理员是否仍在使用未覆盖的自动生成引导口令或弱口令（上线安全自检用）。"""
     email = norm_email(email)
     if email != ADMIN_EMAIL:
         return False
     row = c.execute('SELECT pwd_hash, salt FROM auth_users WHERE email=?', (email,)).fetchone()
     if not row:
         return False
+    if _ADMIN_PWD_AUTO_GENERATED and hmac.compare_digest(_hash(ADMIN_INIT_PWD, row['salt']), row['pwd_hash']):
+        return True
     return hmac.compare_digest(_hash('12345678', row['salt']), row['pwd_hash'])

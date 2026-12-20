@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from server import app as srv_app
+from server import auth as auth_mod
 from server import exc as exc_mod
 from server import plan as plan_mod
 
@@ -52,8 +53,8 @@ def main():
 
         # 管理员登录
         st, lg = _req(opener, base, '/api/auth/login', {
-            'email': 'wangtenglong@wison.com',
-            'password': os.environ.get('APS_ADMIN_PASSWORD') or '12345678',
+            'email': auth_mod.ADMIN_EMAIL,
+            'password': auth_mod.ADMIN_INIT_PWD,
         })
         assert st == 200 and lg.get('ok'), lg
 

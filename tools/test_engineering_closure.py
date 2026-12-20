@@ -19,6 +19,7 @@ sys.path.insert(0, ROOT)
 
 from http.server import ThreadingHTTPServer
 from server import app as srv_app
+from server import auth as auth_mod
 
 
 def _req(port, method, path, body=None, cookie=None, extra_headers=None):
@@ -87,7 +88,7 @@ def main():
 
         # 1. Plain HTTP login: no Secure flag, using_default_password == True
         st, j, sc = _req(port, 'POST', '/api/auth/login',
-                         {'email': 'wangtenglong@wison.com', 'password': '12345678'})
+                         {'email': auth_mod.ADMIN_EMAIL, 'password': auth_mod.ADMIN_INIT_PWD})
         assert st == 200 and j['ok'], (st, j)
         assert 'HttpOnly' in sc and 'Secure' not in sc, sc
         assert j['user'].get('using_default_password') is True, j
@@ -98,13 +99,13 @@ def main():
 
         # 2. HTTPS forwarded login: Secure flag present
         st, j2, sc2 = _req(port, 'POST', '/api/auth/login',
-                           {'email': 'wangtenglong@wison.com', 'password': '12345678'},
+                           {'email': auth_mod.ADMIN_EMAIL, 'password': auth_mod.ADMIN_INIT_PWD},
                            extra_headers={'X-Forwarded-Proto': 'https'})
         assert st == 200 and 'Secure' in sc2, sc2
 
         # 3. Change admin password -> using_default_password becomes False
         st, jp, scp = _req(port, 'POST', '/api/auth/password',
-                           {'old_password': '12345678', 'new_password': 'NewStrongPwd!2026'},
+                           {'old_password': auth_mod.ADMIN_INIT_PWD, 'new_password': 'NewStrongPwd!2026'},
                            cookie=cookie)
         assert st == 200 and jp['ok'], (st, jp)
         cookie = scp.split(';', 1)[0]
