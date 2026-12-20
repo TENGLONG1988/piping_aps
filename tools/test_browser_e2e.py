@@ -19,6 +19,8 @@ from http.server import ThreadingHTTPServer
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from server import auth as auth_mod
+
 try:
     from selenium import webdriver
     from selenium.webdriver.chrome.options import Options
@@ -100,9 +102,9 @@ def main():
             fetch('/api/auth/login', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json', 'X-APS-Client': '1'},
-                body: JSON.stringify({email: 'wangtenglong@wison.com', password: '12345678'})
+                body: JSON.stringify({email: arguments[0], password: arguments[1]})
             }).then(r => r.json()).then(j => done(j)).catch(e => done({ok: false, error: e.message}));
-        """)
+        """, auth_mod.ADMIN_EMAIL, auth_mod.ADMIN_INIT_PWD)
         assert login_res and login_res.get('ok'), login_res
         driver.refresh()
 
