@@ -61,14 +61,14 @@ def test_weekly_import_serial_date_audit_and_qty_match():
     ws.append(plan.WEEKLY_HEADERS)
     # 含正常日期与 Excel 序列号日期 (46374 -> 2026-12-18, 下周期; 46370 -> 2026-12-14, 本周期)
     ws.append([1, 'F502HULL', '2026-12-07', 'NA', 'L300', 'L300-49-SP1', 2, 12.5, None,
-               'DNV III', '316L', '成品管', '船坞D', 'NA', '下料-组对', '李晟豪', '2026-12-12', ''])
+               'DNV III', '316L', '成品管', '船坞D', 'NA', '下料-组对', '示例主管A', '2026-12-12', ''])
     ws.append([2, 'F502HULL', '2026-12-07', 'NA', 'L300', 'L300-49-SP1', 2, 12.5, None,
                'DNV III', '316L', '成品管', '船坞D', 'NA', '焊前-焊后', '王云龙', 46370, ''])
     ws.append([3, 'S416-1', '2026-12-08', 'NA', 'B101', 'B101-01-SP1', 4, None, 1850.0,
                'CCS', 'CS', '成品管', '总段', 'NA', '焊前-焊后', '王云龙', '2026-12-15', ''])
     # 下周期 (2026-12-18) 不应计入 12-11~12-17 校验
     ws.append([4, 'F502HULL', '2026-12-10', 'NA', 'L300', 'L300-99-SP1', 3, 20.0, None,
-               'DNV III', '316L', '成品管', '船坞D', 'NA', '下料-组对', '李晟豪', 46374, ''])
+               'DNV III', '316L', '成品管', '船坞D', 'NA', '下料-组对', '示例主管A', 46374, ''])
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -84,8 +84,8 @@ def test_weekly_import_serial_date_audit_and_qty_match():
     res2 = plan.import_weekly_items(c, recs, who='测试员')
     assert res2['added'] == 0 and res2['updated'] == 4
 
-    # 录入部分日计划：李晟豪已分解 L300-49-SP1，王云龙仅分解了 L300-49-SP1，遗漏了 B101-01-SP1
-    plan.create_item(c, {'项目号': 'F502HULL', '管段号': 'L300-49-SP1', '计划完成日期': '2026-12-12', '主管': '李晟豪'}, '测试员')
+    # 录入部分日计划：示例主管A已分解 L300-49-SP1，王云龙仅分解了 L300-49-SP1，遗漏了 B101-01-SP1
+    plan.create_item(c, {'项目号': 'F502HULL', '管段号': 'L300-49-SP1', '计划完成日期': '2026-12-12', '主管': '示例主管A'}, '测试员')
     plan.create_item(c, {'项目号': 'F502HULL', '管段号': 'L300-49-SP1', '计划完成日期': '2026-12-14', '主管': '王云龙'}, '测试员')
 
     # 验证 all_rows 自动按管段号匹配到预制寸径（不去重出错、也不重复翻倍）
@@ -101,7 +101,7 @@ def test_weekly_import_serial_date_audit_and_qty_match():
     assert audit['total_decomposed'] == 2
     assert audit['total_missing'] == 1
     sup_map = {s['supervisor']: s for s in audit['supervisors']}
-    assert sup_map['李晟豪']['missing_count'] == 0
+    assert sup_map['示例主管A']['missing_count'] == 0
     assert sup_map['王云龙']['missing_count'] == 1
     assert sup_map['王云龙']['missing_items'][0]['pipe_no'] == 'B101-01-SP1'
 
