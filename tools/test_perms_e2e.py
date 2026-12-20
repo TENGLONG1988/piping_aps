@@ -27,6 +27,7 @@ def api(path, body=None, opener=None, method=None, headers=None):
 
 def main():
     from server import app as appmod
+    from server import auth as auth_mod
     import threading
     appmod.init_db()  # 与 main() 同链路: 建表+迁移
     srv = appmod.ThreadingHTTPServer(('127.0.0.1', PORT), appmod.Handler)
@@ -40,7 +41,7 @@ def main():
 
     # 管理员登录
     admin_op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-    st, j = api('/api/auth/login', {'email': 'wangtenglong@wison.com', 'password': '12345678'}, admin_op)
+    st, j = api('/api/auth/login', {'email': auth_mod.ADMIN_EMAIL, 'password': auth_mod.ADMIN_INIT_PWD}, admin_op)
     check('管理员登录', st == 200 and j['ok'])
     st, j = api('/api/auth/me', opener=admin_op)
     perms = j['user']['perms']
@@ -95,9 +96,9 @@ def main():
     # 未知权限键拒绝; 预置管理员不可降级/不可失去 users
     st, j = api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['nope']}, admin_op)
     check('未知权限键400', st == 400)
-    st, j = api('/api/auth/role', {'email': 'wangtenglong@wison.com', 'role': 'viewer'}, admin_op)
+    st, j = api('/api/auth/role', {'email': auth_mod.ADMIN_EMAIL, 'role': 'viewer'}, admin_op)
     check('预置管理员降级被拒', st == 400)
-    st, j = api('/api/auth/perms', {'email': 'wangtenglong@wison.com', 'perms': ['add']}, admin_op)
+    st, j = api('/api/auth/perms', {'email': auth_mod.ADMIN_EMAIL, 'perms': ['add']}, admin_op)
     check('管理员失去users被拒', st == 400)
 
     # 角色切换套用预设: t1 设为 editor → 自动带常规5项
