@@ -5,11 +5,12 @@ import json
 import sqlite3
 import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
-BASE = r'E:\AI\APS\APS异常看板'
+BASE = os.environ.get('APS_BOARD_DIR') or str(Path(__file__).resolve().parent)
 DB = os.path.join(BASE, 'data', 'exceptions.db')
-DOCID = 'e3_AJ4Ar3iSAGECN3BDoFdl0SQWpcRjy_a'
-SHEET = '000001'
+DOCID = os.environ.get('WECOM_DOCID', '')
+SHEET = os.environ.get('WECOM_SHEET', '000001')
 FIELDS = ['提出日期', '提出人', '管段号', '异常大类', '异常小类', '异常描述',
           '解决人', '要求完成日期', '处理状态', '实际完成日期', '解决天数', '进展', '备注']
 COLS = ['raise_date', 'raiser', 'pipe_no', 'cat1', 'cat2', 'descr', 'solver',
@@ -73,6 +74,8 @@ def cell_value(cell):
 
 
 def read_rows():
+    if not DOCID:
+        raise RuntimeError('缺少环境变量 WECOM_DOCID，请设置后重试')
     try:
         from wecom_export import file_export
         buf = file_export(docid=DOCID, target_type='xlsx')

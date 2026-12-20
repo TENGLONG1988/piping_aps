@@ -22,6 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from server import app as srv_app
+from server import auth as auth_mod
 from server import exc as exc_mod
 from server import plan as plan_mod
 
@@ -67,8 +68,8 @@ def main():
 
         # 2. 管理员登录
         st, lg = _req(opener, base, '/api/auth/login', {
-            'email': 'wangtenglong@wison.com',
-            'password': os.environ.get('APS_ADMIN_PASSWORD') or '12345678',
+            'email': auth_mod.ADMIN_EMAIL,
+            'password': auth_mod.ADMIN_INIT_PWD,
         })
         assert st == 200 and lg.get('ok'), lg
 
@@ -90,11 +91,11 @@ def main():
                 },
                 {
                     'project_no': 'S416-1', 'pipe_no': 'S416-SP-001', 'prefab_inch': 20.0,
-                    'weight_kg': 1500.0, 'task_item': '下料-组对', 'owner': '李晟豪', 'plan_date': '2026-12-15',
+                    'weight_kg': 1500.0, 'task_item': '下料-组对', 'owner': '示例主管A', 'plan_date': '2026-12-15',
                 },
                 {
                     'project_no': 'S416-1', 'pipe_no': 'S416-SP-002', 'prefab_inch': 25.0,
-                    'weight_kg': 2500.0, 'task_item': '下料-组对', 'owner': '李晟豪', 'plan_date': '2026-12-16',
+                    'weight_kg': 2500.0, 'task_item': '下料-组对', 'owner': '示例主管A', 'plan_date': '2026-12-16',
                 },
             ], who='测试导入')
             # 日计划：F502 两条都分解且全完（100%受控）；S416 只分解 1 条且未完（0%高风险 + 1条漏分解）
@@ -110,14 +111,14 @@ def main():
             assert r2 and not e2, e2
             p_s416, e3, _ = plan_mod.create_item(c, {
                 '项目号': 'S416-1', '管段号': 'S416-SP-001', '计划完成日期': '2026-12-15',
-                '实际完成日期': '', '主管': '李晟豪',
+                '实际完成日期': '', '主管': '示例主管A',
             }, who='admin')
             assert p_s416 and not e3, e3
             # 异常：S416-1 有 1 条超期材料缺料异常
             exc_mod.insert_row(c, {
-                '项目': 'S416-1', '提出日期': '2026-12-10', '提出人': '李晟豪',
+                '项目': 'S416-1', '提出日期': '2026-12-10', '提出人': '示例主管A',
                 '管段号': 'S416-SP-001', '异常大类': '材料缺料', '异常小类': '弯头缺料',
-                '异常描述': 'DN200 弯头未到货', '解决人': '李晟豪', '要求完成日期': '2026-12-13',
+                '异常描述': 'DN200 弯头未到货', '解决人': '示例主管A', '要求完成日期': '2026-12-13',
             }, sync_plan=False)
             # 下料排程明细与 1 条报工
             c.execute(
@@ -140,7 +141,7 @@ def main():
             c.close()
 
         # 4. 校验高层经营驾驶舱 + 中层全项目矩阵
-        st, d1 = _req(opener, base, '/api/home/overview?ref_date=2026-12-16&who=' + urllib.parse.quote('李晟豪'))
+        st, d1 = _req(opener, base, '/api/home/overview?ref_date=2026-12-16&who=' + urllib.parse.quote('示例主管A'))
         assert st == 200 and d1['ok'], d1
         kpi = d1['exec']['kpi']
         assert kpi['week_plan_total'] == 3 and kpi['week_plan_done'] == 2, kpi
@@ -176,7 +177,7 @@ def main():
                 '项目号': miss0['project_no'],
                 '管段号': miss0['pipe_no'],
                 '计划完成日期': '2026-12-16',
-                '主管': '李晟豪',
+                '主管': '示例主管A',
             }
         })
         assert st == 200 and cr.get('ok'), cr
@@ -190,7 +191,7 @@ def main():
         assert st == 200 and bt.get('ok'), bt
 
         # 重新拉取首页：漏项归零，本周计划总数 4 根、完成 3 根
-        st, d2 = _req(opener, base, '/api/home/overview?ref_date=2026-12-16&who=' + urllib.parse.quote('李晟豪'))
+        st, d2 = _req(opener, base, '/api/home/overview?ref_date=2026-12-16&who=' + urllib.parse.quote('示例主管A'))
         assert d2['mid']['alerts']['weekly_missing'] == 0, d2['mid']['alerts']
         assert len(d2['front']['missing_weekly']) == 0
         assert d2['exec']['kpi']['week_plan_total'] == 4 and d2['exec']['kpi']['week_plan_done'] == 3, d2['exec']['kpi']
