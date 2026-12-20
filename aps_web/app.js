@@ -845,7 +845,7 @@ function renderOutput() {
       window.open(deliverablesZipUrl(CLOUD.batch), '_blank');
     }).catch(e => toast(e.message));
   });
-  document.querySelectorAll('[data-act="path"]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText('E:\\AI\\APS\\' + b.dataset.name); toast('已复制路径：' + b.dataset.name); }));
+  document.querySelectorAll('[data-act="path"]').forEach(b => b.addEventListener('click', () => { navigator.clipboard.writeText('<APS_PROJECT_DIR>\\' + b.dataset.name); toast('已复制路径：' + b.dataset.name); }));
   document.querySelectorAll('[data-act="preview"]').forEach(b => b.addEventListener('click', () => {
     if (cloudAvailable()) {
       const stageFiles = {
