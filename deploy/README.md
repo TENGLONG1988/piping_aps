@@ -42,7 +42,7 @@ sudo systemctl enable --now aps.service aps-backup.timer
 - 后端会自动识别 `X-Forwarded-Proto: https` 或 `APS_COOKIE_SECURE=1`，为 `aps_session` Cookie 自动追加 `Secure` 标记。
 
 ## 3. 上线后必做安全与健康校验
-1. 登录预置管理员 `wangtenglong@wison.com`，若系统提示仍在使用默认密码，立即在界面修改密码。
+1. 登录预置管理员 `<APS_ADMIN_EMAIL>`，若系统提示仍在使用默认密码，立即在界面修改密码。
 2. 健康探活：`curl -sf http://127.0.0.1:8787/api/health` 应返回 `{"ok": true, "db": "ok", ...}`。
 3. 备份校验：`docker exec piping-aps python3 tools/db_backup.py list`（或本机执行 `python3 tools/db_backup.py list`）确认热备文件生成，建议同步异地备份。
 4. 访问日志：默认轮转输出到数据目录 `logs/access.log`（JSONL，单文件 10MB 轮转）；容器环境已设为 `APS_ACCESS_LOG=stdout`。
