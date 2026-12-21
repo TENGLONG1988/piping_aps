@@ -126,7 +126,7 @@ const PLAN = (function () {
   function applyPerm() {
     const canEdit = perm('plan_edit');
     const canDel = perm('plan_delete');
-    ['planBtnNew', 'planBtnUpload', 'planBtnWeeklyUpload', 'planBtnAuditRun', 'planBtnWeeklyAuditRun', 'planBtnImport', 'planBtnComplete'].forEach(id => {
+    ['planBtnNew', 'planBtnUpload', 'planBtnWeeklyUpload', 'planBtnImport', 'planBtnComplete'].forEach(id => {
       const b = $(id);
       if (b) b.style.display = canEdit ? '' : 'none';
     });
@@ -1980,8 +1980,6 @@ const PLAN = (function () {
     on('planBtnNew', () => openForm(null, false));
     on('planBtnUpload', openUpload);
     on('planBtnWeeklyUpload', openWeeklyUpload);
-    on('planBtnAuditRun', runWeeklyAuditNow);
-    on('planBtnWeeklyAuditRun', runWeeklyAuditNow);
     on('planBtnWeeklyExport', openWeeklyExport);
     on('planBtnWeeklyDelSel', () => openWeeklyDelModal('selected'));
     on('planBtnWeeklyDelFiltered', () => openWeeklyDelModal('filtered'));
