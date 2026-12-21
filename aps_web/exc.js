@@ -652,7 +652,7 @@ const EXC = (function () {
         await authApi('reject', {email});
         toast('已拒绝 ' + email);
         await reloadAdminPanel('已拒绝并删除待审批账号 ' + email);
-      } catch (e) { $('authMsg').textContent = '拒绝失败：' + e.message; toast('拒绝失败：' + e.message, true); }
+      } catch (e) { $('authMsg').textContent = '拒绝失败：' + e.message; toast('拒绝失败', true); }
     }));
     el.querySelectorAll('select.roleSel').forEach(sel => sel.addEventListener('change', async () => {
       try {
@@ -1026,7 +1026,7 @@ const EXC = (function () {
       html += '<h3 style="margin:24px 0 8px">分类填写规范（异常大类 → 允许的异常小类）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系管理员在此添加；管段号+工程师组合不允许重复导入。'
+          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+工程师组合不允许重复导入。'
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
         rowsHtml + '</tbody></table></div>';
@@ -1071,7 +1071,7 @@ const EXC = (function () {
       const updated = curList.map(it => it.project_no === pno ? {project_no: pno, project_type: ptype} : it);
       if (!updated.some(it => it.project_no === pno)) updated.push({project_no: pno, project_type: ptype});
       try {
-        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({projects: updated})});
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({projects: updated})});
         if (!r.ok) throw new Error('HTTP ' + r.status);
         await syncMeta();
         toast('已将 ' + pno + ' 设为「' + ptype + '」');
@@ -1082,7 +1082,7 @@ const EXC = (function () {
       const projects = parseProjects($('projRuleTsv').value);
       if (!projects.length) { $('projRuleMsg').textContent = '没有可保存的项目号（每行填写一个项目号，可选 Tab 后填海工/商船）'; return; }
       try {
-        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({projects})});
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({projects})});
         const j = await r.json();
         if (!r.ok) throw new Error((j.errs || [j.error || 'HTTP ' + r.status]).join('、'));
         await syncMeta();
@@ -1094,7 +1094,7 @@ const EXC = (function () {
     $('projRuleClear').onclick = async () => {
       $('projRuleTsv').value = '';
       try {
-        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({projects: []})});
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({projects: []})});
         const j = await r.json();
         await syncMeta();
         toast('项目号规范已清空');
@@ -1112,7 +1112,7 @@ const EXC = (function () {
       const rules = parseTsv($('ruleTsv').value);
       if (!rules.length) { $('ruleMsg').textContent = '没有可保存的规范行（每行：大类+Tab+小类）'; return; }
       try {
-        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({rules})});
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({rules})});
         const j = await r.json();
         if (!r.ok) throw new Error((j.errs || [j.error || 'HTTP ' + r.status]).join('、'));
         await syncMeta();
@@ -1124,7 +1124,7 @@ const EXC = (function () {
     $('ruleClear').onclick = async () => {
       $('ruleTsv').value = '';
       try {
-        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({rules: []})});
+        const r = await fetch('/api/exc/rules', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({rules: []})});
         const j = await r.json();
         await syncMeta();
         toast('分类规范已清空');
@@ -1415,7 +1415,7 @@ const EXC = (function () {
     if (!ST.report) { toast('暂无报错详表', true); return; }
     try {
       const r = await fetch('/api/exc/report_xlsx', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify({report: ST.report})});
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({report: ST.report})});
       if (!r.ok) { const j = await r.json().catch(()=>({})); throw new Error(j.error || ('HTTP ' + r.status)); }
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
@@ -1532,7 +1532,16 @@ const EXC = (function () {
     renderGrid();
     toast('已定位异常明细：' + (pipeNo || ''));
   }
-  return {bind, switchPage, openSettingsTab, switchExcView, jumpToPipe, closeModal, init, bootAuth, toast, api, perm,
+  async function jumpToFilter(filters, toastMsg) {
+    switchPage('exception');
+    const q = $('excQ');
+    if (q) q.value = '';
+    await init();
+    await loadRows();
+    drillToDetail(filters || null);
+    if (toastMsg) toast(toastMsg);
+  }
+  return {bind, switchPage, openSettingsTab, switchExcView, jumpToPipe, jumpToFilter, closeModal, init, bootAuth, toast, api, perm,
           me: () => ST.user, isCloud: () => ST.cloud};
 })();
 
