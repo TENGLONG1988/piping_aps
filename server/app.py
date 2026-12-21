@@ -1838,7 +1838,7 @@ class Handler(BaseHTTPRequestHandler):
         c = db()
         try:
             who = user['name'] if user else self.who()
-            res = plan.import_weekly_items(c, recs, who=who)
+            res = plan.import_weekly_items(c, recs, who=who, actor=user)
             audit = plan.run_weekly_audit(c, trigger_type='import', who=who, save=True)
             log_event(c, '', '导入', '周滚动计划 xlsx：' + os.path.basename(fn) +
                       '（新增 %d / 更新 %d / 失败 %d）' % (
@@ -1986,6 +1986,10 @@ class Handler(BaseHTTPRequestHandler):
             deny = self.owner_guard(user, self.plan_owners(c, ids), 'plan')
             if deny:
                 return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
+            pdates = [r[0] for r in c.execute('SELECT plan_date FROM plan_items WHERE id IN (%s)' % ','.join('?' * len(ids)), ids).fetchall()]
+            lock_deny = plan.plan_delete_lock_guard(user, pdates)
+            if lock_deny:
+                return self.send_json({'ok': False, 'errs': [lock_deny], 'error': lock_deny}, 403)
             c.execute('DELETE FROM plan_items WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
             return self.send_json({'ok': True, 'deleted': len(ids)})
