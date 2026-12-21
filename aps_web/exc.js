@@ -97,9 +97,10 @@ const EXC = (function () {
     // 一级节点高亮，只展开当前网页的二级条目
     document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === page));
     document.querySelectorAll('.tree-l2').forEach(g => g.classList.toggle('active', g.dataset.owner === page));
-    ['cutting','plan','exception','rules','perms','todo'].forEach(k => {
+    ['home','cutting','plan','exception','rules','perms','todo'].forEach(k => {
       const el = $('app-' + k); if (el) el.classList.toggle('active', k === page);
     });
+    if (page === 'home' && window.HOME && window.HOME.enter) window.HOME.enter();
     if (page === 'exception') { init(); startTimer(); }
     else stopTimer();
     if (page === 'rules') {
@@ -146,7 +147,7 @@ const EXC = (function () {
       on('siteBtnLogout', async () => {
         try { await authApi('logout', {}); } catch (e) { /* 会话可能已过期 */ }
         ST.user = null; renderAuth(); applyPerm(); toast('已退出，当前为游客只读');
-        if (document.querySelector('#app-perms.active') || document.querySelector('#app-todo.active')) switchPage('cutting');
+        if (document.querySelector('#app-perms.active') || document.querySelector('#app-todo.active')) switchPage($('app-home') ? 'home' : 'cutting');
       });
     } else {
       el.innerHTML = '<button class="btn btn-primary" id="siteBtnLogin">登录 / 注册</button>';
@@ -1349,6 +1350,6 @@ const EXC = (function () {
 document.addEventListener('DOMContentLoaded', function () {
   EXC.bind();
   EXC.bootAuth();
-  // 默认展示下料作业页，保留原有启动顺序：同步渲染后异步更新云端状态条
-  EXC.switchPage('cutting');
+  // 默认落位首页看板（存在 #app-home 时展示首页看板，否则回退下料作业）
+  EXC.switchPage(document.getElementById('app-home') ? 'home' : 'cutting');
 });
