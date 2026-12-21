@@ -402,21 +402,64 @@ def complete_rows(c, ids, who, actual_date=''):
     return n
 
 
-def plan_create_guard(actor, rec):
-    """非管理员新增/导入计划：主管须为本人。"""
+def locked_cycle_cutoff(ref_date=None):
+    """返回已锁定周期的截止日期（严格早于该日期的记录视为已锁定）。
+    业务规则：周期为「周五 ~ 下周四」，过了新周期的周五 24:00（即周六 00:00）锁定上一周期；
+    因此周五当天（weekday == 4）保留宽限期，仅锁定上上周期及更早日期。"""
+    if ref_date is None or ref_date == '':
+        td = date.today()
+    elif isinstance(ref_date, datetime):
+        td = ref_date.date()
+    elif isinstance(ref_date, date):
+        td = ref_date
+    else:
+        s = _parse_weekly_date(ref_date)
+        td = date.fromisoformat(s) if s else date.today()
+    cur_start = td - timedelta(days=(td.weekday() - 4) % 7)
+    return cur_start - timedelta(days=7) if td.weekday() == 4 else cur_start
+
+
+def is_date_locked(date_str, ref_date=None):
+    s = exc.date10(date_str) or norm(date_str)
+    if not s:
+        return False
+    try:
+        d = date.fromisoformat(s[:10])
+    except ValueError:
+        return False
+    return d < locked_cycle_cutoff(ref_date)
+
+
+def plan_delete_lock_guard(actor, plan_dates, ref_date=None):
+    """非管理员禁止删除已锁定历史周期的日计划。"""
+    restricted, _ = exc._actor_info(actor)
+    if not restricted:
+        return None
+    for d in (plan_dates or []):
+        if is_date_locked(d, ref_date=ref_date):
+            return '上一周期日计划已于周五 24:00 锁定（含 %s），仅管理员可删除' % (norm(d)[:10] or '历史记录')
+    return None
+
+
+def plan_create_guard(actor, rec, ref_date=None):
+    """非管理员新增/导入计划：主管须为本人，且不可写入已锁定历史周期。"""
     restricted, me = exc._actor_info(actor)
     if not restricted:
         return None
     if not me:
         return '账号未填写姓名，无法校验归属，请联系管理员补全姓名'
+    pdate = exc.date10(rec.get('计划完成日期')) or norm(rec.get('计划完成日期'))
+    if pdate and is_date_locked(pdate, ref_date=ref_date):
+        return '上一周期日计划已于周五 24:00 锁定（%s），仅管理员可新增或导入' % pdate[:10]
     sup = norm(rec.get('主管'))
     if sup == me:
         return None
     return '仅允许新增或导入主管为本人的计划（当前主管「%s」）' % (sup or '（空）')
 
 
-def plan_update_guard(actor, base, patch):
-    """非管理员修改/覆盖已有计划：原主管须为本人，且不可将主管改派给他人。"""
+def plan_update_guard(actor, base, patch, ref_date=None):
+    """非管理员修改/覆盖已有计划：原主管须为本人，不可改派他人；
+    已锁定历史周期内仅允许对未完工记录补填「实际完成日期」及异常信息，不可改动计划基线。"""
     restricted, me = exc._actor_info(actor)
     if not restricted:
         return None
@@ -427,6 +470,22 @@ def plan_update_guard(actor, base, patch):
         return '无权修改他人计划：该记录主管为「%s」' % (base_sup or '（空）')
     if '主管' in patch and norm(patch.get('主管')) != base_sup:
         return '非管理员不可将计划主管改派给他人，请联系管理员处理'
+    base_pdate = norm(base.get('plan_date'))
+    if is_date_locked(base_pdate, ref_date=ref_date):
+        for f, k in (('项目号', 'project_no'), ('管段号', 'pipe_no'), ('计划完成日期', 'plan_date'), ('主管', 'supervisor')):
+            if f in patch:
+                nv = exc.date10(patch.get(f)) if f == '计划完成日期' else norm(patch.get(f))
+                if nv != norm(base.get(k)):
+                    return '上一周期日计划已于周五 24:00 锁定（%s），仅管理员可修改「%s」' % (base_pdate[:10], f)
+        if '实际完成日期' in patch:
+            old_act = norm(base.get('actual_date'))
+            new_act = exc.date10(patch.get('实际完成日期')) or norm(patch.get('实际完成日期'))
+            if old_act and new_act != old_act:
+                return '上一周期日计划已完工且已于周五 24:00 锁定（%s），仅管理员可修改实际完成日期' % base_pdate[:10]
+    elif '计划完成日期' in patch:
+        new_pdate = exc.date10(patch.get('计划完成日期')) or norm(patch.get('计划完成日期'))
+        if new_pdate and is_date_locked(new_pdate, ref_date=ref_date):
+            return '不可将计划日期修改至已锁定的历史周期（%s），仅管理员可操作' % new_pdate[:10]
     return None
 
 
@@ -741,8 +800,10 @@ def parse_weekly_xlsx(data):
         wb.close()
 
 
-def import_weekly_items(c, recs, who=''):
-    """幂等导入周计划（按 project_no + pipe_no + task_item + owner 更新或新增）。"""
+def import_weekly_items(c, recs, who='', actor=None):
+    """幂等导入周计划（按 project_no + pipe_no + task_item + owner 更新或新增）。
+    上一周期过了周五 24:00 后锁定，非管理员不可新增或覆盖锁定周期内的数据。"""
+    restricted, _ = exc._actor_info(actor)
     added, updated, fail = 0, 0, []
     missing_inch, missing_weight = 0, 0
     high_priority_count = 0
@@ -775,9 +836,16 @@ def import_weekly_items(c, recs, who=''):
         if wt is None:
             missing_weight += 1
         hit = c.execute(
-            'SELECT id FROM weekly_plan_items WHERE project_no=? AND pipe_no=? AND task_item=? AND owner=?',
+            'SELECT id, plan_date FROM weekly_plan_items WHERE project_no=? AND pipe_no=? AND task_item=? AND owner=?',
             (pno, pipe, task_item, owner),
         ).fetchone()
+        if restricted:
+            if is_date_locked(pdate):
+                fail.append({'row': i, 'pipe_no': pipe, 'errs': ['上一周期周计划已于周五 24:00 锁定（%s），仅管理员可新增或修改' % pdate]})
+                continue
+            if hit and is_date_locked(hit[1]):
+                fail.append({'row': i, 'pipe_no': pipe, 'errs': ['原记录属于已锁定周期（%s），仅管理员可覆盖修改' % norm(hit[1])]})
+                continue
         prio = _norm_priority(rec.get('priority'))
         if prio == '高':
             high_priority_count += 1
@@ -913,22 +981,9 @@ def run_weekly_audit(c, ref_date=None, trigger_type='manual', who='', save=True)
 
 
 def get_weekly_audit(c, ref_date=None):
-    """获取指定日期所在「周五~下周四」周期的校验结果：优先返回最近一次落库快照，并附带当前实时周计划总数。"""
-    cycle_start, cycle_end = fri_thu_cycle(ref_date)
+    """获取指定日期所在「周五~下周四」周期的实时校验结果（无需手动校验）。
+    周四 07:00 定时任务仍会写入 weekly_audit_logs 供历史留痕与推送。"""
     weekly_total_all = c.execute('SELECT COUNT(*) FROM weekly_plan_items').fetchone()[0]
-    row = c.execute(
-        'SELECT summary_json FROM weekly_audit_logs WHERE cycle_start=? AND cycle_end=? ORDER BY id DESC LIMIT 1',
-        (cycle_start, cycle_end),
-    ).fetchone()
-    if row:
-        try:
-            data = json.loads(row[0])
-            data['has_weekly_data'] = weekly_total_all > 0
-            data['weekly_total_all'] = weekly_total_all
-            data['from_snapshot'] = True
-            return data
-        except Exception:
-            pass
     live = run_weekly_audit(c, ref_date=ref_date, trigger_type='live', who='', save=False)
     live['has_weekly_data'] = weekly_total_all > 0
     live['weekly_total_all'] = weekly_total_all
@@ -1091,10 +1146,10 @@ def delete_weekly_items(c, ids=None, filters=None, actor=None, who=''):
         for i in range(0, len(clean_ids), 500):
             chunk = clean_ids[i:i + 500]
             rows = c.execute(
-                'SELECT id, owner FROM weekly_plan_items WHERE id IN (%s)' % ','.join('?' * len(chunk)),
+                'SELECT id, owner, plan_date FROM weekly_plan_items WHERE id IN (%s)' % ','.join('?' * len(chunk)),
                 chunk,
             ).fetchall()
-            target_pairs.extend((int(r[0]), norm(r[1])) for r in rows)
+            target_pairs.extend((int(r[0]), norm(r[1]), norm(r[2])) for r in rows)
     elif isinstance(filters, dict):
         ref_date = norm(filters.get('ref_date') or filters.get('date')) or None
         matched = list_weekly_items(
@@ -1106,25 +1161,29 @@ def delete_weekly_items(c, ids=None, filters=None, actor=None, who=''):
             ref_date=ref_date,
             priority=filters.get('priority') or '',
         )
-        target_pairs = [(int(r['id']), norm(r.get('owner'))) for r in (matched.get('rows') or [])]
+        target_pairs = [(int(r['id']), norm(r.get('owner')), norm(r.get('plan_date'))) for r in (matched.get('rows') or [])]
     else:
         raise ValueError('缺少删除条件（ids 或 filters）')
 
     if not target_pairs:
         return {'deleted': 0, 'ids': [], 'audit': None}
 
-    # 非管理员归属校验：仅允许删除工程师为本人的周计划
+    # 非管理员归属与周期锁定校验：仅允许删除工程师为本人且未锁定的周计划
     if actor and actor.get('role') != 'admin':
         me = norm(actor.get('name'))
         if not me:
             raise PermissionError('账号未填写姓名，无法匹配周计划归属：请联系管理员补姓名或代为处理')
-        for _, ow in target_pairs:
+        for _, ow, pdate in target_pairs:
             if ow != me:
                 raise PermissionError(
                     '只能删除工程师为本人的周计划：命中记录包含「%s」，需要管理员处理' % (ow or '（空）')
                 )
+            if is_date_locked(pdate, ref_date=ref_date):
+                raise PermissionError(
+                    '上一周期周计划已于周五 24:00 锁定（含 %s），仅管理员可删除' % (pdate[:10] or '历史记录')
+                )
 
-    target_ids = [pid for pid, _ in target_pairs]
+    target_ids = [pid for pid, _, _ in target_pairs]
     for i in range(0, len(target_ids), 500):
         chunk = target_ids[i:i + 500]
         c.execute(
