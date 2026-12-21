@@ -24,7 +24,7 @@ jobs:
           node-version: '20'
 
       - name: Install Python dependencies
-        run: pip install --no-cache-dir openpyxl==3.1.5 xlrd==2.0.1
+        run: pip install --no-cache-dir openpyxl==3.1.5 xlrd==2.0.1 ortools==9.15.6755
 
       - name: Check frontend JavaScript syntax
         run: |
@@ -32,7 +32,7 @@ jobs:
             node --check "$f"
           done
 
-      - name: Run 5 accuracy & caliber gates
+      - name: Run 6 accuracy & caliber gates
         run: python3 tools/check_all.py
 
       - name: Run all automated test suites

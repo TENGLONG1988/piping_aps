@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir openpyxl==3.1.5 xlrd==2.0.1
+RUN pip install --no-cache-dir openpyxl==3.1.5 xlrd==2.0.1 ortools==9.15.6755
 
 COPY . /app
 
