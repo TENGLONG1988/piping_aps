@@ -459,7 +459,7 @@ def plan_create_guard(actor, rec, ref_date=None):
 
 def plan_update_guard(actor, base, patch, ref_date=None):
     """非管理员修改/覆盖已有计划：原主管须为本人，不可改派他人；
-    已锁定历史周期内仅允许对未完工记录补填「实际完成日期」及异常信息，不可改动计划基线。"""
+    已锁定历史周期对非管理员彻底只读（含实际完成日期与异常字段），异常进展请到异常明细更新。"""
     restricted, me = exc._actor_info(actor)
     if not restricted:
         return None
@@ -472,16 +472,9 @@ def plan_update_guard(actor, base, patch, ref_date=None):
         return '非管理员不可将计划主管改派给他人，请联系管理员处理'
     base_pdate = norm(base.get('plan_date'))
     if is_date_locked(base_pdate, ref_date=ref_date):
-        for f, k in (('项目号', 'project_no'), ('管段号', 'pipe_no'), ('计划完成日期', 'plan_date'), ('主管', 'supervisor')):
-            if f in patch:
-                nv = exc.date10(patch.get(f)) if f == '计划完成日期' else norm(patch.get(f))
-                if nv != norm(base.get(k)):
-                    return '上一周期日计划已于周五 24:00 锁定（%s），仅管理员可修改「%s」' % (base_pdate[:10], f)
-        if '实际完成日期' in patch:
-            old_act = norm(base.get('actual_date'))
-            new_act = exc.date10(patch.get('实际完成日期')) or norm(patch.get('实际完成日期'))
-            if old_act and new_act != old_act:
-                return '上一周期日计划已完工且已于周五 24:00 锁定（%s），仅管理员可修改实际完成日期' % base_pdate[:10]
+        if _plan_patch_has_diff(base, patch):
+            return '上一周期日计划已于周五 24:00 锁定（%s），仅管理员可修改；未完成请排入新周期，异常进展请到异常明细更新' % base_pdate[:10]
+        return None
     elif '计划完成日期' in patch:
         new_pdate = exc.date10(patch.get('计划完成日期')) or norm(patch.get('计划完成日期'))
         if new_pdate and is_date_locked(new_pdate, ref_date=ref_date):
