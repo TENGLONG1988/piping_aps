@@ -1368,6 +1368,11 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
             for e in exc_list[:2]
         )
 
+        day_entries = [
+            {'plan_date': h['plan_date'], 'done': bool(h['actual_date'])}
+            for h in hits if h['plan_date']
+        ]
+
         item = {
             'id': wid,
             'project_no': norm(pno),
@@ -1379,6 +1384,7 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
             'field_days_left': field_days_left,
             'day_plan_date': ' / '.join(day_plan_dates),
             'day_actual_date': ' / '.join(day_actual_dates),
+            'day_entries': day_entries,
             'prefab_inch': inch,
             'weight_kg': wt,
             'block_no': norm(blk),
@@ -1448,6 +1454,84 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
         proj_list.append(p)
     proj_list.sort(key=lambda x: (-x['risk'], -x['total'], x['project_no']))
 
+    # 构建各主管 × 日期的高优先级日计划完成矩阵
+    if active_cycle != 'all' and '~' in active_cycle:
+        a_s, b_s = active_cycle.split('~', 1)
+        try:
+            d_a = date.fromisoformat(a_s.strip())
+            d_b = date.fromisoformat(b_s.strip())
+            span = (d_b - d_a).days + 1
+            if 1 <= span <= 14:
+                matrix_dates = [(d_a + timedelta(days=i)).isoformat() for i in range(span)]
+            else:
+                active_dates = sorted({e['plan_date'] for it in items for e in it.get('day_entries') or [] if e.get('plan_date')})
+                matrix_dates = active_dates[-14:]
+        except ValueError:
+            matrix_dates = []
+        matrix_mode = 'cycle'
+    else:
+        active_dates = sorted({e['plan_date'] for it in items for e in it.get('day_entries') or [] if e.get('plan_date')})
+        if active_dates:
+            matrix_dates = active_dates[-14:]
+            matrix_mode = 'recent'
+        else:
+            d_a = date.fromisoformat(cur_start)
+            d_b = date.fromisoformat(cur_end)
+            matrix_dates = [(d_a + timedelta(days=i)).isoformat() for i in range((d_b - d_a).days + 1)]
+            matrix_mode = 'cycle'
+
+    date_set = set(matrix_dates)
+    dm_rows = {}
+    col_totals = {d: {'total': 0, 'done': 0} for d in matrix_dates}
+    for it in items:
+        ow = it['owner']
+        row_slot = dm_rows.setdefault(ow, {
+            'owner': ow,
+            'total': 0,
+            'done': 0,
+            'undecomposed': 0,
+            'blocked': 0,
+            'urgent': 0,
+            'risk': 0,
+            'cells': {},
+        })
+        row_slot['total'] += 1
+        if it['stage'] == 'done':
+            row_slot['done'] += 1
+        elif it['stage'] == 'undecomposed':
+            row_slot['undecomposed'] += 1
+            row_slot['risk'] += 1
+        elif it['stage'] == 'blocked':
+            row_slot['blocked'] += 1
+            row_slot['risk'] += 1
+        elif it['stage'] in ('overdue', 'due_today'):
+            row_slot['urgent'] += 1
+            row_slot['risk'] += 1
+
+        for e in it.get('day_entries') or []:
+            dt = e['plan_date']
+            if dt not in date_set:
+                continue
+            cell = row_slot['cells'].setdefault(dt, {'total': 0, 'done': 0, 'blocked': 0, 'rate': 0.0})
+            cell['total'] += 1
+            col_totals[dt]['total'] += 1
+            if e['done']:
+                cell['done'] += 1
+                col_totals[dt]['done'] += 1
+            elif it['has_blocker']:
+                cell['blocked'] += 1
+
+    matrix_rows = []
+    for row_slot in dm_rows.values():
+        row_slot['rate'] = round(row_slot['done'] / row_slot['total'] * 100, 1) if row_slot['total'] else 0.0
+        for cell in row_slot['cells'].values():
+            cell['rate'] = round(cell['done'] / cell['total'] * 100, 1) if cell['total'] else 0.0
+        matrix_rows.append(row_slot)
+    matrix_rows.sort(key=lambda x: (-x['risk'], -x['total'], x['owner']))
+
+    for dt, ct in col_totals.items():
+        ct['rate'] = round(ct['done'] / ct['total'] * 100, 1) if ct['total'] else 0.0
+
     total = len(items)
     done_cnt = stage_counts['done']
     decomp_cnt = sum(1 for x in items if x['decomposed'])
@@ -1470,6 +1554,19 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
             'in_progress': stage_counts['in_progress'],
             'done_rate': round(done_cnt / total * 100, 1) if total else 0.0,
             'decomposed_rate': round(decomp_cnt / total * 100, 1) if total else 0.0,
+        },
+        'daily_matrix': {
+            'mode': matrix_mode,
+            'dates': matrix_dates,
+            'rows': matrix_rows,
+            'col_totals': col_totals,
+            'grand': {
+                'total': total,
+                'done': done_cnt,
+                'rate': round(done_cnt / total * 100, 1) if total else 0.0,
+                'undecomposed': stage_counts['undecomposed'],
+                'blocked': stage_counts['blocked'],
+            },
         },
         'by_owner': owner_list,
         'by_project': proj_list,
