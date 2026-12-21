@@ -1590,11 +1590,23 @@ table.dm-table {
 
 .prio-matrix-bar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
   margin: 2px 0 8px;
+}
+.prio-matrix-head-l {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.prio-matrix-head-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .prio-matrix-title {
   font-size: var(--fs-sm);
