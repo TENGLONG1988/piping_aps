@@ -1,39 +1,65 @@
 (function () {
   'use strict';
 
-  // 车间组织映射（主管 + 工程师）
-  const WORKSHOPS = {
-    all: {
-      id: 'all',
-      name: '管道预制车间看板',
-      sup: '全厂',
-      supervisor: '',
-      engineers: [],
-      members: null, // null = 不过滤
-    },
-    carbon: {
-      id: 'carbon',
-      name: '碳钢管车间',
-      sup: '主管：赵跃双',
-      supervisor: '赵跃双',
-      engineers: ['倪豹豹', '庄承志', '王长江'],
-      members: ['赵跃双', '倪豹豹', '庄承志', '王长江'],
-    },
-    nonferrous: {
-      id: 'nonferrous',
-      name: '有色金属管车间',
-      sup: '主管：余振华',
-      supervisor: '余振华',
-      engineers: ['李晟豪', '王云龙', '余亮亮'],
-      members: ['余振华', '李晟豪', '王云龙', '余亮亮'],
-    },
+  // 车间花名册由服务端 /api/tv/workshops 动态下发（源码不含硬编码真实姓名）
+  const DEFAULT_ALL_WS = {
+    id: 'all',
+    name: '管道预制车间看板',
+    short: '全厂',
+    sup: '全厂',
+    supervisor: '',
+    engineers: [],
+    members: null, // null = 全厂不过滤
+    configured: true,
   };
+  let WORKSHOPS = { all: DEFAULT_ALL_WS };
+  let WORKSHOP_ORDER = ['all'];
+
+  function applyWorkshops(list) {
+    const map = { all: DEFAULT_ALL_WS };
+    const order = ['all'];
+    (Array.isArray(list) ? list : []).forEach(w => {
+      if (!w || !w.id || w.id === 'all') return;
+      const id = String(w.id).trim().toLowerCase();
+      if (!id || map[id]) return;
+      const sup = String(w.supervisor || '').trim();
+      const engs = Array.isArray(w.engineers)
+        ? w.engineers.map(x => String(x || '').trim()).filter(x => x && x !== sup)
+        : [];
+      const members = (sup ? [sup] : []).concat(engs);
+      map[id] = {
+        id,
+        name: String(w.name || id).trim(),
+        short: String(w.short || w.name || id).trim(),
+        sup: sup ? ('主管：' + sup) : (members.length ? '本车间' : '未配置花名册'),
+        supervisor: sup,
+        engineers: engs,
+        members,
+        configured: members.length > 0,
+      };
+      order.push(id);
+    });
+    WORKSHOPS = map;
+    WORKSHOP_ORDER = order;
+    if (!WORKSHOPS[ST.workshop]) ST.workshop = 'all';
+    renderWorkshopTabs();
+  }
+
+  function renderWorkshopTabs() {
+    const seg = $('tvWorkshopSeg');
+    if (!seg) return;
+    seg.innerHTML = WORKSHOP_ORDER.map(id => {
+      const w = WORKSHOPS[id];
+      return '<button type="button" class="seg-btn' + (ST.workshop === id ? ' active' : '') +
+        '" data-ws="' + esc(id) + '">' + esc(w.short || w.name) + '</button>';
+    }).join('');
+  }
 
   const params = new URLSearchParams(location.search);
   if (params.get('kiosk') === '1') document.body.classList.add('kiosk-mode');
 
   const rawWs = (params.get('workshop') || 'all').trim().toLowerCase();
-  const initWs = WORKSHOPS[rawWs] ? rawWs : 'all';
+  const initWs = rawWs || 'all';
   const INTERVAL_SEC = Math.max(8, Math.min(120, parseInt(params.get('interval') || '15', 10) || 15));
   const POLL_MS = 30000;
 
@@ -117,10 +143,14 @@
   async function loadData() {
     try {
       const ovUrl = '/api/home/overview' + (ST.project ? ('?project=' + encodeURIComponent(ST.project)) : '');
-      const [ov, pb] = await Promise.all([
+      const [ov, pb, wsResp] = await Promise.all([
         fetchJson(ovUrl),
         fetchJson('/api/plan/weekly_priority_board').catch(() => null),
+        fetchJson('/api/tv/workshops').catch(() => null),
       ]);
+      if (wsResp && wsResp.ok !== false && Array.isArray(wsResp.workshops)) {
+        applyWorkshops(wsResp.workshops);
+      }
       if (!ov || ov.ok === false) throw new Error((ov && ov.error) || '接口异常');
       ST.overview = ov;
       ST.prioBoard = (pb && pb.ok !== false) ? pb : null;
@@ -411,6 +441,11 @@
         '<button type="button" class="seg-btn' + (ST.matrixMode === 'prio' ? ' active' : '') + '" data-mode="prio">高优</button>' +
       '</div>';
 
+    const cfg = wsCfg();
+    if (cfg.id !== 'all' && !cfg.configured) {
+      return '<div class="panel-head"><span class="panel-title">' + esc(m.title) + '</span><div class="panel-head-r">' + modeSwitch + '</div></div>' +
+        '<div class="tv-empty">尚未配置「' + esc(cfg.name) + '」花名册，请管理员在「权限管理 → 车间大屏花名册」维护</div>';
+    }
     if (!m.dates.length || !m.rows.length) {
       return '<div class="panel-head"><span class="panel-title">' + esc(m.title) + '</span><div class="panel-head-r">' + modeSwitch + '</div></div>' +
         '<div class="tv-empty">当前范围暂无排产记录</div>';
@@ -722,14 +757,17 @@
   }
 
   function bindEvents() {
-    document.querySelectorAll('#tvWorkshopSeg .seg-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
+    const wsSeg = $('tvWorkshopSeg');
+    if (wsSeg) {
+      wsSeg.addEventListener('click', e => {
+        const btn = e.target && e.target.closest ? e.target.closest('.seg-btn[data-ws]') : null;
+        if (!btn) return;
         ST.workshop = btn.dataset.ws;
         ST.page = 1;
         ST.countdown = INTERVAL_SEC;
         renderAll();
       });
-    });
+    }
     $('tvProjSelect').addEventListener('change', e => {
       ST.project = e.target.value;
       ST.page = 1;

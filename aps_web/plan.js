@@ -864,17 +864,10 @@ const PLAN = (function () {
     });
 
     const matrixRows = Object.values(rowMap).sort((a, b) => b.risk - a.risk || b.total - a.total || a.owner.localeCompare(b.owner, 'zh'));
+    // 与日计划完成矩阵保持同一完成率着色规则（≥95% 绿 / 80–94% 橙 / <80% 红，当日及未来未达标呈蓝），不再因阻塞强制标红（右侧已有独立阻塞列）
     const rateTone = (pct, d) => (todayStr && d >= todayStr)
       ? (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'future'))
       : (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
-    const cellCls = (d, done, tot, blk) => {
-      if (blk > 0) return 'err';
-      if (tot > 0 && done >= tot) return 'ok';
-      if (todayStr && d > todayStr) return 'future';
-      const rate = tot ? (done / tot * 100) : 0;
-      if (rate >= 80) return 'warn';
-      return 'err';
-    };
 
     const modeHint = (dmMeta.mode === 'recent')
       ? '全部周期模式 · 仅展示最近有高优日计划的 ' + dates.length + ' 天'
@@ -925,8 +918,7 @@ const PLAN = (function () {
               return '<td class="' + tdCls + '"><span class="dm-empty">—</span></td>';
             }
             const pct = Math.round(cell.done / cell.total * 100);
-            const cls = cellCls(d, cell.done, cell.total, cell.blocked);
-            const blkTag = cell.blocked ? '<span class="prio-cell-blk">阻' + cell.blocked + '</span>' : '';
+            const cls = rateTone(pct, d);
             const hasEng = isSingleProj && cell.hasEng && cell.ep > 0;
             const epct = hasEng ? Math.round(cell.ed / cell.ep * 100) : null;
             const eCls = epct != null ? rateTone(epct, d) : 'na';
@@ -938,7 +930,7 @@ const PLAN = (function () {
             if (!isSingleProj) {
               return '<td class="' + tdCls + '">' +
                 '<button type="button" class="dm-cell ' + cls + '" data-prio-mcell="1" data-prio-sup="' + esc(row.owner) + '" data-prio-date="' + esc(d) + '" title="' + esc(tip) + '">' +
-                  '<span class="dm-cell-frac">' + cell.done + '/' + cell.total + blkTag + '</span>' +
+                  '<span class="dm-cell-frac">' + cell.done + '/' + cell.total + '</span>' +
                   '<span class="dm-cell-pct">' + pct + '%</span>' +
                   '<span class="dm-cell-bar"><i style="width:' + pct + '%"></i></span>' +
                 '</button>' +
@@ -949,7 +941,7 @@ const PLAN = (function () {
               : ('待补录<span class="dm-a-unit">' + (isMerchant ? 'kg' : 'DI') + '</span>');
             return '<td class="' + tdCls + '">' +
               '<button type="button" class="dm-cell dual-mode ' + cls + '" data-prio-mcell="1" data-prio-sup="' + esc(row.owner) + '" data-prio-date="' + esc(d) + '" title="' + esc(tip) + '">' +
-                '<div class="dm-a-row"><span class="dm-a-val">' + cell.done + '/' + cell.total + blkTag + '</span><span class="dm-a-pct">' + pct + '%</span></div>' +
+                '<div class="dm-a-row"><span class="dm-a-val">' + cell.done + '/' + cell.total + '</span><span class="dm-a-pct">' + pct + '%</span></div>' +
                 '<span class="dm-cell-bar"><i style="width:' + pct + '%"></i></span>' +
                 '<div class="dm-a-row dm-a-eng eng-' + eCls + '"><span class="dm-a-val">' + engStr + '</span><span class="dm-a-pct">' + (epct != null ? epct + '%' : '—') + '</span></div>' +
                 '<span class="dm-eng-bar"><i style="width:' + (epct || 0) + '%;background:' + (epct != null ? toneColor(eCls) : 'var(--ink-4)') + '"></i></span>' +
