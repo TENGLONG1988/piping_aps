@@ -194,12 +194,50 @@ def norm_tv_workshops(raw):
             engs.append(n)
         if len(engs) > 50:
             raise ValueError('单个车间最多配置 50 位工程师（' + wid + '）')
+        # 可选：工程师负责工序（跨项目固定一段工序，如「领料～组对」「焊前～焊后」「试压～交接」）
+        raw_stages = item.get('engineer_stages')
+        eng_stages = {}
+        if isinstance(raw_stages, dict):
+            valid_people = set(engs) | ({sup} if sup else set())
+            for k, v in raw_stages.items():
+                kn = str(k or '').strip()
+                vn = str(v or '').strip()
+                if not kn or not vn:
+                    continue
+                if kn in valid_people and len(vn) <= 30 and not any(ch in vn for ch in '\t\r\n'):
+                    eng_stages[kn] = vn
+        # 可选：项目 × 工程师 → 班长（定位键：(project_no, engineer)，后写覆盖前写）
+        raw_foremen = item.get('foremen')
+        fm_map = {}
+        fm_order = []
+        if isinstance(raw_foremen, list):
+            for fm in raw_foremen:
+                if not isinstance(fm, dict):
+                    continue
+                pno = str(fm.get('project_no') or '').strip()
+                eng = str(fm.get('engineer') or '').strip()
+                fname = str(fm.get('foreman') or '').strip()
+                if not pno or not eng or not fname:
+                    continue
+                if len(pno) > 40 or len(eng) > 20 or len(fname) > 20:
+                    raise ValueError('班长配置字段过长（' + wid + '）')
+                if any(ch in (pno + eng + fname) for ch in '\t\r\n'):
+                    raise ValueError('班长配置字段含非法换行符（' + wid + '）')
+                key = (pno, eng)
+                if key not in fm_map:
+                    fm_order.append(key)
+                fm_map[key] = {'project_no': pno, 'engineer': eng, 'foreman': fname}
+            if len(fm_order) > 500:
+                raise ValueError('单个车间最多配置 500 条项目班长映射（' + wid + '）')
+        foremen = [fm_map[k] for k in fm_order]
         out.append({
             'id': wid,
             'name': name,
             'short': short,
             'supervisor': sup,
             'engineers': engs,
+            'engineer_stages': eng_stages,
+            'foremen': foremen,
         })
     return out
 
@@ -249,6 +287,20 @@ def _migrate_tv_workshops_name(c, old, new):
                 seen.add(e2)
                 new_engs.append(e2)
         item['engineers'] = new_engs
+        old_stages = item.get('engineer_stages') or {}
+        if isinstance(old_stages, dict) and old in old_stages:
+            new_stages = {}
+            for k, v in old_stages.items():
+                nk = new if k == old else k
+                new_stages[nk] = v
+            item['engineer_stages'] = new_stages
+            changed += 1
+        old_fm = item.get('foremen') or []
+        if isinstance(old_fm, list):
+            for fm in old_fm:
+                if fm.get('engineer') == old:
+                    fm['engineer'] = new
+                    changed += 1
     if changed:
         c.execute('UPDATE app_layout SET v=?,updated_at=? WHERE k=?',
                   (json.dumps(ws, ensure_ascii=False), now(), 'tv_workshops'))
@@ -1303,6 +1355,46 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({'ok': False, 'error': str(e)}, 400)
                 finally:
                     c.close()
+            if u.path == '/api/tv/workshops/foreman':
+                # 按定位键 (project_no, engineer) 单条更新/新增/清除班长（需具备「用户管理」权限）
+                c = db()
+                try:
+                    user = self.sess_user(c)
+                    if not self.user_can(user, 'users'):
+                        return self.send_json({'ok': False, 'error': '无「用户管理」权限'}, 403)
+                    body = self.body_json()
+                    wid = str(body.get('workshop_id') or '').strip().lower()
+                    pno = str(body.get('project_no') or '').strip()
+                    eng = str(body.get('engineer') or '').strip()
+                    fname = str(body.get('foreman') or '').strip()
+                    if not wid or not pno or not eng:
+                        return self.send_json({'ok': False, 'error': '车间、项目号、工程师均为必填定位键'}, 400)
+                    workshops, _, _ = load_tv_workshops(c)
+                    target = None
+                    for w in workshops:
+                        if w['id'] == wid:
+                            target = w
+                            break
+                    if not target:
+                        return self.send_json({'ok': False, 'error': '未找到对应车间：' + wid}, 404)
+                    fms = [f for f in (target.get('foremen') or []) if not (f.get('project_no') == pno and f.get('engineer') == eng)]
+                    if fname:
+                        fms.append({'project_no': pno, 'engineer': eng, 'foreman': fname})
+                    target['foremen'] = fms
+                    workshops = norm_tv_workshops(workshops)
+                    ts = now()
+                    by = user.get('name') or user.get('email') or '管理员'
+                    c.execute('INSERT INTO app_layout(k,v,updated_at,updated_by) VALUES(?,?,?,?) '
+                              'ON CONFLICT(k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at,updated_by=excluded.updated_by',
+                              ('tv_workshops', json.dumps(workshops, ensure_ascii=False), ts, by))
+                    log_event(c, '', '班长配置', '按 (%s, %s) %s班长：%s' % (pno, eng, '更新' if fname else '清除', fname or '空'), by)
+                    c.commit()
+                    bump_data_version()
+                    return self.send_json({'ok': True, 'workshops': workshops, 'updated_at': ts, 'updated_by': by})
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'error': str(e)}, 400)
+                finally:
+                    c.close()
             if u.path == '/api/exc/import_xlsx':
                 return self.exc_import_xlsx()
             if u.path == '/api/plan/import_xlsx':
@@ -1426,7 +1518,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({'ok': False, 'error': str(e)}, 400)
                 return self.send_json({'ok': True, 'user': u}, cookie=self.cookie_of(token2))
-            if p in ('/api/auth/role', '/api/auth/perms', '/api/auth/name'):
+            if p in ('/api/auth/role', '/api/auth/perms', '/api/auth/name', '/api/auth/reject'):
                 if not self.user_can(user, 'users'):
                     return self.send_json({'ok': False, 'error': '无「用户管理」权限'}, 403)
                 try:
@@ -1434,6 +1526,12 @@ class Handler(BaseHTTPRequestHandler):
                         auth.set_role(c, b.get('email'), b.get('role'))
                     elif p == '/api/auth/perms':
                         auth.set_perms(c, b.get('email'), b.get('perms') or [])
+                    elif p == '/api/auth/reject':
+                        old_name = auth.reject_user(c, b.get('email'))
+                        log_event(c, '', '用户审批', '拒绝并删除待审批账号：%s（%s）' % (b.get('email') or '', old_name or '无姓名'),
+                                  user['name'] if user else self.who())
+                        c.commit()
+                        bump_data_version()
                     else:
                         # 改名会把「异常.解决人 / 计划.主管」上的归属一并迁走，否则
                         # 该用户的待办与处理权限会当场失联；提出人属历史记录，不动。
