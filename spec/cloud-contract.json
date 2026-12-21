@@ -1,5 +1,5 @@
 {
-  "api_version": "1.4.2",
+  "api_version": "1.4.3",
   "base": "/api",
   "note": "WorkBuddy 开启云服务后由云函数或 Node.js 服务端实现这些接口；数据库用 PostgreSQL，行级权限用 RLS 以 SQL 显式定义。",
   "auth": {
@@ -470,6 +470,40 @@
       "desc": "保存异常概览卡片布局（仅管理员；body: layout={order:[卡片id...],sizes:{卡片id:full|half|third},heights:{卡片id:short|normal|tall}}；heights 可省略，同行卡片由前端自动等高）",
       "body": [
         "layout"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/calibration",
+      "desc": "设备节拍校准：按报工实际起止时间计算实测 8h DIN 与推荐值（指数平滑 α=0.3）",
+      "query": [
+        "batch"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/nesting/optimize",
+      "desc": "余料库闭环 1D-CSP 联合套料优化（可选，需 OR-Tools；缺失返回 503）",
+      "body": [
+        "batch",
+        "segments",
+        "remnants",
+        "stock_length_mm",
+        "kerf_mm",
+        "min_reusable_mm",
+        "tray_mix_penalty",
+        "time_limit_sec"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/reschedule",
+      "desc": "异常驱动滚动重排（caliber=exact，CP-SAT；缺 OR-Tools 或超时自动回退默认排程并标注 fallback_reason）",
+      "body": [
+        "batch",
+        "plan_date",
+        "downtime_windows",
+        "time_limit_sec"
       ]
     }
   ],

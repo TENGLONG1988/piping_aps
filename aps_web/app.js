@@ -1227,9 +1227,113 @@ function renderPipeline() {
   </div>`;
 }
 
+/* ---------- 智能排程扩展（可选能力） ----------
+   接口：GET /api/calibration、POST /api/nesting/optimize、POST /api/reschedule。
+   服务端权限 cut_run；缺 OR-Tools 时套料接口返回 503，重排自动回退默认路径并标注 fallback_reason。 */
+function advBatch() { return (typeof CLOUD !== 'undefined' && CLOUD.batch) || 'F502-J001'; }
+function advRender(title, lines) {
+  const out = $('#advOutput'); if (!out) return;
+  out.innerHTML = '<div style="font-weight:600;color:var(--text)">' + esc(title) + '</div>' +
+    (lines || []).map(l => '<div>' + esc(l) + '</div>').join('');
+}
+function advFail(err) {
+  const msg = String((err && err.message) || err);
+  advRender('执行失败', [msg]);
+  toast('执行失败：' + msg);
+}
+async function advCalibration() {
+  if (!cloudAvailable()) { toast('当前为本地演示，需带后端部署'); return; }
+  advRender('节拍校准（批次 ' + advBatch() + '）', ['计算中…']);
+  try {
+    const j = await api('GET', '/calibration?batch=' + encodeURIComponent(advBatch()));
+    const lines = (j.devices || []).map(d =>
+      d.device + '：理论 8h DIN ' + d.theoretical_8h_din +
+      ' · 实测 ' + (d.observed_8h_din == null ? '—' : d.observed_8h_din) +
+      '（样本 ' + d.observed_samples + '）· 建议 ' + d.recommended_8h_din +
+      ' · 漂移 ' + d.drift_pct + '%');
+    advRender('节拍校准（批次 ' + j.batch + '，α=' + j.alpha + '）', lines.length ? lines : ['暂无设备数据']);
+    toast('节拍校准完成');
+  } catch (e) { advFail(e); }
+}
+async function advNestingOptimize() {
+  if (!cloudAvailable()) { toast('当前为本地演示，需带后端部署'); return; }
+  advRender('余料套料优化（批次 ' + advBatch() + '）', ['计算中…']);
+  try {
+    const j = await api('POST', '/nesting/optimize', { batch: advBatch() });
+    if (!j.group_count) {
+      advRender('余料套料优化（批次 ' + advBatch() + '）', ['当前批次无可套料段（需提供下料段 segments 才能联合套料）']);
+      return;
+    }
+    advRender('余料套料优化（批次 ' + advBatch() + '）', [
+      '分组：' + j.group_count + ' 组 · 状态：' + (j.ok ? '全部最优/可行' : '部分未求解'),
+      '需求总长：' + Math.round(j.total_demand_mm) + ' mm',
+      '基线新钢：' + Math.round(j.baseline_new_stock_mm) + ' mm → 优化后：' + Math.round(j.optimized_new_stock_mm) + ' mm',
+      '节省新钢：' + Math.round(j.new_steel_saved_mm) + ' mm（' + j.new_steel_saving_pct + '%）',
+      '使用余料：' + j.used_remnants + ' 根（' + Math.round(j.reused_remnant_mm) + ' mm）· 新料：' + j.new_stock_used + ' 根 · 耗时 ' + j.duration_ms + ' ms'
+    ]);
+    toast('余料套料优化完成');
+  } catch (e) { advFail(e); }
+}
+function advOpenReschedule() {
+  if (!cloudAvailable()) { toast('当前为本地演示，需带后端部署'); return; }
+  const mask = $('#excMask');
+  if (!mask) { toast('弹窗不可用'); return; }
+  $('#excModalTitle').textContent = '异常滚动重排（CP-SAT 精确口径）';
+  $('#excModalBody').innerHTML =
+    '<div class="exc-form-note">批次「' + esc(advBatch()) + '」· 缺 OR-Tools 或超时会自动回退默认排程</div>' +
+    '<label class="full">停机设备（可留空）<input id="rsDevice" placeholder="如 小相贯线切割机"></label>' +
+    '<label>停机开始（分钟）<input id="rsStart" type="number" min="0" placeholder="0"></label>' +
+    '<label>停机结束（分钟）<input id="rsEnd" type="number" min="0" placeholder="120"></label>' +
+    '<label class="full">计划日期（可留空）<input id="rsPlanDate" type="date"></label>' +
+    '<label class="full">求解时间上限（秒）<input id="rsLimit" type="number" min="1" max="30" step="1" value="3"></label>' +
+    '<div id="rsTip" class="exc-form-note"></div>';
+  $('#excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="rsGo">开始重排</button>';
+  mask.classList.add('active');
+  const go = $('#rsGo');
+  if (go) go.onclick = async () => {
+    const body = { batch: advBatch(), time_limit_sec: Number($('#rsLimit').value) || 3 };
+    const dev = ($('#rsDevice').value || '').trim();
+    const s = $('#rsStart').value, e = $('#rsEnd').value;
+    if (dev && s !== '' && e !== '') body.downtime_windows = [{ device: dev, start: Number(s), end: Number(e) }];
+    if ($('#rsPlanDate').value) body.plan_date = $('#rsPlanDate').value;
+    go.disabled = true; go.textContent = '求解中…';
+    const tip = $('#rsTip'); if (tip) tip.textContent = '正在调用 CP-SAT 滚动重排，请稍候…';
+    try {
+      const j = await api('POST', '/reschedule', body);
+      if (window.EXC && EXC.closeModal) EXC.closeModal();
+      advRender('异常滚动重排（批次 ' + (j.batch || body.batch) + '）', [
+        '求解状态：' + (j.solver_status || '—') + ' · 口径：' + (j.caliber_used || '—') +
+          (j.fallback_reason ? '（回退原因：' + j.fallback_reason + '）' : ''),
+        '硬约束：' + (j.constraints_pass ? '全部通过' : '存在冲突') +
+          (j.infeasible_reasons && j.infeasible_reasons.length ? ' · ' + j.infeasible_reasons.length + ' 条：' + j.infeasible_reasons.slice(0, 3).join('；') : ''),
+        '完工：' + (j.max_finish != null ? j.max_finish : '—') + ' · 天数：' + (j.days_used != null ? j.days_used : '—') +
+          ' · 加班：' + (j.overtime_total_min != null ? j.overtime_total_min + ' 分钟' : '—'),
+        '原料等待：' + (j.spool_total_wait_min != null ? j.spool_total_wait_min + ' 分钟' : '—') +
+          ' · 托盘逾期：' + (j.tray_late_min != null ? j.tray_late_min + ' 分钟' : '—'),
+        '明细落库：' + (j.detail_synced ? '已同步' : '未同步') + ' · 耗时：' + (j.duration_ms != null ? j.duration_ms + ' ms' : '—')
+      ]);
+      toast(j.constraints_pass ? '滚动重排完成：满足全部硬约束' : '滚动重排完成：存在冲突，已输出诊断');
+    } catch (err) {
+      go.disabled = false; go.textContent = '开始重排';
+      const msg = String((err && err.message) || err);
+      if (tip) tip.textContent = '重排失败：' + msg;
+      advRender('异常滚动重排失败', [msg]);
+    }
+  };
+}
+function bindAdvanced() {
+  const bind = (sel, fn) => {
+    const b = $(sel);
+    if (b && !b.dataset.bound) { b.dataset.bound = '1'; b.addEventListener('click', fn); }
+  };
+  bind('#btnCalib', advCalibration);
+  bind('#btnNestOpt', advNestingOptimize);
+  bind('#excBtnReschedule', advOpenReschedule);
+}
+
 /* ---------- 启动 ---------- */
 document.querySelectorAll('.tree-l2[data-owner="cutting"] .nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));
-renderAll(); renderCloudBar();
+renderAll(); renderCloudBar(); bindAdvanced();
 initCloud().then(ok => {
   renderCloudBar();
   if (ok) {

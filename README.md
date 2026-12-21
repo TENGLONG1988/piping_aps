@@ -175,7 +175,7 @@ python tools/check_all.py
 
 网页设计为可部署到带后端的应用。部署后所有工作都在网页完成：导入原始表、触发四阶段计算、查看与下载交付表、报工、余料入库登记、参数与事件流水，均通过统一接口走服务端，不再依赖浏览器本地存储。
 
-后端契约见 `spec/cloud-contract.json`，包含 25 个接口、9 张数据表、4 类角色、下料作业与异常管理两个一级侧边栏网页，以及云函数阶段运行约定。数据层由 `aps_web/cloud.js` 提供：启动时探测后端，能取到登录身份即进入云端模式，所有读写走 `/api`；本地静态演示自动回退到 localStorage，保证离线可看。
+后端契约见 `spec/cloud-contract.json`，包含接口清单（见 `endpoints`）、9 张数据表、4 类角色、下料作业与异常管理两个一级侧边栏网页，以及云函数阶段运行约定。数据层由 `aps_web/cloud.js` 提供：启动时探测后端，能取到登录身份即进入云端模式，所有读写走 `/api`；本地静态演示自动回退到 localStorage，保证离线可看。
 
 | 环节 | 云端行为 |
 |---|---|
@@ -187,7 +187,7 @@ python tools/check_all.py
 
 数据库行级权限用 RLS 以 SQL 显式定义，按车间与角色过滤。阶段运行记录输入文件哈希、spec 版本、参数快照、随机种子、迭代次数与收敛条件、耗时与状态，保证每个数字可追溯。
 
-后端参考实现放在 `server/`，用 Python 标准库 HTTP 服务加 SQLite，实现契约里的 25 个接口与四阶段触发，并把异常管理的登记、导入、编辑、关闭、导出并入同一服务；`server/schema.sql` 是 PostgreSQL 的 RLS 显式定义。本地启动：
+后端参考实现放在 `server/`，用 Python 标准库 HTTP 服务加 SQLite，实现契约里的接口与四阶段触发，并把异常管理的登记、导入、编辑、关闭、导出并入同一服务；`server/schema.sql` 是 PostgreSQL 的 RLS 显式定义。本地启动：
 
 ```
 python -m server --port 8787
@@ -196,6 +196,16 @@ python -m server --port 8787
 网页 `aps_web/index.html` 由该服务同源托管，`/api` 与前端同域。部署到带后端的应用时，把 `server/app.py` 的数据库层换成 PostgreSQL 并保持接口契约不变，即可由内置身份认证注入当前登录用户。云端模式下导入原始表会上传到文件存储，交付表输出页的「执行本阶段」会调用引擎并把结果写入文件存储与阶段运行记录。
 
 本地静态演示与云端部署共用同一套 `spec/` 与六道闸校验，规则口径不因部署形态改变。
+
+### 7.1 可选增强能力（CP-SAT 精确口径 / 余料套料 / 节拍校准）
+
+三项可选能力以「并存新增」方式接入，默认遗传算法排程路径与既有接口保持不变；依赖 `ortools==9.15.6755`（已写入 `requirements.txt`，CI 与 Dockerfile 同步固定版本）。
+
+- 精确排程：`engine/aps_schedule.py` 新增 `caliber='exact'`，由 `engine/aps_schedule_exact.py` 调用 OR-Tools CP-SAT 求解；未安装 OR-Tools、求解异常或超时时自动回退默认 GA 路径，并在结果中标注 `caliber_used='default_fallback'` 与 `fallback_reason`。结果保留既有契约字段（`overtime_total_min / days_used / constraint_fails` 等），另附 `solver_status / solve_time_ms / infeasible_reasons / tray_details`。
+- 余料套料：`engine/remnant_nesting.py` 按 `(d, mat)` 分组对余料库与下料段做 1D-CSP 联合套料，缺 OR-Tools 时给出友好报错。
+- 服务端接口（权限 `cut_run`，权限矩阵见 `aps_web/ui_pro.js`）：`GET /api/calibration?batch=...` 设备节拍校准（α=0.3 指数平滑）；`POST /api/nesting/optimize` 余料套料优化（缺 OR-Tools 返回 503）；`POST /api/reschedule` 异常驱动滚动重排（支持 `plan_date / downtime_windows / time_limit_sec`，满足硬约束时同步明细并重写派工单）。
+- 前端入口：下料作业看板底部「智能排程扩展（可选）」面板提供「节拍校准」「余料套料优化」「异常滚动重排」三个按钮；异常滚动重排弹窗可填停机设备与时间窗、计划日期与求解时间上限。
+- 闸 6 新增 CP-SAT 五场景性质验收（F502 标准、紧交期、多机+换模、停机窗滚动、C7 齐套窗口 5 分钟不可行诊断），由独立不变量复算校验。
 
 四阶段引擎已全部可执行，`python -m engine verify-golden` 会按 F502 只读端面口径严格复现：列准备 O/T/U 各 208 行、DIN 预估 620.0、APS 总切割次数 247 次 / 计算 DIN 620.0、21 个母料组，六道闸 6/6 通过。
 

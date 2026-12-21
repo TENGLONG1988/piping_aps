@@ -10,11 +10,12 @@
 
 用法: python tools/check_properties.py
 """
-import sys, os, time, random, itertools
+import sys, os, io, json, time, random, itertools, tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from engine.cutting_plan import best_plan, best_plan_detail, _seq_load
-from engine import remnant_nesting
+from engine import load_spec, ROOT
+from engine import remnant_nesting, aps_schedule
 
 
 def _bruteforce_min_cuts(segs):
@@ -127,11 +128,79 @@ def test_remnant_nesting():
             % (res['used_remnants'], res['new_steel_saving_pct'], res['mixed_tray_bins']))
 
 
+def _verify_exact_invariants(out, crew_total=7, daily_win=660, shift_min=480, kit_min=480, downtime=None):
+    assert out.get('caliber_used') == 'exact', 'exact not used: %s' % out.get('fallback_reason')
+    assert out['constraints_pass'], 'expected feasible: %s' % out.get('constraint_fails')
+    assigns = out['assigns']
+    assert assigns
+    by_unit = {}
+    for a in assigns:
+        by_unit.setdefault(a['machine'], []).append(a)
+    for uid, items in by_unit.items():
+        items.sort(key=lambda x: x['start'])
+        for i in range(len(items) - 1):
+            assert items[i]['end'] <= items[i + 1]['start'], 'C4 overlap: %s' % uid
+        for dw in (downtime or []):
+            if dw['device'] in (uid, items[0]['device']):
+                for it in items:
+                    assert it['end'] <= dw['start'] or it['start'] >= dw['end'], 'downtime overlap: %s' % uid
+    for a in assigns:
+        d = a['start'] // daily_win
+        assert a['start'] >= d * daily_win and a['end'] <= (d + 1) * daily_win, 'C5 cross-day: %s' % a['raw']
+        exp_ot = max(0, (a['end'] - d * daily_win) - shift_min)
+        assert int(a['overtime_min']) == exp_ot, 'overtime mismatch: %s vs %s' % (a['overtime_min'], exp_ot)
+    max_t = int(out['max_finish_min'])
+    for m in range(0, max_t + 1):
+        c_sum = sum(a['crew'] for a in assigns if a['start'] <= m < a['end'])
+        assert c_sum <= crew_total, 'C6 crew peak violation at %d: %d' % (m, c_sum)
+    assert out['spool_max_wait_min'] <= kit_min, 'C7 violation: %d > %d' % (out['spool_max_wait_min'], kit_min)
+
+
+def test_exact_scheduler():
+    rules = load_spec()
+    ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
+    working = os.path.join(ROOT, 'engine', '_run', 'verify_DIN已计算.xlsx')
+    tray = os.path.join(ROOT, 'F502托盘需求计划.xlsx')
+    with tempfile.TemporaryDirectory() as td:
+        out_a = aps_schedule.main(working, tray, os.path.join(td, 'a.json'),
+                                  rules=rules, ws_spec=ws_spec, caliber='exact', time_limit_sec=3.0)
+        _verify_exact_invariants(out_a)
+        out_b = aps_schedule.main(working, tray, os.path.join(td, 'b.json'),
+                                  rules=rules, ws_spec=ws_spec, caliber='exact',
+                                  plan_date='2026-12-25', time_limit_sec=3.0)
+        _verify_exact_invariants(out_b)
+        assert out_b['weighted_late'] > 0 and out_b['weighted_late_trays'] >= 1, 'tight due not late'
+        ws_multi = json.loads(json.dumps(ws_spec))
+        for d in ws_multi['workshops'][0]['devices']:
+            if d['name'] == '小相贯线切割机':
+                d['vals']['count'] = 2
+                d['vals']['changeover'] = 15
+        out_c = aps_schedule.main(working, tray, os.path.join(td, 'c.json'),
+                                  rules=rules, ws_spec=ws_multi, caliber='exact', time_limit_sec=3.0)
+        _verify_exact_invariants(out_c)
+        dw = [{'device': '小相贯线切割机', 'start': 0, 'end': 240}]
+        out_d = aps_schedule.main(working, tray, os.path.join(td, 'd.json'),
+                                  rules=rules, ws_spec=ws_spec, caliber='exact',
+                                  downtime_windows=dw, previous_assigns=out_a['assigns'],
+                                  time_limit_sec=3.0)
+        _verify_exact_invariants(out_d, downtime=dw)
+        out_e = aps_schedule.main(working, tray, os.path.join(td, 'e.json'),
+                                  rules=rules, ws_spec=ws_spec, caliber='exact',
+                                  kit_window_override=5, time_limit_sec=2.0)
+        assert out_e.get('caliber_used') == 'exact', 'infeasible must stay exact'
+        assert out_e['constraints_pass'] is False, 'C7 conflict must be infeasible'
+        assert any('C7' in r for r in out_e.get('infeasible_reasons', [])), 'missing C7 diag'
+    return ('CP-SAT exact 五场景通过（F502 总等待 %d min，紧交期逾期 %s，多机换模/停机重排/C7 诊断均通过）'
+            % (out_a['spool_total_wait_min'], out_b['weighted_late']))
+
+
 def main():
     m1 = test_cutting_plan_optimality()
     m2 = test_remnant_nesting()
+    m3 = test_exact_scheduler()
     print('OK ', m1)
     print('OK ', m2)
+    print('OK ', m3)
     return 0
 
 

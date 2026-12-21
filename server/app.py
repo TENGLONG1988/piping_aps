@@ -25,7 +25,7 @@ STORAGE = DATA_DIR
 DB_PATH = os.path.join(STORAGE, 'aps.db')
 sys.path.insert(0, ROOT)
 
-from engine import column_prep, din_calc, aps_schedule, worker_sheet, load_spec, xls_compat
+from engine import column_prep, din_calc, aps_schedule, worker_sheet, remnant_nesting, load_spec, xls_compat
 from engine import __main__ as engine_main
 from server import exc
 from server import auth
@@ -94,6 +94,8 @@ CUT_WRITE_PERM = {
     '/api/params': 'cut_params',
     '/api/batches': 'cut_params',
     '/api/batches/archive': 'cut_params',
+    '/api/reschedule': 'cut_run',
+    '/api/nesting/optimize': 'cut_run',
 }
 
 # 计划管理写接口 → 权限类目
@@ -2079,6 +2081,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == '/api/deliverables':
                 stage = (q.get('stage') or [''])[0]
                 return self.send_json(self.deliverables(batch, stage))
+            if p == '/api/calibration':
+                return self.send_json(self.api_calibration(c, batch))
             if p == '/api/deliverables/zip':
                 if not self.sess_user(c):
                     return self.send_json({'ok': False, 'error': '请先登录后打包下载交付文件'}, 401)
@@ -2382,6 +2386,10 @@ pvalue=excluded.pvalue,operator=excluded.operator,updated_at=excluded.updated_at
                 return self.run_stage(c, batch, b.get('stage'), who, opts=b)
             if p == '/api/run-all':
                 return self.run_all_stages(c, batch, who, opts=b)
+            if p == '/api/reschedule':
+                return self.api_reschedule(c, batch, b, who, user)
+            if p == '/api/nesting/optimize':
+                return self.api_nesting_optimize(c, batch, b, who)
             return self.send_json({'error': '未知接口 ' + p}, 404)
         except Exception as e:
             traceback.print_exc()
@@ -2493,6 +2501,165 @@ seed,generations,stop_cond,result,status,duration_ms,created_at) VALUES(?,?,?,?,
             log_event(c, batch, '执行', stage + ' 阶段失败：' + str(e), who)
             c.commit()
             return 500, {'error': str(e)}
+
+    def api_calibration(self, c, batch):
+        """实测节拍自校准：聚合已报工实际起止与理论产能，输出指数平滑校准建议。"""
+        ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
+        devs = {d['name']: d['vals']['rate'] for d in ws_spec['workshops'][0]['devices']}
+        reps = rows_of(c, 'SELECT * FROM reports WHERE batch=?', (batch,))
+        drows = rows_of(c, 'SELECT * FROM detail_rows WHERE batch=?', (batch,))
+        row_map = {('%s|%s|%s' % (r.get('device'), r.get('raw_no'), r.get('cut_no'))): r for r in drows}
+
+        def to_min(s):
+            if not s or ':' not in str(s):
+                return None
+            parts = str(s).strip().split()[-1].split(':')
+            try:
+                return int(parts[0]) * 60 + int(parts[1])
+            except (ValueError, IndexError):
+                return None
+
+        by_dev = {}
+        for rep in reps:
+            t1, t2 = to_min(rep.get('actual_start')), to_min(rep.get('actual_end'))
+            if t1 is None or t2 is None or t2 <= t1:
+                continue
+            rkey = str(rep.get('rkey') or '')
+            dr = row_map.get(rkey)
+            dev = (dr.get('device') if dr else (rkey.split('|')[0] or '未知设备'))
+            base_dev = str(dev).split('#')[0]
+            obs = by_dev.setdefault(base_dev, {'samples': 0, 'total_min': 0, 'est_din': 0.0})
+            obs['samples'] += 1
+            obs['total_min'] += (t2 - t1)
+            est = 2.0
+            if dr:
+                try:
+                    est = float(dr.get('d') or 2.0)
+                except (TypeError, ValueError):
+                    est = 2.0
+            obs['est_din'] += est
+
+        alpha = 0.3
+        items = []
+        for dev, theo_rate in devs.items():
+            obs = by_dev.get(dev)
+            if obs and obs['total_min'] > 0:
+                actual_8h = round(obs['est_din'] / (obs['total_min'] / 480.0), 1)
+                smoothed = round((1 - alpha) * theo_rate + alpha * actual_8h, 1)
+                drift_pct = round(100.0 * (actual_8h - theo_rate) / theo_rate, 1) if theo_rate else 0.0
+            else:
+                actual_8h, smoothed, drift_pct = None, theo_rate, 0.0
+            items.append({
+                'device': dev, 'theoretical_8h_din': theo_rate,
+                'observed_samples': obs['samples'] if obs else 0,
+                'observed_8h_din': actual_8h, 'recommended_8h_din': smoothed,
+                'drift_pct': drift_pct,
+            })
+        return {'ok': True, 'batch': batch, 'alpha': alpha, 'devices': items}
+
+    def api_nesting_optimize(self, c, batch, b, who):
+        """余料库闭环 1D-CSP 联合套料优化接口（可选能力，缺 OR-Tools 时友好报错）。"""
+        t0 = time.time()
+        segs = b.get('segments') or []
+        rems = b.get('remnants')
+        if rems is None:
+            db_rems = rows_of(c, 'SELECT * FROM remnants WHERE batch=?', (batch,))
+            rems = [{'id': r.get('remnant_no') or r.get('rkey'),
+                     'len_mm': float(r.get('remnant_len') or 0),
+                     'd': float(b.get('default_d') or 3),
+                     'mat': str(b.get('default_mat') or 'Smls')}
+                    for r in db_rems if float(r.get('remnant_len') or 0) >= 500]
+        try:
+            res = remnant_nesting.optimize_batch(
+                segs, remnants_all=rems,
+                stock_length_mm=float(b.get('stock_length_mm') or 6000),
+                kerf_mm=float(b.get('kerf_mm') or 3),
+                min_reusable_mm=float(b.get('min_reusable_mm') or 500),
+                tray_mix_penalty=float(b.get('tray_mix_penalty') or 500),
+                time_limit_sec=float(b.get('time_limit_sec') or 3.0))
+        except RuntimeError as e:
+            return self.send_json({'ok': False, 'error': str(e)}, 503)
+        dur = int((time.time() - t0) * 1000)
+        log_event(c, batch, '余料套料', '1D-CSP 联合套料完成，节省新钢材 %.1f%% (%d ms)' %
+                  (res.get('new_steel_saving_pct', 0), dur), who)
+        c.commit()
+        res['duration_ms'] = dur
+        return self.send_json(res)
+
+    def api_reschedule(self, c, batch, b, who, user=None):
+        """异常驱动的 Rolling Horizon 滚动重排（caliber='exact'，缺 OR-Tools/超时自动回退默认路径）。"""
+        lk = _batch_lock(batch)
+        if not lk.acquire(blocking=False):
+            return self.send_json({'error': '批次「%s」正在执行计算，请稍后重试' % batch}, 409)
+        t0 = time.time()
+        try:
+            base_rules = load_spec()
+            base_ws = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
+            rules, ws_spec, ws_obj, _ = _apply_workshop_params(c, batch, base_rules, base_ws)
+            imp = os.path.join(STORAGE, 'imports', batch)
+            work = os.path.join(STORAGE, 'work', batch)
+            os.makedirs(work, exist_ok=True)
+            tray, tray_err = _resolve_import_file(c, batch, imp, 'tray', work=work)
+            if tray_err:
+                return self.send_json({'error': tray_err}, 400)
+            src = os.path.join(work, 'DIN已计算.xlsx')
+            if not os.path.isfile(src):
+                if batch == 'F502-J001':
+                    local = os.path.join(imp, 'F502套料清单J001_DIN已计算_直切口径.xlsx')
+                    src = local if os.path.isfile(local) else os.path.join(
+                        ROOT, 'F502套料清单J001_DIN已计算_直切口径.xlsx')
+                else:
+                    return self.send_json({'error': '请先执行 DIN 核算（din-calc）阶段'}, 400)
+            dst = os.path.join(work, 'aps_result.json')
+            prev_assigns = None
+            if os.path.isfile(dst):
+                try:
+                    prev_assigns = json.load(io.open(dst, encoding='utf-8')).get('assigns')
+                except Exception:
+                    prev_assigns = None
+            downtime = b.get('downtime_windows') or []
+            frozen = _completed_raws_of_batch(c, batch) if b.get('freeze_completed') else None
+            out = aps_schedule.main(
+                src, tray, dst, rules=rules, ws_spec=ws_spec, workshop=ws_obj, batch_name=batch,
+                frozen_raws=frozen, caliber='exact', plan_date=b.get('plan_date'),
+                downtime_windows=downtime, previous_assigns=prev_assigns,
+                time_limit_sec=float(b.get('time_limit_sec') or 3.0))
+
+            dur = int((time.time() - t0) * 1000)
+            detail_synced = 0
+            if out.get('constraints_pass'):
+                _, detail_synced = _sync_detail_rows(c, batch, dst, rules)
+                aps_xlsx = os.path.join(work, 'APS排程复核底稿.xlsx')
+                aps_schedule.write_aps_workbook(out, aps_xlsx, rules)
+            log_event(c, batch, '滚动重排', 'CP-SAT 滚动重排(%s/%s)，停机窗 %d 个，耗时 %d ms' %
+                      (out.get('caliber_used'), out.get('solver_status') or '-', len(downtime), dur), who)
+            c.commit()
+            reasons = out.get('infeasible_reasons') or []
+            if not reasons and out.get('constraint_fails'):
+                for k, v in out['constraint_fails'].items():
+                    for x in (v if isinstance(v, list) else [v]):
+                        reasons.append('%s: %s' % (k, x))
+            tray_late = {td['tray']: td.get('late_min', 0) for td in (out.get('tray_details') or [])}
+            return self.send_json({
+                'ok': bool(out.get('constraints_pass')),
+                'batch': batch,
+                'caliber': out.get('caliber'), 'caliber_used': out.get('caliber_used'),
+                'fallback_reason': out.get('fallback_reason'),
+                'solver_status': out.get('solver_status'),
+                'constraints_pass': out.get('constraints_pass'),
+                'constraint_fails': out.get('constraint_fails') or {},
+                'infeasible_reasons': reasons,
+                'max_finish': out.get('max_finish'),
+                'days_used': out.get('days_used'),
+                'overtime_total_min': out.get('overtime_total_min'),
+                'spool_total_wait_min': out.get('spool_total_wait_min'),
+                'tray_kit': out.get('tray_kit'),
+                'tray_late_min': tray_late,
+                'detail_synced': detail_synced,
+                'duration_ms': dur,
+            })
+        finally:
+            lk.release()
 
     def run_stage(self, c, batch, stage, who, opts=None):
         if stage not in STAGES:

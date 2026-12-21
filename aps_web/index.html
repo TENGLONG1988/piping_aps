@@ -221,6 +221,21 @@
           <div id="progressPanel"></div>
         </div>
       </div>
+
+      <div class="panel" id="panelAdvanced">
+        <div class="panel-head">
+          <h2>智能排程扩展（可选）</h2>
+          <span class="panel-note" id="advBatchNote">CP-SAT 精确重排 / 余料套料优化 / 节拍校准 · 需「执行排程」权限</span>
+        </div>
+        <div class="panel-body">
+          <div class="exc-toolbar" style="flex-wrap:wrap;gap:8px">
+            <button class="btn" id="btnCalib" type="button">节拍校准</button>
+            <button class="btn" id="btnNestOpt" type="button">余料套料优化</button>
+            <button class="btn btn-primary" id="excBtnReschedule" type="button">⚡ 异常滚动重排</button>
+          </div>
+          <div id="advOutput" class="panel-note" style="margin-top:10px;line-height:1.8"></div>
+        </div>
+      </div>
     </section>
 
     <section class="view" id="view-import">

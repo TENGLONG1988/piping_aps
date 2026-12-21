@@ -414,6 +414,10 @@ window.UI_PRO = (function () {
     { id: 'btnArchiveBatch', perm: 'cut_params', keepHidden: true },
     { id: 'paramEdit', perm: 'cut_params' },
     { id: 'btnRunAllStages', perm: 'cut_run' },
+    // 智能排程扩展（可选能力）：节拍校准 / 余料套料 / 异常滚动重排
+    { id: 'btnCalib', perm: 'cut_run' },
+    { id: 'btnNestOpt', perm: 'cut_run' },
+    { id: 'excBtnReschedule', perm: 'cut_run' },
     { id: 'chkScanAutoDone', perm: 'cut_report' }
   ];
 

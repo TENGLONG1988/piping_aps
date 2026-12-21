@@ -57,11 +57,14 @@ def load_rows(path, rules):
         if g is not None and cur_no is not None:
             qty = _parse_qty(ws.cell(row=r, column=cJ).value) if expand_qty else 1
             for inst_idx in range(qty):
+                row_d = ws.cell(row=r, column=cO).value
+                if row_d is None:
+                    row_d = raws[cur_no]['d']
                 raws[cur_no]['rows'].append({
                     'row': r, 'inst_idx': inst_idx + 1, 'qty': qty,
                     'g': str(g), 'h': str(ws.cell(row=r, column=cH).value),
                     'len': ws.cell(row=r, column=cI).value,
-                    'd': ws.cell(row=r, column=cO).value,
+                    'd': row_d,
                     'p': ws.cell(row=r, column=cP).value if inst_idx == 0 else 0,
                     'tray': ws.cell(row=r, column=cT).value,
                     'seq': ws.cell(row=r, column=cU).value})
@@ -399,7 +402,8 @@ def evaluate(order, device_of, raws, rules, ws_spec, ranks, workshop=None, tray_
 
 
 def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, batch_name=None,
-         frozen_raws=None):
+         frozen_raws=None, caliber=None, plan_date=None, downtime_windows=None,
+         previous_assigns=None, time_limit_sec=5.0, kit_window_override=None):
     rules = rules or load_spec()
     if ws_spec is None:
         ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
@@ -424,6 +428,26 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
         if not device_candidates(raw['d'], rules, ws_spec, ws):
             raise ValueError('母料 %s（d=%s）无可用适配设备，请检查车间设备台账与开机台数' % (no, raw['d']))
     ids = list(raws.keys())
+    exact_fallback = None
+    if caliber == 'exact':
+        try:
+            from . import aps_schedule_exact as _exact
+            ex_out, fb_reason = _exact.build_exact_output(
+                raws, rules, ws, tray_demand, ranks, tray_weights(ranks),
+                batch_name, working, frozen_applied, plan_date=plan_date,
+                downtime_windows=downtime_windows, previous_assigns=previous_assigns,
+                time_limit_sec=time_limit_sec, kit_window_override=kit_window_override)
+        except Exception as e:
+            ex_out, fb_reason = None, 'exact path error: %s' % e
+        if ex_out is not None:
+            os.makedirs(os.path.dirname(result_path) or '.', exist_ok=True)
+            io.open(result_path, 'w', encoding='utf-8').write(
+                json.dumps(ex_out, ensure_ascii=False, indent=2))
+            print('SOLVER', ex_out.get('engine'), ex_out.get('solver_status'),
+                  'PASS', ex_out.get('constraints_pass'), 'CALIBER', ex_out.get('caliber_used'))
+            print('RESULT', result_path)
+            return ex_out
+        exact_fallback = fb_reason or 'exact unavailable'
     solver = rules['aps']['solver']
     daily_win = int(rules['aps']['calendar']['daily_window_min'])
     rng = random.Random(20261209)
@@ -526,6 +550,11 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
         'frozen_count': len(frozen_applied),
         'input_sha': sha_file(working),
     }
+    if caliber == 'exact':
+        out['caliber'] = 'exact'
+        out['caliber_used'] = 'default_fallback'
+        out['fallback_reason'] = exact_fallback or ''
+        print('CALIBER_FALLBACK', out['fallback_reason'])
     os.makedirs(os.path.dirname(result_path) or '.', exist_ok=True)
     io.open(result_path, 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=2))
     print('GEN', gen, 'STOP', out['stop'])
