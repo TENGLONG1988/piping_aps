@@ -92,8 +92,33 @@ const EXC = (function () {
   }
 
   /* ---------- 页签切换 ---------- */
+  let _curSettingsTab = 'biz';
+  function openSettingsTab(tab) {
+    const canUsers = perm('users');
+    let t = (tab === 'workshops' || tab === 'auth') ? (canUsers ? tab : 'biz') : 'biz';
+    _curSettingsTab = t;
+    const tw = $('setTabWorkshops'); if (tw) tw.style.display = canUsers ? '' : 'none';
+    const ta = $('setTabAuth'); if (ta) ta.style.display = canUsers ? '' : 'none';
+    document.querySelectorAll('#settingsTabs .set-tab').forEach(b => {
+      b.classList.toggle('active', b.dataset.setTab === t);
+    });
+    document.querySelectorAll('#app-rules .set-pane').forEach(p => {
+      p.classList.toggle('active', p.dataset.setPane === t);
+    });
+    if (t === 'biz') {
+      if (!ST.cloud) init().then(() => renderRules());
+      else renderRules();
+    } else if (t === 'auth' || t === 'workshops') {
+      if (canUsers) renderAdminPanel();
+    }
+  }
   function switchPage(page) {
-    if (page === 'perms' && !perm('users')) { toast('无「用户管理」权限', true); return; }
+    if (page === 'perms') {
+      if (!perm('users')) { toast('无「用户管理」权限', true); return; }
+      switchPage('rules');
+      openSettingsTab('auth');
+      return;
+    }
     // 一级节点高亮，只展开当前网页的二级条目
     document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === page));
     document.querySelectorAll('.tree-l2').forEach(g => g.classList.toggle('active', g.dataset.owner === page));
@@ -104,11 +129,9 @@ const EXC = (function () {
     if (page === 'exception') { init(); startTimer(); }
     else stopTimer();
     if (page === 'rules') {
-      if (!ST.cloud) init().then(() => renderRules());
-      else renderRules();
+      openSettingsTab(_curSettingsTab);
     }
     if (page === 'plan' && typeof PLAN !== 'undefined' && PLAN.init) PLAN.init();
-    if (page === 'perms') renderAdminPanel();
     if (page === 'todo') {
       document.querySelectorAll('#app-todo .view').forEach(s => s.classList.add('active'));
       if (window.TODO) TODO.enter();
@@ -154,7 +177,9 @@ const EXC = (function () {
       on('siteBtnLogin', () => openAuth(false));
     }
     // 权限管理一级入口按 users 权限显隐
-    document.querySelectorAll('.tree-l1[data-page="perms"]').forEach(n => n.style.display = perm('users') ? '' : 'none');
+    document.querySelectorAll('.tree-l1[data-page="perms"]').forEach(n => n.style.display = 'none');
+    const _tw = $('setTabWorkshops'); if (_tw) _tw.style.display = perm('users') ? '' : 'none';
+    const _ta = $('setTabAuth'); if (_ta) _ta.style.display = perm('users') ? '' : 'none';
     // 待办入口只对登录用户显示（游客没有待办）
     document.querySelectorAll('.tree-l1[data-page="todo"]').forEach(n => n.style.display = ST.user ? '' : 'none');
     renderPendingBadge();
@@ -169,9 +194,11 @@ const EXC = (function () {
       const j = await fetch('/api/auth/users');
       if (j.ok) pend = ((await j.json()).rows || []).filter(u => u.role === 'pending').length;
     } catch (e) { return; }
+    const tabB = $('setTabPendBadge');
+    if (tabB) { tabB.textContent = String(pend); tabB.style.display = pend ? '' : 'none'; }
     if (!pend) { el.innerHTML = ''; return; }
     el.innerHTML = '<button class="chip chip-pending" id="pendBtn" title="有新的注册申请待审批">' + pend + ' 个注册待审批</button>';
-    on('pendBtn', () => { switchPage('perms'); });
+    on('pendBtn', () => { switchPage('rules'); openSettingsTab('auth'); });
   }
   async function bootAuth() {
     // 页面加载即取登录态：登录/注册在顶部右侧，对全站生效，不限于异常管理页
@@ -561,15 +588,17 @@ const EXC = (function () {
           : '没有待审批账号。') +
         '姓名直接在表格里改（回车保存、Esc 放弃）：姓名是待办归属的唯一依据，改名会同步迁移该账号名下的「异常工程师」与「计划工程师」；提出人属历史记录不改。姓名不可与其他账号重复。' + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th>邮箱</th><th style="width:150px">姓名（可直接改）</th><th style="width:130px">角色</th><th>修改权限（点「权限」逐项勾选）</th><th style="width:150px">操作</th><th>注册时间</th></tr></thead><tbody>' +
-        rows.map(u => '<tr' + (u.role === 'pending' ? ' style="background:#FFF7E8"' : '') + '><td>' + esc(u.email) + '</td>' +
+        rows.map(u => '<tr' + (u.role === 'pending' ? ' class="auth-row-pending"' : '') + '><td>' + esc(u.email) + '</td>' +
           '<td><input class="nameEdit" data-email="' + esc(u.email) + '" data-old="' + esc(u.name || '') +
           '" value="' + esc(u.name || '') + '" maxlength="20" title="改完按回车保存（Esc 放弃）"></td>' +
           '<td><select data-email="' + esc(u.email) + '" class="roleSel">' +
           ['pending','editor','viewer','admin'].map(r => '<option' + (u.role === r ? ' selected' : '') + ' value="' + r + '">' + ROLE_NAMES[r] + '</option>').join('') +
           '</select></td>' +
           '<td style="font-size:12px;color:var(--ink-2)">' + esc(permSum(u)) + '</td>' +
-          '<td>' + (u.role === 'pending'
-            ? '<button class="btn btn-primary" data-approve="' + esc(u.email) + '">批准</button>' : '') +
+          '<td style="white-space:nowrap">' + (u.role === 'pending'
+            ? '<button class="btn btn-primary" data-approve="' + esc(u.email) + '">批准</button>' +
+              '<button class="btn btn-danger-ghost" data-reject="' + esc(u.email) + '">拒绝</button> '
+            : '') +
           '<button class="btn" data-permsbtn="' + esc(u.email) + '" data-permshave=\'' + esc(JSON.stringify(u.perms || {})) + '\'>权限</button></td>' +
           '<td>' + esc(u.created_at) + '</td></tr>').join('') +
         '</tbody></table></div><div id="authMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>'
@@ -616,6 +645,15 @@ const EXC = (function () {
         await reloadAdminPanel('已批准 ' + btn.dataset.approve + ' 为编辑');
       } catch (e) { $('authMsg').textContent = '批准失败：' + e.message; toast('批准失败', true); }
     }));
+    el.querySelectorAll('button[data-reject]').forEach(btn => btn.addEventListener('click', async () => {
+      const email = btn.dataset.reject;
+      if (!confirm('确认拒绝并删除待审批账号「' + email + '」？删除后对方需重新注册。')) return;
+      try {
+        await authApi('reject', {email});
+        toast('已拒绝 ' + email);
+        await reloadAdminPanel('已拒绝并删除待审批账号 ' + email);
+      } catch (e) { $('authMsg').textContent = '拒绝失败：' + e.message; toast('拒绝失败：' + e.message, true); }
+    }));
     el.querySelectorAll('select.roleSel').forEach(sel => sel.addEventListener('change', async () => {
       try {
         await authApi('role', {email: sel.dataset.email, role: sel.value});
@@ -630,32 +668,118 @@ const EXC = (function () {
   async function renderTvWorkshopsAdmin(userRows) {
     const el = $('tvWorkshopsAdmin'); if (!el) return;
     if (!perm('users')) { el.innerHTML = ''; return; }
-    let workshops = [], updatedAt = null, updatedBy = null;
+    let workshops = [], updatedAt = null, updatedBy = null, projList = [];
     try {
-      const r = await fetch('/api/tv/workshops', { credentials: 'same-origin', cache: 'no-store' });
-      const j = r.ok ? await r.json() : null;
+      const [r, pr] = await Promise.all([
+        fetch('/api/tv/workshops', { credentials: 'same-origin', cache: 'no-store' }),
+        fetch('/api/home/overview', { credentials: 'same-origin', cache: 'no-store' }).catch(() => null),
+      ]);
+      const j = r && r.ok ? await r.json() : null;
       if (j && j.ok && Array.isArray(j.workshops)) {
-        workshops = j.workshops;
+        workshops = j.workshops.map(w => Object.assign({}, w, {
+          engineer_stages: (w.engineer_stages && typeof w.engineer_stages === 'object') ? Object.assign({}, w.engineer_stages) : {},
+          foremen: Array.isArray(w.foremen) ? w.foremen.map(f => Object.assign({}, f)) : [],
+        }));
         updatedAt = j.updated_at || null;
         updatedBy = j.updated_by || null;
+      }
+      if (pr && pr.ok) {
+        const pj = await pr.json();
+        const ps = (pj && pj.meta && Array.isArray(pj.meta.projects)) ? pj.meta.projects : [];
+        projList = ps.map(p => (p && p.project_no ? String(p.project_no).trim() : '')).filter(Boolean);
       }
     } catch (e) { /* 忽略 */ }
 
     const userNames = (userRows || []).map(u => (u.name || '').trim()).filter(Boolean);
-    const dlHtml = '<datalist id="tvWsUserNames">' +
-      Array.from(new Set(userNames)).map(n => '<option value="' + esc(n) + '"></option>').join('') +
-      '</datalist>';
+    const allStagePresets = ['领料～组对', '焊前～焊后', '试压～交接'];
+    const dlHtml =
+      '<datalist id="tvWsUserNames">' + Array.from(new Set(userNames)).map(n => '<option value="' + esc(n) + '"></option>').join('') + '</datalist>' +
+      '<datalist id="tvWsProjList">' + Array.from(new Set(projList)).map(p => '<option value="' + esc(p) + '"></option>').join('') + '</datalist>' +
+      '<datalist id="tvWsStageList">' + allStagePresets.map(s => '<option value="' + esc(s) + '"></option>').join('') + '</datalist>';
+
+    const readWorkshops = () => {
+      const trs = Array.from(el.querySelectorAll('#tvWsTbody tr'));
+      const stageMapByWs = {};
+      el.querySelectorAll('#tvStageGrid input[data-st-ws]').forEach(inp => {
+        const widx = Number(inp.dataset.stWs);
+        const eng = inp.dataset.stEng;
+        const val = (inp.value || '').trim();
+        if (!stageMapByWs[widx]) stageMapByWs[widx] = {};
+        if (val) stageMapByWs[widx][eng] = val;
+      });
+      const fmByWs = {};
+      el.querySelectorAll('#tvFmTbody tr').forEach(tr => {
+        const wid = (tr.querySelector('.tvFmWs').value || '').trim().toLowerCase();
+        const pno = (tr.querySelector('.tvFmProj').value || '').trim();
+        const eng = (tr.querySelector('.tvFmEng').value || '').trim();
+        const fname = (tr.querySelector('.tvFmName').value || '').trim();
+        if (!wid) return;
+        if (!fmByWs[wid]) fmByWs[wid] = [];
+        if (pno || eng || fname) {
+          fmByWs[wid].push({ project_no: pno, engineer: eng, foreman: fname });
+        }
+      });
+      return trs.map((tr, idx) => {
+        const wid = (tr.querySelector('.tvWsId').value || '').trim().toLowerCase();
+        const engs = (tr.querySelector('.tvWsEng').value || '').split(/[，,、;；\n]+/).map(s => s.trim()).filter(Boolean);
+        return {
+          id: wid,
+          name: (tr.querySelector('.tvWsName').value || '').trim(),
+          short: (tr.querySelector('.tvWsShort').value || '').trim(),
+          supervisor: (tr.querySelector('.tvWsSup').value || '').trim(),
+          engineers: engs,
+          engineer_stages: stageMapByWs[idx] || (workshops[idx] && workshops[idx].engineer_stages) || {},
+          foremen: fmByWs[wid] || [],
+        };
+      });
+    };
 
     const draw = () => {
       const metaTip = updatedAt
         ? ('最近更新：' + esc(updatedAt) + (updatedBy ? (' · ' + esc(updatedBy)) : ''))
-        : '尚未在服务端保存花名册（当前为空模板），填写后点击「保存花名册」立即对电视大屏生效。';
-      el.innerHTML = dlHtml +
+        : '尚未在服务端保存花名册（当前为空模板），填写后点击「保存全部配置」立即对电视大屏生效。';
+
+      const stageItems = [];
+      workshops.forEach((w, widx) => {
+        const engs = Array.isArray(w.engineers) ? w.engineers : [];
+        const stMap = w.engineer_stages || {};
+        engs.forEach(eng => {
+          stageItems.push(
+            '<div style="display:flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--surface)">' +
+              '<span style="font-size:12px;color:var(--ink-2)">' + esc(w.short || w.name || w.id || ('车间' + (widx + 1))) + '</span>' +
+              '<strong style="font-size:12px">' + esc(eng) + '</strong>' +
+              '<input class="nameEdit" style="width:120px" list="tvWsStageList" data-st-ws="' + widx + '" data-st-eng="' + esc(eng) + '" value="' + esc(stMap[eng] || '') + '" placeholder="领料～组对" maxlength="30">' +
+            '</div>'
+          );
+        });
+      });
+
+      const allFmRows = [];
+      workshops.forEach(w => {
+        const stMap = w.engineer_stages || {};
+        (Array.isArray(w.foremen) ? w.foremen : []).forEach(f => {
+          allFmRows.push({
+            wid: w.id || '',
+            project_no: f.project_no || '',
+            engineer: f.engineer || '',
+            stage: stMap[f.engineer] || '',
+            foreman: f.foreman || '',
+          });
+        });
+      });
+
+      const wsOptions = workshops.map(w =>
+        '<option value="' + esc(w.id || '') + '">' + esc(w.short || w.name || w.id || '') + '</option>'
+      ).join('');
+      const allEngNames = Array.from(new Set(workshops.flatMap(w => w.engineers || [])));
+      const engDl = '<datalist id="tvWsEngNames">' + allEngNames.map(n => '<option value="' + esc(n) + '"></option>').join('') + '</datalist>';
+
+      el.innerHTML = dlHtml + engDl +
         '<div class="lead" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
           '<span>' + metaTip + ' 工程师姓名用逗号或顿号分隔；大屏直达链接为 <code>/tv.html?workshop=标识&amp;kiosk=1</code>。</span>' +
           '<span style="display:flex;gap:8px">' +
             '<button type="button" class="btn" id="tvWsAddBtn">+ 新增车间</button>' +
-            '<button type="button" class="btn btn-primary" id="tvWsSaveBtn">保存花名册</button>' +
+            '<button type="button" class="btn btn-primary" id="tvWsSaveBtn">保存全部配置</button>' +
           '</span>' +
         '</div>' +
         '<div class="table-wrap"><table><thead><tr>' +
@@ -679,32 +803,92 @@ const EXC = (function () {
             '</td>' +
           '</tr>'
         ).join('') +
-        '</tbody></table></div><div id="tvWsMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>';
-
-      const readRows = () => Array.from(el.querySelectorAll('#tvWsTbody tr')).map(tr => ({
-        id: (tr.querySelector('.tvWsId').value || '').trim().toLowerCase(),
-        name: (tr.querySelector('.tvWsName').value || '').trim(),
-        short: (tr.querySelector('.tvWsShort').value || '').trim(),
-        supervisor: (tr.querySelector('.tvWsSup').value || '').trim(),
-        engineers: (tr.querySelector('.tvWsEng').value || '').split(/[，,、;；\n]+/).map(s => s.trim()).filter(Boolean),
-      }));
+        '</tbody></table></div>' +
+        '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">' +
+          '<div style="font-size:13px;font-weight:600;margin-bottom:6px">工程师负责工序（跨项目固定一段工序）</div>' +
+          (stageItems.length
+            ? '<div id="tvStageGrid" style="display:flex;flex-wrap:wrap;gap:8px">' + stageItems.join('') + '</div>'
+            : '<div style="font-size:12px;color:var(--ink-2)">先在上方填写车间与工程师并点「新增/保存」，这里会列出对应工序输入框。</div>') +
+        '</div>' +
+        '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">' +
+            '<div><span style="font-size:13px;font-weight:600">项目班长配置</span> <span style="font-size:12px;color:var(--ink-2)">以（项目号 + 工程师）为定位键，重复组合保存时自动覆盖更新</span></div>' +
+            '<button type="button" class="btn" id="tvFmAddBtn">+ 新增班长映射</button>' +
+          '</div>' +
+          '<div class="table-wrap"><table><thead><tr>' +
+            '<th style="width:120px">车间</th>' +
+            '<th style="width:150px">项目号（定位键）</th>' +
+            '<th style="width:130px">工程师（定位键）</th>' +
+            '<th style="width:120px">负责工序</th>' +
+            '<th style="width:130px">班长</th>' +
+            '<th style="width:80px">操作</th>' +
+          '</tr></thead><tbody id="tvFmTbody">' +
+          allFmRows.map((row, idx) =>
+            '<tr data-fm-idx="' + idx + '">' +
+              '<td><select class="nameEdit tvFmWs" style="width:100%">' +
+                workshops.map(w => '<option value="' + esc(w.id || '') + '"' + (w.id === row.wid ? ' selected' : '') + '>' + esc(w.short || w.name || w.id || '') + '</option>').join('') +
+              '</select></td>' +
+              '<td><input class="nameEdit tvFmProj" list="tvWsProjList" value="' + esc(row.project_no) + '" placeholder="项目号" maxlength="40"></td>' +
+              '<td><input class="nameEdit tvFmEng" list="tvWsEngNames" value="' + esc(row.engineer) + '" placeholder="工程师姓名" maxlength="20"></td>' +
+              '<td class="tvFmStage" style="font-size:12px;color:var(--ink-2)">' + esc(row.stage || '—') + '</td>' +
+              '<td><input class="nameEdit tvFmName" list="tvWsUserNames" value="' + esc(row.foreman) + '" placeholder="班长姓名" maxlength="20"></td>' +
+              '<td><button type="button" class="btn" data-fm-del="' + idx + '">删除</button></td>' +
+            '</tr>'
+          ).join('') +
+          '</tbody></table></div>' +
+        '</div>' +
+        '<div id="tvWsMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>';
 
       const addBtn = $('tvWsAddBtn');
       if (addBtn) addBtn.onclick = () => {
-        workshops = readRows();
-        workshops.push({ id: '', name: '', short: '', supervisor: '', engineers: [] });
+        workshops = readWorkshops();
+        workshops.push({ id: '', name: '', short: '', supervisor: '', engineers: [], engineer_stages: {}, foremen: [] });
         draw();
       };
       el.querySelectorAll('button[data-ws-del]').forEach(btn => {
         btn.onclick = () => {
-          workshops = readRows();
+          workshops = readWorkshops();
           workshops.splice(Number(btn.dataset.wsDel), 1);
           draw();
         };
       });
+      const fmAddBtn = $('tvFmAddBtn');
+      if (fmAddBtn) fmAddBtn.onclick = () => {
+        workshops = readWorkshops();
+        if (!workshops.length || !workshops[0].id) {
+          toast('请先填写车间标识后再新增班长映射', true);
+          return;
+        }
+        workshops[0].foremen = workshops[0].foremen || [];
+        workshops[0].foremen.push({ project_no: '', engineer: '', foreman: '' });
+        draw();
+      };
+      el.querySelectorAll('button[data-fm-del]').forEach(btn => {
+        btn.onclick = () => {
+          const tr = btn.closest('tr');
+          if (tr) tr.remove();
+          workshops = readWorkshops();
+        };
+      });
+      el.querySelectorAll('.tvFmEng').forEach(inp => {
+        inp.addEventListener('change', () => {
+          const tr = inp.closest('tr');
+          if (!tr) return;
+          const wid = (tr.querySelector('.tvFmWs').value || '').trim().toLowerCase();
+          const eng = (inp.value || '').trim();
+          const w = workshops.find(x => (x.id || '').toLowerCase() === wid);
+          const td = tr.querySelector('.tvFmStage');
+          if (td) td.textContent = (w && w.engineer_stages && w.engineer_stages[eng]) || '—';
+        });
+      });
+
       const saveBtn = $('tvWsSaveBtn');
       if (saveBtn) saveBtn.onclick = async () => {
-        const payload = readRows();
+        const payload = readWorkshops();
+        // 保存前过滤掉未填完整的班长空行，服务端会按 (project_no, engineer) 自动去重覆盖
+        payload.forEach(w => {
+          w.foremen = (w.foremen || []).filter(f => f.project_no && f.engineer && f.foreman);
+        });
         saveBtn.disabled = true;
         try {
           const r = await fetch('/api/tv/workshops', {
@@ -715,13 +899,17 @@ const EXC = (function () {
           });
           const j = await r.json();
           if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
-          workshops = j.workshops || payload;
+          workshops = (j.workshops || payload).map(w => Object.assign({}, w, {
+            engineer_stages: (w.engineer_stages && typeof w.engineer_stages === 'object') ? Object.assign({}, w.engineer_stages) : {},
+            foremen: Array.isArray(w.foremen) ? w.foremen.map(f => Object.assign({}, f)) : [],
+          }));
           updatedAt = j.updated_at || null;
           updatedBy = j.updated_by || null;
-          toast('车间大屏花名册已保存');
+          toast('车间花名册与班长配置已保存');
           draw();
           const m = $('tvWsMsg');
-          if (m) m.textContent = '已保存 ' + workshops.length + ' 个车间配置，电视大屏将在下一次轮询（30 秒内）自动更新。';
+          const fmCnt = workshops.reduce((s, w) => s + (w.foremen || []).length, 0);
+          if (m) m.textContent = '已保存 ' + workshops.length + ' 个车间、' + fmCnt + ' 条项目班长映射，电视大屏将在 30 秒内自动更新。';
         } catch (e) {
           saveBtn.disabled = false;
           const m = $('tvWsMsg');
@@ -838,7 +1026,7 @@ const EXC = (function () {
       html += '<h3 style="margin:24px 0 8px">分类填写规范（异常大类 → 允许的异常小类）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系管理员在此添加；管段号+工程师组合不允许重复导入。'
+          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+工程师组合不允许重复导入。'
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
         rowsHtml + '</tbody></table></div>';
@@ -1297,6 +1485,7 @@ const EXC = (function () {
   /* ---------- 事件 ---------- */
   function bind() {
     document.querySelectorAll('.tree-l1').forEach(a => a.addEventListener('click', () => switchPage(a.dataset.page)));
+    document.querySelectorAll('#settingsTabs .set-tab').forEach(b => b.addEventListener('click', () => openSettingsTab(b.dataset.setTab)));
     // 下料作业二级条目由 app.js 绑定，异常管理二级条目在此绑定
     document.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(a => a.addEventListener('click', () => {
       switchPage('exception'); switchExcView(a.dataset.excView);
@@ -1343,7 +1532,7 @@ const EXC = (function () {
     renderGrid();
     toast('已定位异常明细：' + (pipeNo || ''));
   }
-  return {bind, switchPage, switchExcView, jumpToPipe, closeModal, init, bootAuth, toast, api, perm,
+  return {bind, switchPage, openSettingsTab, switchExcView, jumpToPipe, closeModal, init, bootAuth, toast, api, perm,
           me: () => ST.user, isCloud: () => ST.cloud};
 })();
 
