@@ -1026,7 +1026,7 @@ const EXC = (function () {
       html += '<h3 style="margin:24px 0 8px">分类填写规范（异常大类 → 允许的异常小类）</h3>' +
         '<div class="lead" style="margin-bottom:8px">' +
         (cur.enabled
-          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系余振华在此添加；管段号+工程师组合不允许重复导入。'
+          ? '<b style="color:var(--red,#f53f3f)">已启用</b>：新导入与编辑必须遵循，组合不在规范内的行报错并提示联系管理员在此添加；管段号+工程师组合不允许重复导入。'
           : '未设置：导入不限制小类。设置后即启用。') + '</div>' +
         '<div class="table-wrap"><table><thead><tr><th style="width:140px">异常大类</th><th>异常小类</th></tr></thead><tbody>' +
         rowsHtml + '</tbody></table></div>';
