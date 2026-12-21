@@ -17,6 +17,45 @@
   let WORKSHOPS = { all: DEFAULT_ALL_WS };
   let WORKSHOP_ORDER = ['all'];
 
+  const params = new URLSearchParams(location.search);
+  const IS_KIOSK = params.get('kiosk') === '1';
+  if (IS_KIOSK) document.body.classList.add('kiosk-mode');
+
+  const rawWs = (params.get('workshop') || 'all').trim().toLowerCase();
+  const initWs = rawWs || 'all';
+  const INTERVAL_SEC = Math.max(8, Math.min(120, parseInt(params.get('interval') || '15', 10) || 15));
+  const POLL_MS = 60000;
+  const MAX_PROJ_SLIDES = 4;
+
+  const ST = {
+    workshop: initWs,
+    fixedProject: (params.get('project') || '').trim(),
+    autoPlay: params.get('autoplay') !== '0',
+    countdown: INTERVAL_SEC,
+    slideIdx: 0,
+    slides: [],
+    overview: null,
+    projOverviews: {},
+    prioBoard: null,
+    lastSync: null,
+    syncState: 'loading',
+    errorMsg: '',
+  };
+
+  let tickTimer = null;
+  let pollTimer = null;
+  let dockHideTimer = null;
+  let dockHovered = false;
+  let burnStep = 0;
+
+  const $ = id => document.getElementById(id);
+
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
   function applyWorkshops(list) {
     const map = { all: DEFAULT_ALL_WS };
     const order = ['all'];
@@ -57,40 +96,6 @@
       return '<button type="button" class="seg-btn' + (ST.workshop === id ? ' active' : '') +
         '" data-ws="' + esc(id) + '">' + esc(w.short || w.name) + '</button>';
     }).join('');
-  }
-
-  const params = new URLSearchParams(location.search);
-  if (params.get('kiosk') === '1') document.body.classList.add('kiosk-mode');
-
-  const rawWs = (params.get('workshop') || 'all').trim().toLowerCase();
-  const initWs = rawWs || 'all';
-  const INTERVAL_SEC = Math.max(8, Math.min(120, parseInt(params.get('interval') || '15', 10) || 15));
-  const POLL_MS = 30000;
-
-  const ST = {
-    workshop: initWs,
-    matrixMode: params.get('mode') === 'prio' ? 'prio' : 'daily',
-    page: params.get('page') === '2' ? 2 : 1,
-    project: (params.get('project') || '').trim(),
-    autoPlay: params.get('autoplay') !== '0',
-    countdown: INTERVAL_SEC,
-    overview: null,
-    prioBoard: null,
-    lastSync: null,
-    syncState: 'loading',
-    errorMsg: '',
-  };
-
-  let tickTimer = null;
-  let pollTimer = null;
-  let burnStep = 0;
-
-  const $ = id => document.getElementById(id);
-
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   function wsCfg() {
@@ -174,14 +179,115 @@
     return r.json();
   }
 
+  function pickActiveProjects(ov) {
+    const metaProjs = (ov && ov.meta && ov.meta.projects) || [];
+    const health = (ov && ov.exec && ov.exec.project_health) || [];
+    const ptypeMap = {};
+    metaProjs.forEach(p => { ptypeMap[p.project_no] = p.project_type || '海工'; });
+    health.forEach(p => { if (p.project_no && !ptypeMap[p.project_no]) ptypeMap[p.project_no] = p.project_type || '海工'; });
+
+    if (ST.fixedProject) {
+      return [{
+        project_no: ST.fixedProject,
+        project_type: ptypeMap[ST.fixedProject] || '海工',
+      }];
+    }
+
+    const riskRank = { red: 0, amber: 1, green: 2 };
+    const active = health.filter(p =>
+      p && p.project_no && (Number(p.qty_total || 0) > 0 || Number(p.eng_total || 0) > 0)
+    );
+    active.sort((a, b) => {
+      const ra = riskRank[a.risk_level] != null ? riskRank[a.risk_level] : 2;
+      const rb = riskRank[b.risk_level] != null ? riskRank[b.risk_level] : 2;
+      return ra - rb
+        || (Number(b.qty_total || 0) - Number(a.qty_total || 0))
+        || (Number(b.overdue_exc || 0) - Number(a.overdue_exc || 0))
+        || String(a.project_no).localeCompare(String(b.project_no));
+    });
+    return active.slice(0, MAX_PROJ_SLIDES).map(p => ({
+      project_no: p.project_no,
+      project_type: p.project_type || ptypeMap[p.project_no] || '海工',
+    }));
+  }
+
+  function getWorkshopPrioItems() {
+    if (!ST.prioBoard || !Array.isArray(ST.prioBoard.items)) return [];
+    return ST.prioBoard.items.filter(it => {
+      if (ST.fixedProject && (it.project_no || '').trim() !== ST.fixedProject) return false;
+      const ow = (it.owner || it.supervisor || '').trim();
+      return inWorkshop(ow);
+    });
+  }
+
+  function buildSlides() {
+    const slides = [];
+    const activeProjs = pickActiveProjects(ST.overview);
+    if (activeProjs.length) {
+      activeProjs.forEach(p => {
+        slides.push({
+          key: 'proj:' + p.project_no,
+          type: 'project',
+          projectNo: p.project_no,
+          projectType: p.project_type || '海工',
+          label: p.project_no + ' 日计划（' + (p.project_type || '海工') + '）',
+          shortLabel: p.project_no,
+        });
+      });
+    } else {
+      slides.push({
+        key: 'overview',
+        type: 'overview',
+        projectNo: '',
+        projectType: '',
+        label: '日计划完成矩阵',
+        shortLabel: '日计划',
+      });
+    }
+
+    const prioItems = getWorkshopPrioItems();
+    if (prioItems.length > 0) {
+      slides.push({
+        key: 'prio',
+        type: 'prio',
+        projectNo: ST.fixedProject || '',
+        projectType: '',
+        label: '高优重点推进',
+        shortLabel: '高优重点',
+      });
+    }
+
+    slides.push({
+      key: 'trend',
+      type: 'trend',
+      projectNo: ST.fixedProject || '',
+      projectType: '',
+      label: '14天趋势与逾期督办',
+      shortLabel: '趋势与逾期',
+    });
+    return slides;
+  }
+
+  function currentSlide() {
+    if (!ST.slides.length) {
+      return { key: 'overview', type: 'overview', projectNo: '', projectType: '', label: '加载中…', shortLabel: '加载' };
+    }
+    const idx = Math.max(0, Math.min(ST.slideIdx, ST.slides.length - 1));
+    return ST.slides[idx];
+  }
+
+  function overviewUrl(projectNo) {
+    const qs = new URLSearchParams();
+    if (projectNo) qs.set('project', projectNo);
+    if (ST.workshop && ST.workshop !== 'all') qs.set('workshop', ST.workshop);
+    return '/api/home/overview' + (qs.toString() ? ('?' + qs.toString()) : '');
+  }
+
   async function loadData() {
     try {
-      const qs = new URLSearchParams();
-      if (ST.project) qs.set('project', ST.project);
-      if (ST.workshop && ST.workshop !== 'all') qs.set('workshop', ST.workshop);
-      const ovUrl = '/api/home/overview' + (qs.toString() ? ('?' + qs.toString()) : '');
+      const prevKey = ST.slides[ST.slideIdx] ? ST.slides[ST.slideIdx].key : '';
       const [ov, pb, wsResp] = await Promise.all([
-        fetchJson(ovUrl),
+        fetchJson(overviewUrl(ST.fixedProject || '')),
         fetchJson('/api/plan/weekly_priority_board').catch(() => null),
         fetchJson('/api/tv/workshops').catch(() => null),
       ]);
@@ -191,10 +297,37 @@
       if (!ov || ov.ok === false) throw new Error((ov && ov.error) || '接口异常');
       ST.overview = ov;
       ST.prioBoard = (pb && pb.ok !== false) ? pb : null;
+
+      // 预取各活跃项目的单项目矩阵数据（含寸径/重量），切屏零延迟不闪烁
+      const activeProjs = pickActiveProjects(ov);
+      const projMap = {};
+      if (ST.fixedProject) {
+        projMap[ST.fixedProject] = ov;
+      } else if (activeProjs.length) {
+        const resList = await Promise.all(
+          activeProjs.map(p =>
+            fetchJson(overviewUrl(p.project_no))
+              .then(data => ({ pno: p.project_no, data }))
+              .catch(() => ({ pno: p.project_no, data: null }))
+          )
+        );
+        resList.forEach(item => {
+          if (item.data && item.data.ok !== false) projMap[item.pno] = item.data;
+        });
+      }
+      ST.projOverviews = projMap;
+
+      ST.slides = buildSlides();
+      if (prevKey) {
+        const found = ST.slides.findIndex(s => s.key === prevKey);
+        ST.slideIdx = found >= 0 ? found : 0;
+      } else if (ST.slideIdx >= ST.slides.length) {
+        ST.slideIdx = 0;
+      }
+
       ST.lastSync = new Date();
       ST.syncState = 'ok';
       ST.errorMsg = '';
-      syncProjectSelect();
       renderAll();
     } catch (e) {
       ST.syncState = e && e.code === 401 ? 'err' : (ST.overview ? 'warn' : 'err');
@@ -203,22 +336,6 @@
         : ('数据同步失败（' + (e && e.message ? e.message : '网络异常') + '）');
       renderBanner();
       updateClock();
-    }
-  }
-
-  function syncProjectSelect() {
-    const sel = $('tvProjSelect');
-    if (!sel || !ST.overview) return;
-    const projs = (ST.overview.meta && ST.overview.meta.projects) || [];
-    let html = '<option value="">全部项目</option>';
-    projs.forEach(p => {
-      const lbl = p.project_no + ' · ' + (p.project_type || '海工');
-      html += '<option value="' + esc(p.project_no) + '"' + (ST.project === p.project_no ? ' selected' : '') + '>' + esc(lbl) + '</option>';
-    });
-    sel.innerHTML = html;
-    if (ST.project && !projs.some(p => p.project_no === ST.project)) {
-      ST.project = '';
-      sel.value = '';
     }
   }
 
@@ -245,7 +362,6 @@
       : '--';
     $('tvBatch').textContent = meta.active_batch_name || meta.active_batch || '无批次';
 
-    // 中部态势状态胶囊
     const pill = $('tvStatusPill');
     const txt = $('tvStatusText');
     if (pill && txt) {
@@ -264,40 +380,41 @@
     }
   }
 
-  function buildMatrixModel() {
+  function buildMatrixModel(slide) {
     const today = (ST.overview && ST.overview.meta && ST.overview.meta.today) || '';
-    const projs = (ST.overview && ST.overview.meta && ST.overview.meta.projects) || [];
-    const ptypeMap = {};
-    projs.forEach(p => { ptypeMap[p.project_no] = p.project_type || '海工'; });
     const cfg = wsCfg();
 
-    if (ST.matrixMode === 'prio' && ST.prioBoard && Array.isArray(ST.prioBoard.items)) {
+    if (slide.type === 'prio' && ST.prioBoard && Array.isArray(ST.prioBoard.items)) {
       const pb = ST.prioBoard;
-      const shown = pb.items.filter(it => {
-        if (ST.project && (it.project_no || '').trim() !== ST.project) return false;
-        const ow = (it.owner || it.supervisor || '').trim();
-        return inWorkshop(ow);
-      });
-      const isShip = ST.project ? (ptypeMap[ST.project] === '商船') : false;
+      const shown = getWorkshopPrioItems();
+      const projs = (ST.overview && ST.overview.meta && ST.overview.meta.projects) || [];
+      const ptypeMap = {};
+      projs.forEach(p => { ptypeMap[p.project_no] = p.project_type || '海工'; });
+      const isShip = ST.fixedProject ? (ptypeMap[ST.fixedProject] === '商船') : false;
       const unit = isShip ? 'kg' : 'DI';
       let dates = ((pb.daily_matrix && pb.daily_matrix.dates) || []).slice(-6);
-      if (ST.project && pb.daily_matrix && pb.daily_matrix.mode === 'recent') {
+      if (!dates.length) {
         const dSet = new Set();
         shown.forEach(it => (it.day_entries || []).forEach(e => { if (e.plan_date) dSet.add(e.plan_date); }));
-        if (dSet.size) dates = Array.from(dSet).sort().slice(-6);
+        dates = Array.from(dSet).sort().slice(-6);
       }
 
       const map = {};
       if (cfg.engineers.length) {
         cfg.engineers.forEach(name => {
-          map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+          map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
         });
       }
+      let prioDone = 0, prioUnd = 0, prioBlk = 0;
       shown.forEach(it => {
         const ow = (it.owner || it.supervisor || '').trim() || '未指派';
         if (!map[ow]) {
-          map[ow] = { name: ow, role: ow === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+          map[ow] = { name: ow, role: ow === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
         }
+        if (it.stage === 'done') prioDone++;
+        else if (it.stage === 'undecomposed') { map[ow].undecomposed++; prioUnd++; }
+        else if (it.stage === 'blocked') { map[ow].blocked++; prioBlk++; }
+
         const eng = isShip ? Number(it.weight_kg || 0) : Number(it.prefab_inch || 0);
         (it.day_entries || []).forEach(e => {
           const d = e.plan_date;
@@ -319,36 +436,45 @@
           }
         });
         return r;
-      }).filter(r => cfg.members ? true : r.total > 0);
+      }).filter(r => cfg.members ? true : (r.total > 0 || r.undecomposed > 0 || r.blocked > 0));
 
       return {
-        title: '高优日计划矩阵',
-        unitLabel: ST.project ? (ST.project + ' · ' + (isShip ? '重量' : 'DI')) : '根数 + DI',
+        title: '高优先级重点推进矩阵',
+        badgeText: '高优 · 共 ' + shown.length + ' 项',
+        badgeCls: 'is-prio',
+        unitLabel: ST.fixedProject ? (ST.fixedProject + ' · ' + (isShip ? '重量' : 'DI')) : '根数 + 风险',
         unit,
         dates,
         rows,
         today,
+        showRiskCols: true,
+        prioSummary: { total: shown.length, done: prioDone, undecomposed: prioUnd, blocked: prioBlk },
+        projectNo: ST.fixedProject || '',
       };
     }
 
-    const mm = (ST.overview && ST.overview.mid && ST.overview.mid.matrix) || {};
+    const srcOv = (slide.type === 'project' && slide.projectNo && ST.projOverviews[slide.projectNo])
+      ? ST.projOverviews[slide.projectNo]
+      : ST.overview;
+    const mm = (srcOv && srcOv.mid && srcOv.mid.matrix) || {};
     const dates = (mm.dates || []).slice(-6);
     const cells = mm.cells || {};
     const sups = mm.supervisors || [];
-    const unit = mm.unit || (ST.project && ptypeMap[ST.project] === '商船' ? 't' : 'DI');
-    const hasEng = Boolean(mm.selected_project);
+    const isMerchant = slide.projectType === '商船';
+    const unit = mm.unit || (isMerchant ? 't' : 'DI');
+    const hasEng = Boolean(mm.selected_project || slide.projectNo);
 
     const map = {};
     if (cfg.engineers.length) {
       cfg.engineers.forEach(name => {
-        map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+        map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
       });
     }
 
     sups.forEach(sup => {
       if (!inWorkshop(sup)) return;
       if (!map[sup]) {
-        map[sup] = { name: sup, role: sup === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+        map[sup] = { name: sup, role: sup === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
       }
       dates.forEach(d => {
         const raw = cells[sup] && cells[sup][d];
@@ -371,13 +497,22 @@
     });
 
     const rows = Object.values(map).filter(r => cfg.members ? true : r.total > 0);
+    const pno = slide.projectNo || '';
+    const engBadge = pno
+      ? (isMerchant ? '商船 · 根数 + 重量' : '海工 · 根数 + 寸径 (DI)')
+      : '全车间汇总';
+
     return {
-      title: '日计划完成矩阵',
-      unitLabel: hasEng ? (mm.selected_project + ' · ' + unit) : '根数',
+      title: pno ? (pno + ' 日计划完成矩阵') : '日计划完成矩阵',
+      badgeText: engBadge,
+      badgeCls: 'is-proj',
+      unitLabel: hasEng ? (pno + ' · ' + unit) : '根数',
       unit,
       dates,
       rows,
       today,
+      showRiskCols: false,
+      projectNo: pno,
     };
   }
 
@@ -388,7 +523,7 @@
       (b.items || []).forEach(it => {
         const solver = (it.solver || '').trim() || '未指派';
         if (!inWorkshop(solver)) return;
-        if (ST.project && (it.project || '').trim() !== ST.project) return;
+        if (ST.fixedProject && (it.project || '').trim() !== ST.fixedProject) return;
         flat.push({
           project: it.project || '',
           pipe_no: it.pipe_no || '',
@@ -403,17 +538,17 @@
     return flat;
   }
 
-  function renderKPIs(matrix) {
+  function renderKPIs() {
     const el = $('tvKpis');
     if (!el || !ST.overview) return;
 
+    // 顶部 4 张 KPI 卡始终锚定本车间总盘子（仅在 URL 显式锁定单项目时锚定该项目）
     const kpi = (ST.overview.exec && ST.overview.exec.kpi) || {};
     const alerts = (ST.overview.mid && ST.overview.mid.alerts) || {};
     const healthList = (ST.overview.exec && ST.overview.exec.project_health) || [];
-    const activeProj = ST.project ? healthList.find(p => p.project_no === ST.project) : null;
+    const activeProj = ST.fixedProject ? healthList.find(p => p.project_no === ST.fixedProject) : null;
     const cfg = wsCfg();
 
-    // 1. 周期达成（后端已按当前车间彻底隔离）
     let done = 0, total = 0, rate = 0;
     if (activeProj) {
       done = activeProj.qty_done || 0;
@@ -426,20 +561,17 @@
     }
     const planSt = total === 0 ? 'is-ok' : stateOf(rate);
 
-    // 2. 项目健康度（后端已按当前车间彻底隔离）
     const rRed = kpi.risk_red || 0;
     const rAmb = kpi.risk_amber || 0;
     const rGrn = kpi.risk_green || 0;
     const hSt = rRed > 0 ? 'is-danger' : (rAmb > 0 ? 'is-warn' : 'is-ok');
 
-    // 3. 逾期异常（后端已按当前车间彻底隔离）
     const wsOverdue = getFilteredOverdue();
-    const overdueCnt = ST.project ? wsOverdue.length : (kpi.overdue_exc_total || 0);
+    const overdueCnt = ST.fixedProject ? wsOverdue.length : (kpi.overdue_exc_total || 0);
     const openCnt = activeProj ? (activeProj.open_exc || 0) : (kpi.open_exc_total || 0);
     const excSt = overdueCnt >= 3 ? 'is-danger' : (overdueCnt >= 1 ? 'is-warn' : 'is-ok');
     const topBlk = wsOverdue.length ? wsOverdue[0].cat : ((kpi.overdue_exc_top && kpi.overdue_exc_top[0]) ? kpi.overdue_exc_top[0].cat1 : '无');
 
-    // 4. 下料进度（后端已按当前车间匹配对应批次）
     const cutPct = Number(kpi.cutting_progress_pct || 0);
     const cutDone = kpi.cutting_done_cuts || 0;
     const cutTot = kpi.cutting_total_cuts || 0;
@@ -452,7 +584,7 @@
         '<div class="kpi-head"><span>周期达成</span><span class="kpi-state ' + planSt + '">' + (total === 0 ? '无排产' : planSt === 'is-ok' ? '正常' : planSt === 'is-warn' ? '关注' : '滞后') + '</span></div>' +
         '<div class="kpi-row"><span class="kpi-num num ' + planSt + '">' + rate.toFixed(1) + '%</span><span class="kpi-sub num">' + done + '/' + total + ' 根</span></div>' +
         '<div class="kpi-bar"><div class="kpi-bar-fill ' + planSt + '" style="width:' + Math.min(100, rate) + '%"></div></div>' +
-        '<div class="kpi-foot"><span>' + esc(ST.project || cfg.name) + '</span><span class="num">目标 90%</span></div>' +
+        '<div class="kpi-foot"><span>' + esc(ST.fixedProject || cfg.name) + '</span><span class="num">目标 90%</span></div>' +
       '</div>' +
 
       '<div class="kpi-card ' + hSt + '">' +
@@ -484,28 +616,25 @@
       '</div>';
   }
 
-  function renderMatrixPanel(m) {
-    const modeSwitch =
-      '<div class="seg-group" id="tvModeSeg">' +
-        '<button type="button" class="seg-btn' + (ST.matrixMode === 'daily' ? ' active' : '') + '" data-mode="daily">日计划</button>' +
-        '<button type="button" class="seg-btn' + (ST.matrixMode === 'prio' ? ' active' : '') + '" data-mode="prio">高优</button>' +
-      '</div>';
-
+  function renderMatrixPanel(m, slide) {
+    const badgeHtml = '<span class="panel-badge ' + esc(m.badgeCls || '') + '">' + esc(m.badgeText || '') + '</span>';
     const cfg = wsCfg();
     if (cfg.id !== 'all' && !cfg.configured) {
-      return '<div class="panel-head"><span class="panel-title"><i class="panel-dot"></i>' + esc(m.title) + '</span><div class="panel-head-r">' + modeSwitch + '</div></div>' +
-        '<div class="tv-empty">尚未配置「' + esc(cfg.name) + '」花名册，请在「权限管理 → 车间大屏花名册」维护</div>';
+      return '<div class="panel-head"><span class="panel-title"><i class="panel-dot"></i>' + esc(m.title) + '</span><div class="panel-head-r">' + badgeHtml + '</div></div>' +
+        '<div class="tv-empty">尚未配置「' + esc(cfg.name) + '」花名册，请在「设置 → 权限管理」维护</div>';
     }
-    if (!m.dates.length || !m.rows.length) {
-      return '<div class="panel-head"><span class="panel-title"><i class="panel-dot"></i>' + esc(m.title) + '</span><div class="panel-head-r">' + modeSwitch + '</div></div>' +
+    if ((!m.dates.length && !m.showRiskCols) || !m.rows.length) {
+      return '<div class="panel-head"><span class="panel-title"><i class="panel-dot"></i>' + esc(m.title) + '</span><div class="panel-head-r">' + badgeHtml + '</div></div>' +
         '<div class="tv-empty">当前车间暂无排产记录</div>';
     }
 
-    const showEng = m.rows.some(r => r.eTot > 0);
+    const showEng = !m.showRiskCols && m.rows.some(r => r.eTot > 0);
     const colTotals = m.dates.map(() => ({ done: 0, total: 0, eDone: 0, eTot: 0 }));
-    const grand = { done: 0, total: 0, eDone: 0, eTot: 0 };
+    const grand = { done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
 
     const tbody = m.rows.slice(0, 8).map(r => {
+      grand.undecomposed += (r.undecomposed || 0);
+      grand.blocked += (r.blocked || 0);
       const tds = m.dates.map((d, idx) => {
         const c = r.byDate[d];
         if (!c || c.total === 0) return '<td class="m-cell is-empty num">—</td>';
@@ -531,18 +660,24 @@
         '</td>';
       }).join('');
 
+      const riskTds = m.showRiskCols
+        ? '<td class="m-risk num' + (r.undecomposed > 0 ? ' is-alert' : '') + '">' + (r.undecomposed || 0) + '</td>' +
+          '<td class="m-risk num' + (r.blocked > 0 ? ' is-alert' : '') + '">' + (r.blocked || 0) + '</td>'
+        : '';
+
       const rPct = r.total ? Math.round((r.done / r.total) * 100) : null;
       const rSt = rPct == null ? '' : stateOf(rPct);
       const rCol = rSt === 'is-danger' ? 'var(--danger-text)' : rSt === 'is-warn' ? 'var(--warn-text)' : 'var(--ok-text)';
       const rEp = fmtEng(r.eDone, r.eTot, m.unit);
       const stageLbl = getEngineerStage(r.name) || r.role;
-      const fmName = ST.project ? getForeman(ST.project, r.name) : '';
+      const fmName = m.projectNo ? getForeman(m.projectNo, r.name) : '';
       return '<tr>' +
         '<td class="eng-name">' + esc(r.name) +
           (stageLbl ? '<span class="eng-role">' + esc(stageLbl) + '</span>' : '') +
           (fmName ? '<span class="eng-fm">班长：' + esc(fmName) + '</span>' : '') +
         '</td>' +
         tds +
+        riskTds +
         '<td class="m-sum">' +
           (r.total > 0
             ? '<div class="sum-stack num"><span class="m-pct" style="color:' + rCol + '">' + rPct + '%</span><span class="m-qty">' + r.done + '/' + r.total + '</span></div>' +
@@ -562,140 +697,165 @@
         (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') + '</td>';
     }).join('');
 
+    const footRiskTds = m.showRiskCols
+      ? '<td class="num" style="font-weight:700;color:' + (grand.undecomposed > 0 ? 'var(--danger-text)' : 'var(--ink-3)') + '">' + grand.undecomposed + '</td>' +
+        '<td class="num" style="font-weight:700;color:' + (grand.blocked > 0 ? 'var(--danger-text)' : 'var(--ink-3)') + '">' + grand.blocked + '</td>'
+      : '';
+
     const gPct = grand.total ? Math.round((grand.done / grand.total) * 100) : 0;
     const gSt = grand.total ? stateOf(gPct) : '';
     const gCol = gSt === 'is-danger' ? 'var(--danger-text)' : gSt === 'is-warn' ? 'var(--warn-text)' : 'var(--ok-text)';
     const gEp = fmtEng(grand.eDone, grand.eTot, m.unit);
 
+    let stripHtml = '';
+    if (m.showRiskCols && m.prioSummary) {
+      const ps = m.prioSummary;
+      stripHtml =
+        '<div class="foreman-strip">' +
+          '<span class="fm-strip-label">高优推进</span>' +
+          '<span class="fm-chip">总计 <strong>' + ps.total + ' 项</strong></span>' +
+          '<span class="fm-chip">已完工 <strong style="color:var(--ok-text)">' + ps.done + '</strong></span>' +
+          '<span class="fm-chip">未分解 <strong style="color:' + (ps.undecomposed > 0 ? 'var(--danger-text)' : 'var(--ok-text)') + '">' + ps.undecomposed + '</strong></span>' +
+          '<span class="fm-chip">异常阻塞 <strong style="color:' + (ps.blocked > 0 ? 'var(--danger-text)' : 'var(--ok-text)') + '">' + ps.blocked + '</strong></span>' +
+        '</div>';
+    } else {
+      const chips = m.rows.slice(0, 6).map(r => {
+        const st = getEngineerStage(r.name);
+        const fm = m.projectNo ? getForeman(m.projectNo, r.name) : '';
+        if (!st && !fm) return '';
+        return '<span class="fm-chip">' +
+          (st ? '<span class="fm-stage">' + esc(st) + '</span>' : '') +
+          '<span>' + esc(r.name) + '</span>' +
+          (fm ? '<strong>班长 ' + esc(fm) + '</strong>' : '') +
+        '</span>';
+      }).filter(Boolean);
+      if (chips.length) {
+        const lbl = m.projectNo ? (esc(m.projectNo) + ' 当班班长') : '工序分工';
+        stripHtml = '<div class="foreman-strip"><span class="fm-strip-label">' + lbl + '</span>' + chips.join('') + '</div>';
+      }
+    }
+
     return (
       '<div class="panel-head">' +
-        '<span class="panel-title"><i class="panel-dot"></i>' + esc(m.title) + ' <span class="panel-sub num">(' + esc(m.unitLabel) + ')</span></span>' +
-        '<div class="panel-head-r">' + modeSwitch + '</div>' +
+        '<span class="panel-title"><i class="panel-dot"' + (slide.type === 'prio' ? ' style="background:var(--danger)"' : '') + '></i>' + esc(m.title) + '</span>' +
+        '<div class="panel-head-r">' + badgeHtml + '</div>' +
       '</div>' +
       '<div class="matrix-wrap">' +
         '<table class="tv-matrix">' +
           '<thead><tr>' +
             '<th class="eng-col">工程师</th>' +
             m.dates.map(d => '<th class="num' + (d === m.today ? ' today-col' : '') + '">' + esc(shortDate(d)) + ' ' + weekday(d) + '</th>').join('') +
+            (m.showRiskCols ? '<th class="risk-col">未分解</th><th class="risk-col">阻塞</th>' : '') +
             '<th class="sum-col">合计</th>' +
           '</tr></thead>' +
           '<tbody>' + tbody + '</tbody>' +
           '<tfoot><tr>' +
             '<td style="font-weight:700;padding-left:9px;">合计</td>' +
             footTds +
+            footRiskTds +
             '<td><div class="sum-stack num"><span class="m-pct" style="color:' + gCol + '">' + gPct + '%</span><span class="m-qty">' + grand.done + '/' + grand.total + '</span></div>' +
               (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + gEp.d + '/' + gEp.t + '</span><span>' + gEp.u + '</span></div>' : '') + '</td>' +
           '</tr></tfoot>' +
         '</table>' +
       '</div>' +
-      (function () {
-        const chips = m.rows.slice(0, 6).map(r => {
-          const st = getEngineerStage(r.name);
-          const fm = ST.project ? getForeman(ST.project, r.name) : '';
-          if (!st && !fm) return '';
-          return '<span class="fm-chip">' +
-            (st ? '<span class="fm-stage">' + esc(st) + '</span>' : '') +
-            '<span>' + esc(r.name) + '</span>' +
-            (fm ? '<strong>班长 ' + esc(fm) + '</strong>' : '') +
-          '</span>';
-        }).filter(Boolean);
-        if (!chips.length) return '';
-        const lbl = ST.project ? (esc(ST.project) + ' 当班班长') : '工序分工';
-        return '<div class="foreman-strip"><span class="fm-strip-label">' + lbl + '</span>' + chips.join('') +
-          (!ST.project ? '<span style="font-size:11.5px;color:var(--ink-3);margin-left:auto">选左侧项目显示对应班长</span>' : '') +
-        '</div>';
-      })() +
+      stripHtml +
       '<div class="matrix-foot">' +
         '<div class="legend-row">' +
           '<span><i class="lg-dot" style="background:var(--ok)"></i>≥90%</span>' +
-          '<span><i class="lg-dot" style="background:var(--warn)"></i>80–89%</span>' +
+          '<span><i class="lg-dot" style="background:var(--warn)"></i>80-89%</span>' +
           '<span><i class="lg-dot" style="background:var(--danger)"></i>&lt;80%</span>' +
         '</div>' +
-        '<span class="num">' + (showEng ? '根数 / 工程量' : '完成 / 计划根数') + '</span>' +
+        '<span class="num">' + esc(m.unitLabel) + '</span>' +
       '</div>'
     );
   }
 
   function buildTrendSVG(trend) {
     const list = (trend || []).filter(t => t && t.date);
-    if (!list.length) return '<div class="tv-empty">暂无趋势数据</div>';
-    const w = 620, h = 215, padL = 38, padR = 16, padT = 18, padB = 28;
+    if (!list.length) return '<div class="tv-empty">暂无 14 天趋势数据</div>';
+    const w = 680, h = 230, padL = 38, padR = 16, padT = 20, padB = 30;
     const iw = w - padL - padR, ih = h - padT - padB;
-    const pts = list.map((it, i) => {
-      const rate = it.qty_rate == null ? 0 : Number(it.qty_rate);
-      const x = padL + (list.length > 1 ? (i / (list.length - 1)) * iw : iw / 2);
-      const y = padT + ((100 - Math.max(0, Math.min(100, rate))) / 100) * ih;
-      return { d: shortDate(it.date), rate, ok: it.qty_rate != null, x, y };
+    const xAt = i => padL + (list.length === 1 ? iw / 2 : (i / (list.length - 1)) * iw);
+    const yAt = v => padT + ih * (1 - Math.max(0, Math.min(100, v)) / 100);
+
+    const pts = list.map((t, i) => {
+      const ok = t.qty_rate != null;
+      const v = ok ? Number(t.qty_rate) : 0;
+      return { x: xAt(i), y: yAt(v), v, ok, d: t.date };
     });
-    const y90 = padT + 0.1 * ih;
-    const y80 = padT + 0.2 * ih;
     const valid = pts.filter(p => p.ok);
-    const path = valid.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
-    const areaPath = valid.length > 1
-      ? (path + ' L' + valid[valid.length - 1].x.toFixed(1) + ',' + (padT + ih).toFixed(1) +
-         ' L' + valid[0].x.toFixed(1) + ',' + (padT + ih).toFixed(1) + ' Z')
+    const pathD = valid.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+    const areaD = valid.length >= 2
+      ? (pathD + ' L' + valid[valid.length - 1].x.toFixed(1) + ',' + (padT + ih) + ' L' + valid[0].x.toFixed(1) + ',' + (padT + ih) + ' Z')
       : '';
+    const y90 = yAt(90), y80 = yAt(80);
 
     return (
       '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:auto;display:block;font-family:var(--font-main);font-variant-numeric:tabular-nums;">' +
-        '<defs><linearGradient id="tvTrendFill" x1="0" y1="0" x2="0" y2="1">' +
-          '<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>' +
-          '<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.01"/>' +
+        '<defs><linearGradient id="tvTrendGrad" x1="0" y1="0" x2="0" y2="1">' +
+          '<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.32" />' +
+          '<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.01" />' +
         '</linearGradient></defs>' +
-        '<line x1="' + padL + '" y1="' + y90 + '" x2="' + (w - padR) + '" y2="' + y90 + '" stroke="#10B981" stroke-dasharray="4,4" stroke-width="1" opacity="0.65" />' +
-        '<line x1="' + padL + '" y1="' + y80 + '" x2="' + (w - padR) + '" y2="' + y80 + '" stroke="#F59E0B" stroke-dasharray="4,4" stroke-width="1" opacity="0.65" />' +
-        [0, 50, 80, 100].map(v => {
-          const y = padT + ((100 - v) / 100) * ih;
-          return '<text x="' + (padL - 7) + '" y="' + (y + 3.5) + '" text-anchor="end" fill="#64748B" font-size="11">' + v + '%</text>';
+        [0, 50, 80, 90, 100].map(v => {
+          const y = yAt(v);
+          return '<line x1="' + padL + '" y1="' + y + '" x2="' + (w - padR) + '" y2="' + y + '" stroke="rgba(148,163,184,0.12)" />' +
+            '<text x="' + (padL - 7) + '" y="' + (y + 4) + '" text-anchor="end" fill="#64748B" font-size="11">' + v + '%</text>';
         }).join('') +
-        (areaPath ? '<path d="' + areaPath + '" fill="url(#tvTrendFill)" />' : '') +
-        (path ? '<path d="' + path + '" fill="none" stroke="#38BDF8" stroke-width="2.4" stroke-linejoin="round" />' : '') +
-        pts.map((p, idx) => {
-          const col = !p.ok ? '#334155' : (p.rate < 80 ? '#EF4444' : p.rate < 90 ? '#F59E0B' : '#34D399');
-          return (p.ok ? '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (idx === pts.length - 1 ? 4.5 : 3.2) + '" fill="' + col + '" />' : '') +
-            ((idx % 2 === 0 || idx === pts.length - 1) ? '<text x="' + p.x.toFixed(1) + '" y="' + (h - 6) + '" text-anchor="middle" fill="#64748B" font-size="10.5">' + esc(p.d) + '</text>' : '') +
-            (p.ok && idx === pts.length - 1 ? '<text x="' + (p.x - 6).toFixed(1) + '" y="' + Math.max(14, p.y - 8).toFixed(1) + '" text-anchor="end" fill="#F8FAFC" font-size="12" font-weight="700">' + p.rate.toFixed(1) + '%</text>' : '');
+        '<line x1="' + padL + '" y1="' + y90 + '" x2="' + (w - padR) + '" y2="' + y90 + '" stroke="#10B981" stroke-dasharray="4,4" stroke-opacity="0.7" />' +
+        '<line x1="' + padL + '" y1="' + y80 + '" x2="' + (w - padR) + '" y2="' + y80 + '" stroke="#F59E0B" stroke-dasharray="4,4" stroke-opacity="0.7" />' +
+        (areaD ? '<path d="' + areaD + '" fill="url(#tvTrendGrad)" />' : '') +
+        (pathD ? '<path d="' + pathD + '" fill="none" stroke="#38BDF8" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />' : '') +
+        valid.map(p => {
+          const col = p.v >= 90 ? '#10B981' : (p.v >= 80 ? '#F59E0B' : '#EF4444');
+          return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="4" fill="' + col + '" stroke="#0B1120" stroke-width="1.5" />' +
+            '<text x="' + p.x.toFixed(1) + '" y="' + (p.y - 9).toFixed(1) + '" text-anchor="middle" fill="#E2E8F0" font-size="10.5" font-weight="600">' + Math.round(p.v) + '%</text>';
         }).join('') +
+        pts.map((p, i) => (i % 2 === 0 || i === pts.length - 1)
+          ? '<text x="' + p.x.toFixed(1) + '" y="' + (h - 8) + '" text-anchor="middle" fill="#94A3B8" font-size="10.5">' + esc(shortDate(p.d)) + '</text>'
+          : '').join('') +
       '</svg>'
     );
   }
 
-  function renderMain(matrix) {
+  function renderMain(slide) {
     const main = $('tvMain');
     if (!main || !ST.overview) return;
 
-    const healthList = (ST.overview.exec && ST.overview.exec.project_health) || [];
-    const devices = (ST.overview.mid && ST.overview.mid.cutting && ST.overview.mid.cutting.devices) || [];
-    const blockers = (ST.overview.exec && ST.overview.exec.overdue_blockers) || [];
-
-    if (ST.page === 1) {
+    if (slide.type !== 'trend') {
       main.className = 'tv-main';
+      const matrix = buildMatrixModel(slide);
+      const healthList = (ST.overview.exec && ST.overview.exec.project_health) || [];
+      const devices = (ST.overview.exec && ST.overview.exec.cutting && ST.overview.exec.cutting.devices) || [];
+      const blockers = (ST.overview.exec && ST.overview.exec.overdue_blockers) || [];
 
       const projHTML = healthList.length
         ? healthList.slice(0, 6).map(p => {
             const r = p.risk_level || 'green';
             const rLbl = r === 'red' ? '红灯' : r === 'amber' ? '关注' : '正常';
-            const ep = fmtEng(p.eng_done, p.eng_total, p.unit);
-            return '<div class="proj-card ' + r + (ST.project === p.project_no ? ' selected' : '') + '" data-proj="' + esc(p.project_no) + '">' +
+            const unit = p.eng_unit || (p.project_type === '商船' ? 't' : 'DI');
+            const isPlaying = slide.type === 'project' && slide.projectNo === p.project_no;
+            return '<div class="proj-card ' + r + (isPlaying ? ' selected' : '') + '">' +
               '<div class="proj-top">' +
-                '<div><span class="proj-no num">' + esc(p.project_no) + '</span><span class="proj-type">' + esc(p.project_type || '海工') + '</span></div>' +
+                '<span><span class="proj-no num">' + esc(p.project_no) + '</span><span class="proj-type">' + esc(p.project_type || '海工') + '</span>' +
+                  (isPlaying ? '<span class="proj-live-tag">播放中</span>' : '') +
+                '</span>' +
                 '<span class="risk-txt ' + r + '">' + rLbl + '</span>' +
               '</div>' +
-              '<div class="proj-line num"><span>达成 <strong>' + Number(p.qty_rate || 0).toFixed(0) + '%</strong> (' + p.qty_done + '/' + p.qty_total + ')</span><span>' + ep.d + '/' + ep.t + ' ' + ep.u + '</span></div>' +
-              '<div class="proj-line num"><span>逾期 <strong style="color:' + (p.overdue_exc > 0 ? 'var(--danger-text)' : 'var(--ink-2)') + '">' + (p.overdue_exc || 0) + '</strong></span><span>缺报 ' + (p.missing_weekly || 0) + '</span></div>' +
+              '<div class="proj-line"><span>达成 <strong class="num">' + Number(p.qty_rate || 0).toFixed(0) + '%</strong></span><span class="num">' + (p.qty_done || 0) + '/' + (p.qty_total || 0) + ' 根</span></div>' +
+              '<div class="proj-line"><span>工程量 <strong class="num">' + Number(p.eng_done || 0).toFixed(unit === 't' ? 1 : 0) + '/' + Number(p.eng_total || 0).toFixed(unit === 't' ? 1 : 0) + ' ' + esc(unit) + '</strong></span>' +
+                '<span style="color:' + ((p.overdue_exc || 0) > 0 ? 'var(--danger-text)' : 'var(--ink-2)') + '">逾期 ' + (p.overdue_exc || 0) + '</span></div>' +
             '</div>';
           }).join('')
-        : '<div class="tv-empty">本车间暂无项目</div>';
+        : '<div class="tv-empty">暂无项目</div>';
 
       const devHTML = devices.length
-        ? devices.slice(0, 5).map(d => {
-            const load = Number(d.load_pct || 0);
-            const st = (d.status === 'bottleneck' || d.status === 'overload') ? 'is-danger' : d.status === 'busy' ? 'is-warn' : '';
-            const col = st === 'is-danger' ? 'var(--danger-text)' : st === 'is-warn' ? 'var(--warn-text)' : 'var(--info)';
+        ? devices.slice(0, 6).map(d => {
+            const pct = Number(d.progress_pct || 0);
+            const st = pct >= 85 ? 'is-ok' : (pct >= 50 ? 'is-warn' : 'is-danger');
             return '<div class="dev-row">' +
-              '<div class="dev-top"><span>' + esc(d.name) + '</span><span class="num" style="color:' + col + '">' + load.toFixed(0) + '%</span></div>' +
-              '<div class="dev-bar-wrap"><div class="dev-bar"><div class="dev-bar-fill ' + st + '" style="width:' + Math.min(100, load) + '%"></div></div></div>' +
-              '<div class="dev-sub num"><span>切割 ' + (d.done_cuts || 0) + '/' + (d.total_cuts || 0) + ' 刀</span><span>未报 ' + (d.unreported_cuts || 0) + '</span></div>' +
+              '<div class="dev-top"><span>' + esc(d.device || d.name) + '</span><span class="num">' + pct.toFixed(0) + '%</span></div>' +
+              '<div class="dev-bar-wrap"><div class="dev-bar"><div class="dev-bar-fill ' + st + '" style="width:' + Math.min(100, pct) + '%"></div></div></div>' +
+              '<div class="dev-sub num"><span>' + (d.done_cuts || 0) + '/' + (d.total_cuts || 0) + ' 刀</span><span>负荷 ' + Number(d.load_pct || 0).toFixed(0) + '%</span></div>' +
             '</div>';
           }).join('')
         : '<div class="tv-empty">本车间暂无下料批次</div>';
@@ -712,29 +872,11 @@
 
       main.innerHTML =
         '<section class="panel"><div class="panel-head"><span class="panel-title"><i class="panel-dot"></i>项目健康</span><span class="panel-sub num">' + healthList.length + ' 项</span></div><div class="proj-list">' + projHTML + '</div></section>' +
-        '<section class="panel">' + renderMatrixPanel(matrix) + '</section>' +
+        '<section class="panel">' + renderMatrixPanel(matrix, slide) + '</section>' +
         '<div class="right-col">' +
           '<section class="panel" style="flex:1.15;"><div class="panel-head"><span class="panel-title"><i class="panel-dot"></i>下料设备</span><span class="panel-sub num">' + devices.length + ' 台</span></div><div class="dev-list">' + devHTML + '</div></section>' +
           '<section class="panel" style="flex:0.85;"><div class="panel-head"><span class="panel-title"><i class="panel-dot" style="background:var(--danger)"></i>逾期卡点</span><span class="panel-sub">Top</span></div><div class="blk-list">' + blkHTML + '</div></section>' +
         '</div>';
-
-      main.querySelectorAll('.proj-card').forEach(c => {
-        c.addEventListener('click', () => {
-          const pno = c.getAttribute('data-proj') || '';
-          ST.project = (ST.project === pno) ? '' : pno;
-          $('tvProjSelect').value = ST.project;
-          loadData();
-        });
-      });
-      const modeSeg = $('tvModeSeg');
-      if (modeSeg) {
-        modeSeg.querySelectorAll('.seg-btn').forEach(btn => {
-          btn.addEventListener('click', () => {
-            ST.matrixMode = btn.dataset.mode;
-            renderAll();
-          });
-        });
-      }
     } else {
       main.className = 'tv-main page-2';
       const trend = (ST.overview.exec && ST.overview.exec.trend_14d) || [];
@@ -806,8 +948,21 @@
   }
 
   function updatePager() {
-    $('tvDot1').className = 'dot' + (ST.page === 1 ? ' active' : '');
-    $('tvDot2').className = 'dot' + (ST.page === 2 ? ' active' : '');
+    const slides = ST.slides;
+    const slide = currentSlide();
+    const lbl = $('tvSlideLabel');
+    if (lbl) {
+      lbl.textContent = slides.length
+        ? ((ST.slideIdx + 1) + '/' + slides.length + ' · ' + slide.label)
+        : '加载中…';
+    }
+    const dotsEl = $('tvDots');
+    if (dotsEl) {
+      dotsEl.innerHTML = slides.map((s, idx) =>
+        '<button type="button" class="dot' + (idx === ST.slideIdx ? ' active' : '') +
+        '" data-slide-idx="' + idx + '" title="' + esc(s.label) + '" aria-label="' + esc(s.label) + '"></button>'
+      ).join('');
+    }
     $('tvCountdown').textContent = ST.autoPlay ? (ST.countdown + 's') : '停';
     const b = $('tvBtnAuto');
     if (b) {
@@ -828,15 +983,33 @@
       : (ST.syncState === 'err' ? '离线' : '加载');
   }
 
+  function stepSlide(delta) {
+    if (!ST.slides.length) return;
+    ST.slideIdx = (ST.slideIdx + delta + ST.slides.length) % ST.slides.length;
+    ST.countdown = INTERVAL_SEC;
+    renderAll();
+  }
+
   function renderAll() {
+    const slide = currentSlide();
     renderBanner();
     renderHeader();
-    const matrix = buildMatrixModel();
-    renderKPIs(matrix);
-    renderMain(matrix);
+    renderKPIs();
+    renderMain(slide);
     renderFooter();
     updatePager();
     updateClock();
+  }
+
+  function showFloatDock() {
+    if (IS_KIOSK) return;
+    const dock = $('tvFloatDock');
+    if (!dock) return;
+    dock.classList.add('visible');
+    if (dockHideTimer) clearTimeout(dockHideTimer);
+    dockHideTimer = setTimeout(() => {
+      if (!dockHovered) dock.classList.remove('visible');
+    }, 5000);
   }
 
   function bindEvents() {
@@ -848,18 +1021,15 @@
         const nextWs = btn.dataset.ws;
         if (nextWs === ST.workshop) return;
         ST.workshop = nextWs;
-        ST.project = '';
-        ST.page = 1;
+        ST.slideIdx = 0;
         ST.countdown = INTERVAL_SEC;
         loadData();
       });
     }
-    $('tvProjSelect').addEventListener('change', e => {
-      ST.project = e.target.value;
-      ST.page = 1;
-      ST.countdown = INTERVAL_SEC;
-      loadData();
-    });
+    const prevBtn = $('tvBtnPrev');
+    if (prevBtn) prevBtn.addEventListener('click', () => stepSlide(-1));
+    const nextBtn = $('tvBtnNext');
+    if (nextBtn) nextBtn.addEventListener('click', () => stepSlide(1));
     $('tvBtnAuto').addEventListener('click', () => {
       ST.autoPlay = !ST.autoPlay;
       if (ST.autoPlay) ST.countdown = INTERVAL_SEC;
@@ -872,22 +1042,52 @@
         document.exitFullscreen().catch(() => {});
       }
     });
-    $('tvDot1').addEventListener('click', () => { ST.page = 1; ST.countdown = INTERVAL_SEC; renderAll(); });
-    $('tvDot2').addEventListener('click', () => { ST.page = 2; ST.countdown = INTERVAL_SEC; renderAll(); });
+    const dotsEl = $('tvDots');
+    if (dotsEl) {
+      dotsEl.addEventListener('click', e => {
+        const btn = e.target && e.target.closest ? e.target.closest('.dot[data-slide-idx]') : null;
+        if (!btn) return;
+        const idx = parseInt(btn.dataset.slideIdx, 10);
+        if (!isNaN(idx) && idx >= 0 && idx < ST.slides.length) {
+          ST.slideIdx = idx;
+          ST.countdown = INTERVAL_SEC;
+          renderAll();
+        }
+      });
+    }
+
+    const dock = $('tvFloatDock');
+    if (dock) {
+      dock.addEventListener('mouseenter', () => { dockHovered = true; if (dockHideTimer) clearTimeout(dockHideTimer); });
+      dock.addEventListener('mouseleave', () => { dockHovered = false; showFloatDock(); });
+    }
+    document.addEventListener('mousemove', showFloatDock, { passive: true });
+    document.addEventListener('touchstart', showFloatDock, { passive: true });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft') { stepSlide(-1); showFloatDock(); }
+      else if (e.key === 'ArrowRight') { stepSlide(1); showFloatDock(); }
+      else if (e.key === ' ') {
+        e.preventDefault();
+        ST.autoPlay = !ST.autoPlay;
+        if (ST.autoPlay) ST.countdown = INTERVAL_SEC;
+        updatePager();
+        showFloatDock();
+      }
+    });
   }
 
   function startLoops() {
     if (tickTimer) clearInterval(tickTimer);
     tickTimer = setInterval(() => {
       updateClock();
-      if (ST.autoPlay && !document.hidden) {
+      if (ST.autoPlay && !document.hidden && ST.slides.length > 1) {
         ST.countdown -= 1;
         if (ST.countdown <= 0) {
-          ST.page = ST.page === 1 ? 2 : 1;
+          ST.slideIdx = (ST.slideIdx + 1) % ST.slides.length;
           ST.countdown = INTERVAL_SEC;
           renderAll();
         } else {
-          updatePager();
+          $('tvCountdown').textContent = ST.countdown + 's';
         }
       }
     }, 1000);

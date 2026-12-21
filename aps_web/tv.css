@@ -77,7 +77,8 @@ html, body {
 }
 
 body.kiosk-mode .tv-controls,
-body.kiosk-mode .tv-controls-ws {
+body.kiosk-mode .tv-controls-ws,
+body.kiosk-mode .tv-float-dock {
   display: none !important;
 }
 
@@ -547,12 +548,24 @@ body.kiosk-mode .tv-controls-ws {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 
-.proj-card:hover { border-color: var(--info); background: var(--surface-3); }
-.proj-card.selected { border-color: var(--info); box-shadow: 0 0 0 1px var(--info); }
+.proj-card.selected {
+  border-color: var(--info);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.14) 0%, var(--surface-2) 70%);
+  box-shadow: 0 0 0 1px var(--info);
+}
+.proj-live-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #7DD3FC;
+  background: rgba(56, 189, 248, 0.18);
+  border: 1px solid var(--info-border);
+  padding: 1px 6px;
+  border-radius: 999px;
+  margin-left: 6px;
+}
 .proj-card.red { border-left: 3px solid var(--danger); }
 .proj-card.amber { border-left: 3px solid var(--warn); }
 .proj-card.green { border-left: 3px solid var(--ok); }
@@ -1039,4 +1052,97 @@ body.kiosk-mode .tv-controls-ws {
 @media (max-width: 640px) {
   .kpi-strip { grid-template-columns: 1fr; }
   .tv-header, .kpi-strip, .tv-main, .tv-footer { padding-left: 12px; padding-right: 12px; }
+}
+
+/* Playlist pager & broadcast badges */
+.pager-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.pager-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-strong);
+}
+.pager-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pager-sec {
+  min-width: 24px;
+  text-align: right;
+  font-weight: 700;
+}
+
+.panel-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: var(--info-bg);
+  color: #7DD3FC;
+  border: 1px solid var(--info-border);
+  white-space: nowrap;
+}
+.panel-badge.is-prio {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+}
+
+.tv-matrix th.risk-col {
+  width: 58px;
+  color: var(--warn-text);
+}
+.m-risk {
+  background: rgba(11, 17, 32, 0.56);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 4px;
+  text-align: center;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+}
+.m-risk.is-alert {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+/* Auto-hide floating dock for standup/debugging */
+.tv-float-dock {
+  position: fixed;
+  left: 50%;
+  bottom: 48px;
+  transform: translate(-50%, 14px);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+  z-index: 60;
+}
+.tv-float-dock.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+.dock-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border-strong);
 }
