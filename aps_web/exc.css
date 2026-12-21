@@ -625,6 +625,123 @@ table.exc-grid {
   outline: none;
   box-shadow: 0 0 0 3px var(--blue-ring, rgba(43, 127, 255, .16));
 }
+/* 统一设置页：消除花名册与业务配置里的原生黑框线，统一为现代浅灰细边控件 */
+#tvWorkshopsAdmin input.nameEdit,
+#tvWorkshopsAdmin select.nameEdit,
+#app-rules input.nameEdit,
+#app-rules select.nameEdit,
+#authAdmin select.roleSel {
+  width: 100%;
+  min-width: 84px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  padding: 6px 9px;
+  border: 1px solid #E2E8F0;
+  border-radius: 6px;
+  background: #F8FAFC;
+  outline: none;
+  transition: border-color .14s ease, background .14s ease, box-shadow .14s ease;
+}
+#tvWorkshopsAdmin input.nameEdit:hover,
+#tvWorkshopsAdmin select.nameEdit:hover,
+#app-rules input.nameEdit:hover,
+#app-rules select.nameEdit:hover,
+#authAdmin select.roleSel:hover {
+  border-color: #CBD5E1;
+  background: #FFFFFF;
+}
+#tvWorkshopsAdmin input.nameEdit:focus,
+#tvWorkshopsAdmin select.nameEdit:focus,
+#app-rules input.nameEdit:focus,
+#app-rules select.nameEdit:focus,
+#authAdmin select.roleSel:focus {
+  border-color: var(--blue, #2B7FFF);
+  background: #FFFFFF;
+  box-shadow: 0 0 0 3px var(--blue-ring, rgba(43, 127, 255, .14));
+}
+#tvWorkshopsAdmin .table-wrap table,
+#authAdmin .table-wrap table {
+  border-collapse: collapse;
+  width: 100%;
+}
+#tvWorkshopsAdmin .table-wrap th,
+#tvWorkshopsAdmin .table-wrap td,
+#authAdmin .table-wrap th,
+#authAdmin .table-wrap td {
+  border-bottom: 1px solid #EDF2F7;
+  padding: 8px 10px;
+  vertical-align: middle;
+}
+#tvWorkshopsAdmin .table-wrap thead th,
+#authAdmin .table-wrap thead th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: #F8FAFC;
+  border-bottom: 1px solid #E2E8F0;
+}
+.set-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  background: #F1F5F9;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  margin-bottom: 14px;
+}
+.set-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: #475569;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.set-tab:hover { color: #0F172A; }
+.set-tab.active {
+  background: #FFFFFF;
+  color: #1D4ED8;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+.set-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #F59E0B;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 700;
+}
+.set-pane { display: none; }
+.set-pane.active { display: block; }
+.auth-row-pending td:first-child {
+  box-shadow: inset 3px 0 0 #F59E0B;
+}
+.auth-row-pending { background: #FFFBEB; }
+.btn-danger-ghost {
+  background: transparent;
+  border: 1px solid #FECACA;
+  color: #DC2626;
+  margin-left: 6px;
+}
+.btn-danger-ghost:hover {
+  background: #FEF2F2;
+  border-color: #F87171;
+}
 .drop.is-locked {
   opacity: 0.58;
   cursor: not-allowed;
