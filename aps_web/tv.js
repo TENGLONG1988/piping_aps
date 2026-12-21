@@ -9,6 +9,8 @@
     sup: '全厂',
     supervisor: '',
     engineers: [],
+    engineer_stages: {},
+    foremen: [],
     members: null, // null = 全厂不过滤
     configured: true,
   };
@@ -34,6 +36,8 @@
         sup: sup ? ('主管：' + sup) : (members.length ? '本车间' : '待配花名册'),
         supervisor: sup,
         engineers: engs,
+        engineer_stages: (w.engineer_stages && typeof w.engineer_stages === 'object') ? w.engineer_stages : {},
+        foremen: Array.isArray(w.foremen) ? w.foremen : [],
         members,
         configured: members.length > 0,
       };
@@ -98,6 +102,36 @@
     if (!cfg.members) return true;
     const n = String(personName || '').trim();
     return cfg.members.includes(n);
+  }
+
+  function getEngineerStage(personName) {
+    const cfg = wsCfg();
+    const n = String(personName || '').trim();
+    if (cfg.engineer_stages && cfg.engineer_stages[n]) return cfg.engineer_stages[n];
+    for (let i = 0; i < WORKSHOP_ORDER.length; i++) {
+      const w = WORKSHOPS[WORKSHOP_ORDER[i]];
+      if (w && w.engineer_stages && w.engineer_stages[n]) return w.engineer_stages[n];
+    }
+    return '';
+  }
+
+  function getForeman(projectNo, engineerName) {
+    const p = String(projectNo || '').trim();
+    const e = String(engineerName || '').trim();
+    if (!p || !e) return '';
+    const cfg = wsCfg();
+    const searchList = cfg.id === 'all'
+      ? WORKSHOP_ORDER.map(id => WORKSHOPS[id]).filter(Boolean)
+      : [cfg];
+    for (let i = 0; i < searchList.length; i++) {
+      const fms = (searchList[i] && searchList[i].foremen) || [];
+      for (let j = 0; j < fms.length; j++) {
+        if (fms[j].project_no === p && fms[j].engineer === e && fms[j].foreman) {
+          return fms[j].foreman;
+        }
+      }
+    }
+    return '';
   }
 
   function stateOf(pct) {
@@ -501,13 +535,18 @@
       const rSt = rPct == null ? '' : stateOf(rPct);
       const rCol = rSt === 'is-danger' ? 'var(--danger-text)' : rSt === 'is-warn' ? 'var(--warn-text)' : 'var(--ok-text)';
       const rEp = fmtEng(r.eDone, r.eTot, m.unit);
+      const stageLbl = getEngineerStage(r.name) || r.role;
+      const fmName = ST.project ? getForeman(ST.project, r.name) : '';
       return '<tr>' +
-        '<td class="eng-name">' + esc(r.name) + (r.role ? '<span class="eng-role">' + esc(r.role) + '</span>' : '') + '</td>' +
+        '<td class="eng-name">' + esc(r.name) +
+          (stageLbl ? '<span class="eng-role">' + esc(stageLbl) + '</span>' : '') +
+          (fmName ? '<span class="eng-fm">班长：' + esc(fmName) + '</span>' : '') +
+        '</td>' +
         tds +
         '<td class="m-sum">' +
           (r.total > 0
-            ? '<div class="m-top num"><span class="m-qty">' + r.done + '/' + r.total + '</span><span class="m-pct" style="color:' + rCol + '">' + rPct + '%</span></div>' +
-              (showEng ? '<div class="m-eng num"><span>' + rEp.d + '/' + rEp.t + '</span><span>' + rEp.u + '</span></div>' : '')
+            ? '<div class="sum-stack num"><span class="m-pct" style="color:' + rCol + '">' + rPct + '%</span><span class="m-qty">' + r.done + '/' + r.total + '</span></div>' +
+              (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + rEp.d + '/' + rEp.t + '</span><span>' + rEp.u + '</span></div>' : '')
             : '<div class="num" style="text-align:center;color:var(--ink-3);">—</div>') +
         '</td>' +
       '</tr>';
@@ -519,8 +558,8 @@
       const st = (m.today && m.dates[idx] > m.today && ct.done === 0) ? '' : stateOf(pct);
       const col = st === 'is-danger' ? 'var(--danger-text)' : st === 'is-warn' ? 'var(--warn-text)' : st === 'is-ok' ? 'var(--ok-text)' : 'var(--ink-2)';
       const ep = fmtEng(ct.eDone, ct.eTot, m.unit);
-      return '<td><div class="m-top num"><span class="m-qty">' + ct.done + '/' + ct.total + '</span><span class="m-pct" style="color:' + col + '">' + pct + '%</span></div>' +
-        (showEng ? '<div class="m-eng num"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') + '</td>';
+      return '<td><div class="sum-stack num"><span class="m-pct" style="color:' + col + '">' + pct + '%</span><span class="m-qty">' + ct.done + '/' + ct.total + '</span></div>' +
+        (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') + '</td>';
     }).join('');
 
     const gPct = grand.total ? Math.round((grand.done / grand.total) * 100) : 0;
@@ -544,11 +583,28 @@
           '<tfoot><tr>' +
             '<td style="font-weight:700;padding-left:9px;">合计</td>' +
             footTds +
-            '<td><div class="m-top num"><span class="m-qty">' + grand.done + '/' + grand.total + '</span><span class="m-pct" style="color:' + gCol + '">' + gPct + '%</span></div>' +
-              (showEng ? '<div class="m-eng num"><span>' + gEp.d + '/' + gEp.t + '</span><span>' + gEp.u + '</span></div>' : '') + '</td>' +
+            '<td><div class="sum-stack num"><span class="m-pct" style="color:' + gCol + '">' + gPct + '%</span><span class="m-qty">' + grand.done + '/' + grand.total + '</span></div>' +
+              (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + gEp.d + '/' + gEp.t + '</span><span>' + gEp.u + '</span></div>' : '') + '</td>' +
           '</tr></tfoot>' +
         '</table>' +
       '</div>' +
+      (function () {
+        const chips = m.rows.slice(0, 6).map(r => {
+          const st = getEngineerStage(r.name);
+          const fm = ST.project ? getForeman(ST.project, r.name) : '';
+          if (!st && !fm) return '';
+          return '<span class="fm-chip">' +
+            (st ? '<span class="fm-stage">' + esc(st) + '</span>' : '') +
+            '<span>' + esc(r.name) + '</span>' +
+            (fm ? '<strong>班长 ' + esc(fm) + '</strong>' : '') +
+          '</span>';
+        }).filter(Boolean);
+        if (!chips.length) return '';
+        const lbl = ST.project ? (esc(ST.project) + ' 当班班长') : '工序分工';
+        return '<div class="foreman-strip"><span class="fm-strip-label">' + lbl + '</span>' + chips.join('') +
+          (!ST.project ? '<span style="font-size:11.5px;color:var(--ink-3);margin-left:auto">选左侧项目显示对应班长</span>' : '') +
+        '</div>';
+      })() +
       '<div class="matrix-foot">' +
         '<div class="legend-row">' +
           '<span><i class="lg-dot" style="background:var(--ok)"></i>≥90%</span>' +
