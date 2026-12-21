@@ -140,6 +140,121 @@ def norm_layout(v):
             'heights': {k: heights[k] for k in heights}}
 
 
+# 电视大屏车间花名册：默认仅含车间结构（不含硬编码真实姓名），由管理员在「权限管理」维护或通过 APS_TV_WORKSHOPS_JSON 引导
+_DEFAULT_TV_WORKSHOPS = (
+    {'id': 'carbon', 'name': '碳钢管车间', 'short': '碳钢管', 'supervisor': '', 'engineers': []},
+    {'id': 'nonferrous', 'name': '有色金属管车间', 'short': '有色金属管', 'supervisor': '', 'engineers': []},
+)
+_TV_WS_ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,31}$')
+
+
+def norm_tv_workshops(raw):
+    """校验并规范化电视大屏车间花名册配置。"""
+    if not isinstance(raw, list):
+        raise ValueError('车间花名册必须是数组')
+    if len(raw) > 20:
+        raise ValueError('最多配置 20 个车间')
+    seen_ids = set()
+    out = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError('车间条目格式无效')
+        wid = str(item.get('id') or '').strip().lower()
+        if not wid or wid == 'all' or not _TV_WS_ID_RE.match(wid):
+            raise ValueError('车间标识仅支持小写字母/数字/下划线/短横线，且不能为 all：' + wid)
+        if wid in seen_ids:
+            raise ValueError('车间标识重复：' + wid)
+        seen_ids.add(wid)
+        name = str(item.get('name') or '').strip()
+        if not name or len(name) > 40:
+            raise ValueError('车间名称必填且不超过 40 字（' + wid + '）')
+        short = str(item.get('short') or '').strip()
+        if not short:
+            short = name[:-2] if name.endswith('车间') and len(name) > 2 else name
+        short = short[:16]
+        sup = str(item.get('supervisor') or '').strip()
+        if len(sup) > 20 or any(ch in sup for ch in '\t\r\n'):
+            raise ValueError('主管姓名格式无效（' + wid + '）')
+        raw_engs = item.get('engineers')
+        if isinstance(raw_engs, str):
+            eng_tokens = re.split(r'[，,、;；\n]+', raw_engs)
+        elif isinstance(raw_engs, list):
+            eng_tokens = [str(x or '') for x in raw_engs]
+        else:
+            eng_tokens = []
+        engs = []
+        seen_e = set()
+        for tok in eng_tokens:
+            n = tok.strip()
+            if not n or n == sup or n in seen_e:
+                continue
+            if len(n) > 20 or any(ch in n for ch in '\t\r\n'):
+                raise ValueError('工程师姓名格式无效：' + n)
+            seen_e.add(n)
+            engs.append(n)
+        if len(engs) > 50:
+            raise ValueError('单个车间最多配置 50 位工程师（' + wid + '）')
+        out.append({
+            'id': wid,
+            'name': name,
+            'short': short,
+            'supervisor': sup,
+            'engineers': engs,
+        })
+    return out
+
+
+def load_tv_workshops(c):
+    """读取电视大屏车间花名册：优先 SQLite app_layout，其次环境变量 APS_TV_WORKSHOPS_JSON，最后空花名册默认结构。"""
+    r = c.execute('SELECT v,updated_at,updated_by FROM app_layout WHERE k=?', ('tv_workshops',)).fetchone()
+    if r:
+        try:
+            ws = norm_tv_workshops(json.loads(r['v']))
+            return ws, r['updated_at'], r['updated_by']
+        except (ValueError, TypeError):
+            pass
+    env_raw = (os.environ.get('APS_TV_WORKSHOPS_JSON') or '').strip()
+    if env_raw:
+        try:
+            ws = norm_tv_workshops(json.loads(env_raw))
+            return ws, None, 'env'
+        except (ValueError, TypeError):
+            pass
+    return [dict(x, engineers=list(x['engineers'])) for x in _DEFAULT_TV_WORKSHOPS], None, None
+
+
+def _migrate_tv_workshops_name(c, old, new):
+    """用户改名时同步迁移 tv_workshops 中的主管/工程师姓名（不提交，由调用方统一 commit）。"""
+    if not old or not new or old == new:
+        return 0
+    r = c.execute('SELECT v,updated_by FROM app_layout WHERE k=?', ('tv_workshops',)).fetchone()
+    if not r:
+        return 0
+    try:
+        ws = norm_tv_workshops(json.loads(r['v']))
+    except (ValueError, TypeError):
+        return 0
+    changed = 0
+    for item in ws:
+        if item['supervisor'] == old:
+            item['supervisor'] = new
+            changed += 1
+        new_engs = []
+        seen = set()
+        for e in item['engineers']:
+            e2 = new if e == old else e
+            if e != e2:
+                changed += 1
+            if e2 and e2 != item['supervisor'] and e2 not in seen:
+                seen.add(e2)
+                new_engs.append(e2)
+        item['engineers'] = new_engs
+    if changed:
+        c.execute('UPDATE app_layout SET v=?,updated_at=? WHERE k=?',
+                  (json.dumps(ws, ensure_ascii=False), now(), 'tv_workshops'))
+    return changed
+
+
 _DB_LOCAL = threading.local()
 _CACHE_LOCK = threading.Lock()
 _DATA_VER = 0
@@ -1151,6 +1266,27 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({'error': str(e)}, 400)
                 finally:
                     c.close()
+            if u.path == '/api/tv/workshops':
+                # 电视大屏车间花名册写入：需具备「用户管理」权限（管理员可编辑，全站共享）
+                c = db()
+                try:
+                    user = self.sess_user(c)
+                    if not self.user_can(user, 'users'):
+                        return self.send_json({'ok': False, 'error': '无「用户管理」权限'}, 403)
+                    workshops = norm_tv_workshops(self.body_json().get('workshops'))
+                    ts = now()
+                    by = user.get('name') or user.get('email') or '管理员'
+                    c.execute('INSERT INTO app_layout(k,v,updated_at,updated_by) VALUES(?,?,?,?) '
+                              'ON CONFLICT(k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at,updated_by=excluded.updated_by',
+                              ('tv_workshops', json.dumps(workshops, ensure_ascii=False), ts, by))
+                    log_event(c, '', '车间配置', '更新电视大屏车间花名册（%d 个车间）' % len(workshops), by)
+                    c.commit()
+                    bump_data_version()
+                    return self.send_json({'ok': True, 'workshops': workshops, 'updated_at': ts, 'updated_by': by})
+                except ValueError as e:
+                    return self.send_json({'ok': False, 'error': str(e)}, 400)
+                finally:
+                    c.close()
             if u.path == '/api/exc/import_xlsx':
                 return self.exc_import_xlsx()
             if u.path == '/api/plan/import_xlsx':
@@ -1294,6 +1430,7 @@ class Handler(BaseHTTPRequestHandler):
                             n_plan = c.execute(
                                 'UPDATE plan_items SET supervisor=? WHERE TRIM(supervisor)=?',
                                 (new, old)).rowcount
+                            _migrate_tv_workshops_name(c, old, new)
                             log_event(c, '', '改名',
                                       '用户 %s 姓名「%s」→「%s」；迁移异常主管 %d 条、计划主管 %d 条'
                                       % (b.get('email'), old, new, n_exc, n_plan),
@@ -1780,6 +1917,13 @@ class Handler(BaseHTTPRequestHandler):
                             'updated_at': r['updated_at'] if r else None,
                             'updated_by': r['updated_by'] if r else None}
                 return self.send_cached_json(ck, _build_layout)
+            if p == '/api/tv/workshops':
+                # 电视大屏车间花名册：全站可读，写入需「用户管理」权限（见 do_POST）
+                ck = ('/api/tv/workshops', _db_cache_token(c))
+                def _build_tv_ws():
+                    ws, ts, by = load_tv_workshops(c)
+                    return {'ok': True, 'workshops': ws, 'updated_at': ts, 'updated_by': by}
+                return self.send_cached_json(ck, _build_tv_ws)
             if p == '/api/batches':
                 inc = (q.get('include_archived') or [''])[0] == '1'
                 ck = ('/api/batches', inc, _db_cache_token(c))
