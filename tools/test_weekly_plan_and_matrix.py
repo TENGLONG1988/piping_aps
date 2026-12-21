@@ -105,9 +105,9 @@ def test_weekly_import_serial_date_audit_and_qty_match():
     assert sup_map['王云龙']['missing_count'] == 1
     assert sup_map['王云龙']['missing_items'][0]['pipe_no'] == 'B101-01-SP1'
 
-    # 快照可读回
+    # 实时校验口径（本次改动：get_weekly_audit 不再读旧快照，打开即实时计算）
     snap = plan.get_weekly_audit(c, ref_date=date(2026, 12, 17))
-    assert snap['from_snapshot'] is True
+    assert snap['from_snapshot'] is False
     assert snap['total_missing'] == 1
 
 

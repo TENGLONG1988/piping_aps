@@ -28,7 +28,9 @@ def api(path, body=None, opener=None, method=None, headers=None):
 def main():
     from server import app as appmod
     from server import auth as auth_mod
+    from datetime import date as _date
     import threading
+    _TODAY = _date.today().isoformat()  # 用当日日期，避免夹具落入已锁定的历史周期
     appmod.init_db()  # 与 main() 同链路: 建表+迁移
     srv = appmod.ThreadingHTTPServer(('127.0.0.1', PORT), appmod.Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -161,7 +163,7 @@ def main():
     pid_norm = j['row']['id']
 
     st, j = api('/api/plan/create', {'rec': {
-        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '测试一',
+        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': _TODAY, '主管': '测试一',
         '异常大类': '料', '异常小类': '未授权小类', '异常描述': '违反规范测试'
     }}, u1_op)
     check('计划异常小类受exc_rules规范拦截', st == 400 and '管理员' in j.get('error', ''))
@@ -190,7 +192,7 @@ def main():
           and (j.get('rows') or [{}])[0].get('cat2') == '设备故障', j.get('rows'))
 
     st, j = api('/api/plan/create', {'rec': {
-        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '测试一',
+        '项目号': 'F502', '管段号': 'P-002', '计划完成日期': _TODAY, '主管': '测试一',
         '异常大类': '料', '异常小类': '缺管材', '异常描述': 'DN100无缝管未到货'
     }}, u1_op)
     check('计划填齐异常自动转入异常明细', st == 200 and j['exc_sync'] == 'created' and bool(j['row']['exc_id']))
