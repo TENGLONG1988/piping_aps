@@ -623,6 +623,113 @@ const EXC = (function () {
         if (sel.dataset.email === ST.user.email) await refreshSelf();
       } catch (e) { $('authMsg').textContent = '设置失败：' + e.message; toast('设置失败', true); }
     }));
+    renderTvWorkshopsAdmin(rows);
+  }
+
+  async function renderTvWorkshopsAdmin(userRows) {
+    const el = $('tvWorkshopsAdmin'); if (!el) return;
+    if (!perm('users')) { el.innerHTML = ''; return; }
+    let workshops = [], updatedAt = null, updatedBy = null;
+    try {
+      const r = await fetch('/api/tv/workshops', { credentials: 'same-origin', cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      if (j && j.ok && Array.isArray(j.workshops)) {
+        workshops = j.workshops;
+        updatedAt = j.updated_at || null;
+        updatedBy = j.updated_by || null;
+      }
+    } catch (e) { /* 忽略 */ }
+
+    const userNames = (userRows || []).map(u => (u.name || '').trim()).filter(Boolean);
+    const dlHtml = '<datalist id="tvWsUserNames">' +
+      Array.from(new Set(userNames)).map(n => '<option value="' + esc(n) + '"></option>').join('') +
+      '</datalist>';
+
+    const draw = () => {
+      const metaTip = updatedAt
+        ? ('最近更新：' + esc(updatedAt) + (updatedBy ? (' · ' + esc(updatedBy)) : ''))
+        : '尚未在服务端保存花名册（当前为空模板），填写后点击「保存花名册」立即对电视大屏生效。';
+      el.innerHTML = dlHtml +
+        '<div class="lead" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">' +
+          '<span>' + metaTip + ' 工程师姓名用逗号或顿号分隔；大屏直达链接为 <code>/tv.html?workshop=标识&amp;kiosk=1</code>。</span>' +
+          '<span style="display:flex;gap:8px">' +
+            '<button type="button" class="btn" id="tvWsAddBtn">+ 新增车间</button>' +
+            '<button type="button" class="btn btn-primary" id="tvWsSaveBtn">保存花名册</button>' +
+          '</span>' +
+        '</div>' +
+        '<div class="table-wrap"><table><thead><tr>' +
+          '<th style="width:120px">标识 (URL)</th>' +
+          '<th style="width:150px">车间名称</th>' +
+          '<th style="width:110px">简称</th>' +
+          '<th style="width:120px">主管</th>' +
+          '<th>工程师（逗号/顿号分隔）</th>' +
+          '<th style="width:130px">操作</th>' +
+        '</tr></thead><tbody id="tvWsTbody">' +
+        workshops.map((w, idx) =>
+          '<tr data-ws-idx="' + idx + '">' +
+            '<td><input class="nameEdit tvWsId" value="' + esc(w.id || '') + '" placeholder="carbon" maxlength="32"></td>' +
+            '<td><input class="nameEdit tvWsName" value="' + esc(w.name || '') + '" placeholder="碳钢管车间" maxlength="40"></td>' +
+            '<td><input class="nameEdit tvWsShort" value="' + esc(w.short || '') + '" placeholder="碳钢管" maxlength="16"></td>' +
+            '<td><input class="nameEdit tvWsSup" list="tvWsUserNames" value="' + esc(w.supervisor || '') + '" placeholder="主管姓名" maxlength="20"></td>' +
+            '<td><input class="nameEdit tvWsEng" style="width:100%" value="' + esc((w.engineers || []).join('、')) + '" placeholder="姓名1、姓名2、姓名3"></td>' +
+            '<td style="white-space:nowrap">' +
+              (w.id ? '<a class="btn" style="text-decoration:none;margin-right:4px" target="_blank" href="/tv.html?workshop=' + encodeURIComponent(w.id) + '&kiosk=1">大屏</a>' : '') +
+              '<button type="button" class="btn" data-ws-del="' + idx + '">删除</button>' +
+            '</td>' +
+          '</tr>'
+        ).join('') +
+        '</tbody></table></div><div id="tvWsMsg" style="font-size:12px;color:var(--ink-2);margin-top:8px"></div>';
+
+      const readRows = () => Array.from(el.querySelectorAll('#tvWsTbody tr')).map(tr => ({
+        id: (tr.querySelector('.tvWsId').value || '').trim().toLowerCase(),
+        name: (tr.querySelector('.tvWsName').value || '').trim(),
+        short: (tr.querySelector('.tvWsShort').value || '').trim(),
+        supervisor: (tr.querySelector('.tvWsSup').value || '').trim(),
+        engineers: (tr.querySelector('.tvWsEng').value || '').split(/[，,、;；\n]+/).map(s => s.trim()).filter(Boolean),
+      }));
+
+      const addBtn = $('tvWsAddBtn');
+      if (addBtn) addBtn.onclick = () => {
+        workshops = readRows();
+        workshops.push({ id: '', name: '', short: '', supervisor: '', engineers: [] });
+        draw();
+      };
+      el.querySelectorAll('button[data-ws-del]').forEach(btn => {
+        btn.onclick = () => {
+          workshops = readRows();
+          workshops.splice(Number(btn.dataset.wsDel), 1);
+          draw();
+        };
+      });
+      const saveBtn = $('tvWsSaveBtn');
+      if (saveBtn) saveBtn.onclick = async () => {
+        const payload = readRows();
+        saveBtn.disabled = true;
+        try {
+          const r = await fetch('/api/tv/workshops', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workshops: payload }),
+          });
+          const j = await r.json();
+          if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+          workshops = j.workshops || payload;
+          updatedAt = j.updated_at || null;
+          updatedBy = j.updated_by || null;
+          toast('车间大屏花名册已保存');
+          draw();
+          const m = $('tvWsMsg');
+          if (m) m.textContent = '已保存 ' + workshops.length + ' 个车间配置，电视大屏将在下一次轮询（30 秒内）自动更新。';
+        } catch (e) {
+          saveBtn.disabled = false;
+          const m = $('tvWsMsg');
+          if (m) m.textContent = '保存失败：' + e.message;
+          toast('保存失败：' + e.message, true);
+        }
+      };
+    };
+    draw();
   }
 
   // 面板重渲染后补写提示：innerHTML 重写会把旧的 #authMsg 一起冲掉
