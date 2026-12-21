@@ -758,97 +758,173 @@ const PLAN = (function () {
       '</button>'
     ).join('') + '</div>';
 
-    // 3. 责任工程师推进条
-    const ownerMap = {};
-    items.forEach(r => {
-      const o = ownerMap[r.owner] || (ownerMap[r.owner] = { owner: r.owner, total: 0, done: 0, risk: 0, und: 0, blk: 0, urg: 0 });
-      o.total++;
-      if (r.stage === 'done') o.done++;
-      else if (r.stage === 'undecomposed') { o.risk++; o.und++; }
-      else if (r.stage === 'blocked') { o.risk++; o.blk++; }
-      else if (r.stage === 'overdue' || r.stage === 'due_today') { o.risk++; o.urg++; }
-    });
-    const ownerArr = Object.values(ownerMap).sort((a, b) => b.risk - a.risk || b.total - a.total || a.owner.localeCompare(b.owner, 'zh'));
-    const ownerHtml = ownerArr.length > 1
-      ? '<div class="prio-owner-strip">' +
-        '<button type="button" class="prio-owner-chip' + (!ST.prioOwner ? ' active' : '') + '" data-prio-owner="">全部工程师 (' + total + ')</button>' +
-        ownerArr.map(o => {
-          const tags = [];
-          if (o.und) tags.push('未分解' + o.und);
-          if (o.blk) tags.push('阻塞' + o.blk);
-          if (o.urg) tags.push('急' + o.urg);
-          return '<button type="button" class="prio-owner-chip' + (o.risk ? ' has-risk' : '') + (ST.prioOwner === o.owner ? ' active' : '') + '" data-prio-owner="' + esc(o.owner) + '">' +
-            '<span class="dm-avatar" style="width:18px;height:18px;font-size:10px">' + esc(o.owner.slice(0, 1)) + '</span>' +
-            '<span>' + esc(o.owner) + '</span>' +
-            '<span class="prio-owner-stat">' + o.done + '/' + o.total + (tags.length ? ' · <b style="color:var(--red)">' + tags.join('/') + '</b>' : '') + '</span>' +
-          '</button>';
-        }).join('') + '</div>'
-      : '';
-
-    // 4. 筛选后的高优先级推进表
+    // 3. 各主管高优先级日计划完成矩阵（联动顶部项目/工程师与漏斗筛选，替代原 30 条明细表）
     const shown = items.filter(r => {
-      if (ST.prioOwner && r.owner !== ST.prioOwner) return false;
       if (ST.prioStage === 'all') return true;
       if (ST.prioStage === 'urgent') return r.stage === 'overdue' || r.stage === 'due_today';
       return r.stage === ST.prioStage;
     });
-    const stageCls = s => s === 'done' ? 'ok' : (s === 'in_progress' ? 'plan' : (s === 'due_today' ? 'warn' : 'err'));
-    const tblHtml = shown.length
-      ? '<div class="table-wrap"><table><thead><tr>' +
-          '<th>推进状态</th><th>项目号</th><th>管段号</th><th>任务项</th><th>工程师</th>' +
-          '<th>周计划完成</th><th>外场需求</th><th>日计划日期</th><th>日计划完成</th><th>阻塞异常 / 备注</th><th>操作</th>' +
+
+    const dmMeta = pb.daily_matrix || {};
+    const todayStr = pb.today || '';
+    const tomorrowDate = todayStr ? new Date(todayStr + 'T00:00:00') : null;
+    if (tomorrowDate) tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+    const tomorrowStr = tomorrowDate
+      ? (tomorrowDate.getFullYear() + '-' + String(tomorrowDate.getMonth() + 1).padStart(2, '0') + '-' + String(tomorrowDate.getDate()).padStart(2, '0'))
+      : '';
+
+    let dates = Array.isArray(dmMeta.dates) ? dmMeta.dates.slice() : [];
+    if (!dates.length) {
+      const dset = new Set();
+      shown.forEach(r => (r.day_entries || []).forEach(e => { if (e.plan_date) dset.add(e.plan_date); }));
+      dates = [...dset].sort().slice(-14);
+    }
+    const dateSet = new Set(dates);
+    const wkNames = ['日', '一', '二', '三', '四', '五', '六'];
+    const fmtDayHdr = d => {
+      const dt = new Date(d + 'T00:00:00');
+      const wk = isNaN(dt.getTime()) ? '' : ('周' + wkNames[dt.getDay()]);
+      const tag = d === todayStr ? ' · 今天' : (d === tomorrowStr ? ' · 明天' : '');
+      return '<span class="dm-day-main">' + esc(d.slice(5)) + '</span><span class="dm-day-sub">' + esc(wk + tag) + '</span>';
+    };
+
+    const rowMap = {};
+    const colTotals = {};
+    dates.forEach(d => { colTotals[d] = { total: 0, done: 0, blocked: 0 }; });
+    let grandTotal = 0, grandDone = 0, grandUnd = 0, grandBlk = 0;
+
+    shown.forEach(r => {
+      const ow = r.owner || '未指派';
+      const slot = rowMap[ow] || (rowMap[ow] = {
+        owner: ow, total: 0, done: 0, undecomposed: 0, blocked: 0, urgent: 0, risk: 0, cells: {},
+      });
+      slot.total++;
+      grandTotal++;
+      if (r.stage === 'done') { slot.done++; grandDone++; }
+      else if (r.stage === 'undecomposed') { slot.undecomposed++; slot.risk++; grandUnd++; }
+      else if (r.stage === 'blocked') { slot.blocked++; slot.risk++; grandBlk++; }
+      else if (r.stage === 'overdue' || r.stage === 'due_today') { slot.urgent++; slot.risk++; }
+
+      (r.day_entries || []).forEach(e => {
+        const dt = e.plan_date;
+        if (!dt || !dateSet.has(dt)) return;
+        const cell = slot.cells[dt] || (slot.cells[dt] = { total: 0, done: 0, blocked: 0 });
+        cell.total++;
+        colTotals[dt].total++;
+        if (e.done) {
+          cell.done++;
+          colTotals[dt].done++;
+        } else if (r.has_blocker) {
+          cell.blocked++;
+          colTotals[dt].blocked++;
+        }
+      });
+    });
+
+    const matrixRows = Object.values(rowMap).sort((a, b) => b.risk - a.risk || b.total - a.total || a.owner.localeCompare(b.owner, 'zh'));
+    const cellCls = (d, done, tot, blk) => {
+      if (blk > 0) return 'err';
+      if (tot > 0 && done >= tot) return 'ok';
+      if (todayStr && d > todayStr) return 'future';
+      const rate = tot ? (done / tot * 100) : 0;
+      if (rate >= 80) return 'warn';
+      return 'err';
+    };
+
+    const modeHint = (dmMeta.mode === 'recent')
+      ? '全部周期模式 · 仅展示最近有高优日计划的 ' + dates.length + ' 天'
+      : ('当前周期共 ' + dates.length + ' 天');
+
+    const matrixHtml = matrixRows.length
+      ? '<div class="prio-matrix-bar">' +
+          '<span class="prio-matrix-title">各主管高优先级日计划完成矩阵</span>' +
+          '<span class="prio-matrix-hint">' + esc(modeHint) + ' · 点击格子下钻日计划明细，点击主管/未分解直达高优周计划</span>' +
+        '</div>' +
+        '<div class="table-wrap"><table class="dm-table prio-dm-table"><thead><tr>' +
+          '<th class="dm-sticky-l">主管</th>' +
+          dates.map(d => {
+            const cls = d === todayStr ? 'dm-today-col' : (d === tomorrowStr ? 'dm-tomorrow-col' : '');
+            return '<th class="' + cls + '">' + fmtDayHdr(d) + '</th>';
+          }).join('') +
+          '<th class="prio-col-risk">未分解</th>' +
+          '<th class="prio-col-risk">阻塞</th>' +
+          '<th class="dm-sticky-r">合计完成</th>' +
         '</tr></thead><tbody>' +
-        shown.slice(0, 30).map(r => {
-          const dueMeta = (!r.completed && r.delay_days != null && r.delay_days > 0)
-            ? ' <span class="plan-delay late">+' + r.delay_days + '天</span>' : '';
-          const fieldMeta = (!r.completed && r.field_days_left != null && r.field_days_left <= 3)
-            ? ' <span class="plan-delay ' + (r.field_days_left < 0 ? 'late' : 'ontime') + '">' +
-              (r.field_days_left < 0 ? ('超' + (-r.field_days_left) + '天') : (r.field_days_left === 0 ? '今日' : ('剩' + r.field_days_left + '天'))) + '</span>'
-            : '';
-          const excCell = r.has_blocker
-            ? '<button type="button" class="plan-exc-link" data-prio-exc="' + esc(r.pipe_no) + '" title="' + esc(r.open_exc_summary) + '">异常 #' + r.open_exc_id + (r.open_exc_count > 1 ? (' +' + (r.open_exc_count - 1)) : '') + '</button>' +
-              (r.note ? ' <span class="prio-exc-note" title="' + esc(r.note) + '" style="color:var(--ink-3)">' + esc(r.note) + '</span>' : '')
-            : (r.note ? '<span class="prio-exc-note" title="' + esc(r.note) + '">' + esc(r.note) + '</span>' : '<span style="color:var(--ink-4)">—</span>');
-          const opBtn = r.decomposed
-            ? '<button type="button" class="btn" style="padding:2px 8px" data-prio-day="' + esc(r.pipe_no) + '" data-prio-sup="' + esc(r.owner) + '">看日计划</button>'
-            : '<button type="button" class="btn btn-primary" style="padding:2px 8px" data-prio-wk="' + esc(r.owner) + '">去分解</button>';
+        matrixRows.map(row => {
+          const rate = row.total ? Math.round(row.done / row.total * 100) : 0;
+          const dateCells = dates.map(d => {
+            const cell = row.cells[d];
+            const tdCls = d === tomorrowStr ? 'dm-tomorrow-col' : '';
+            if (!cell || !cell.total) {
+              return '<td class="' + tdCls + '"><span class="dm-empty">—</span></td>';
+            }
+            const pct = Math.round(cell.done / cell.total * 100);
+            const cls = cellCls(d, cell.done, cell.total, cell.blocked);
+            const blkTag = cell.blocked ? '<span class="prio-cell-blk">阻' + cell.blocked + '</span>' : '';
+            return '<td class="' + tdCls + '">' +
+              '<button type="button" class="dm-cell ' + cls + '" data-prio-mcell="1" data-prio-sup="' + esc(row.owner) + '" data-prio-date="' + esc(d) + '" title="' + esc(row.owner) + ' · ' + esc(d) + ' 高优日计划完工 ' + cell.done + '/' + cell.total + '（点击下钻）">' +
+                '<span class="dm-cell-frac">' + cell.done + '/' + cell.total + blkTag + '</span>' +
+                '<span class="dm-cell-pct">' + pct + '%</span>' +
+                '<span class="dm-cell-bar"><i style="width:' + pct + '%"></i></span>' +
+              '</button>' +
+            '</td>';
+          }).join('');
+          const undCell = row.undecomposed
+            ? '<button type="button" class="prio-risk-btn err" data-prio-wk="' + esc(row.owner) + '" title="点击查看并分解未排入日计划的高优管段">' + row.undecomposed + '</button>'
+            : '<span class="dm-empty">0</span>';
+          const blkCell = row.blocked
+            ? '<button type="button" class="prio-risk-btn err" data-prio-wk-all="' + esc(row.owner) + '" title="存在未关闭异常阻塞的高优管段">' + row.blocked + '</button>'
+            : '<span class="dm-empty">0</span>';
           return '<tr>' +
-            '<td><span class="plan-status ' + stageCls(r.stage) + '">' + esc(r.stage_label) + '</span></td>' +
-            '<td><b>' + esc(r.project_no) + '</b></td>' +
-            '<td><b>' + esc(r.pipe_no) + '</b></td>' +
-            '<td>' + esc(r.task_item || '—') + '</td>' +
-            '<td>' + esc(r.owner) + '</td>' +
-            '<td>' + esc(r.plan_date || '—') + dueMeta + '</td>' +
-            '<td>' + esc(r.field_need_date || '—') + fieldMeta + '</td>' +
-            '<td>' + (r.day_plan_date ? esc(r.day_plan_date) : '<span style="color:var(--red)">未排日计划</span>') + '</td>' +
-            '<td>' + (r.day_actual_date ? '<span style="color:var(--green);font-weight:600">' + esc(r.day_actual_date) + '</span>' : '<span style="color:var(--ink-4)">—</span>') + '</td>' +
-            '<td>' + excCell + '</td>' +
-            '<td>' + opBtn + '</td>' +
+            '<td class="dm-sticky-l">' +
+              '<button type="button" class="dm-sup-btn" data-prio-wk-all="' + esc(row.owner) + '" title="查看 ' + esc(row.owner) + ' 的高优先级周计划明细">' +
+                '<span class="dm-avatar">' + esc(row.owner.slice(0, 1)) + '</span>' +
+                '<span>' + esc(row.owner) + '</span>' +
+              '</button>' +
+            '</td>' +
+            dateCells +
+            '<td>' + undCell + '</td>' +
+            '<td>' + blkCell + '</td>' +
+            '<td class="dm-sticky-r">' +
+              '<div class="dm-sum-main">' + row.done + ' / ' + row.total + '</div>' +
+              '<div class="dm-sum-sub">' + rate + '%' + (row.urgent ? ' · <b style="color:var(--orange)">急' + row.urgent + '</b>' : '') + '</div>' +
+            '</td>' +
           '</tr>';
         }).join('') +
-        '</tbody></table></div>' +
-        (shown.length > 30 ? '<div class="exc-foot">仅展示最紧急前 30 条（共 ' + shown.length + ' 条），点击右上角「查看高优明细」查看全部</div>' : '')
+        '</tbody><tfoot><tr>' +
+          '<td class="dm-sticky-l">合计</td>' +
+          dates.map(d => {
+            const ct = colTotals[d];
+            const tdCls = d === tomorrowStr ? 'dm-tomorrow-col' : '';
+            if (!ct || !ct.total) return '<td class="' + tdCls + '"><span class="dm-empty">—</span></td>';
+            const pct = Math.round(ct.done / ct.total * 100);
+            return '<td class="' + tdCls + '"><div class="dm-sum-main">' + ct.done + '/' + ct.total + '</div><div class="dm-sum-sub">' + pct + '%</div></td>';
+          }).join('') +
+          '<td>' + (grandUnd ? '<b style="color:var(--red)">' + grandUnd + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
+          '<td>' + (grandBlk ? '<b style="color:var(--red)">' + grandBlk + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
+          '<td class="dm-sticky-r">' +
+            '<div class="dm-sum-main">' + grandDone + ' / ' + grandTotal + '</div>' +
+            '<div class="dm-sum-sub">' + (grandTotal ? Math.round(grandDone / grandTotal * 100) : 0) + '%</div>' +
+          '</td>' +
+        '</tr></tfoot></table></div>' +
+        (ST.prioStage === 'undecomposed' ? '<div class="exc-foot">当前仅筛选「未分解」高优管段，尚未落到具体日期列；请点击「未分解」列数字前往周计划明细补排日计划。</div>' : '')
       : '<div class="empty" style="padding:16px">当前筛选状态下无高优先级管段</div>';
 
-    bodyEl.innerHTML = progHtml + funnelHtml + ownerHtml + tblHtml;
+    bodyEl.innerHTML = progHtml + funnelHtml + matrixHtml;
     bodyEl.querySelectorAll('[data-prio-stage]').forEach(b => b.addEventListener('click', () => {
       ST.prioStage = b.dataset.prioStage;
       renderPriorityBoard();
     }));
-    bodyEl.querySelectorAll('[data-prio-owner]').forEach(b => b.addEventListener('click', () => {
-      ST.prioOwner = b.dataset.prioOwner;
-      renderPriorityBoard();
-    }));
-    bodyEl.querySelectorAll('[data-prio-exc]').forEach(b => b.addEventListener('click', () => {
-      jumpToExc(b.dataset.prioExc);
-    }));
-    bodyEl.querySelectorAll('[data-prio-day]').forEach(b => b.addEventListener('click', () => {
-      const flt = { pipe_no: b.dataset.prioDay };
+    bodyEl.querySelectorAll('[data-prio-mcell]').forEach(b => b.addEventListener('click', () => {
+      const flt = { plan_date: b.dataset.prioDate };
       if (b.dataset.prioSup && b.dataset.prioSup !== '未指派') flt.supervisor = b.dataset.prioSup;
       drillToDetail({ filters: flt });
     }));
     bodyEl.querySelectorAll('[data-prio-wk]').forEach(b => b.addEventListener('click', () => {
       openWeekly({ cycle: ST.prioCycle, owner: b.dataset.prioWk === '未指派' ? '' : b.dataset.prioWk, status: 'missing', priority: 'high' });
+    }));
+    bodyEl.querySelectorAll('[data-prio-wk-all]').forEach(b => b.addEventListener('click', () => {
+      openWeekly({ cycle: ST.prioCycle, owner: b.dataset.prioWkAll === '未指派' ? '' : b.dataset.prioWkAll, status: 'all', priority: 'high' });
     }));
   }
 
