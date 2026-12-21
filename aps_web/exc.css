@@ -1587,3 +1587,61 @@ table.dm-table {
 @media (max-width: 600px) {
   .prio-funnel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.prio-matrix-bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 2px 0 8px;
+}
+.prio-matrix-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--ink);
+}
+.prio-matrix-hint {
+  font-size: var(--fs-xs);
+  color: var(--ink-4);
+}
+.prio-dm-table button.dm-cell {
+  font-family: inherit;
+  width: 100%;
+  background-clip: padding-box;
+}
+.prio-col-risk {
+  min-width: 60px;
+}
+.prio-cell-blk {
+  display: inline-block;
+  margin-left: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(220, 38, 38, 0.16);
+  color: var(--red);
+  vertical-align: middle;
+}
+.prio-risk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: var(--red-soft);
+  color: var(--red);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.prio-risk-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--red);
+}
