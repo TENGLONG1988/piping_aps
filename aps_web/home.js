@@ -839,55 +839,19 @@
     },
   };
 
-  // 无侵入接入全站导航与默认首页落位（不修改 exc.js 内部代码）
+  // 接入全站导航（exc.js 已原生支持 home 路由与默认首屏落位首页看板）
   function wireGlobalNav() {
-    const hideHome = () => {
-      const h = $('app-home');
-      if (h) h.classList.remove('active');
-    };
-    const showHome = () => {
-      document.querySelectorAll('.tree-l1').forEach(a => a.classList.toggle('active', a.dataset.page === 'home'));
-      document.querySelectorAll('.tree-l2').forEach(g => g.classList.remove('active'));
-      ['cutting', 'plan', 'exception', 'rules', 'perms', 'todo'].forEach(k => {
-        const el = $('app-' + k);
-        if (el) el.classList.remove('active');
-      });
-      const h = $('app-home');
-      if (h) h.classList.add('active');
-      window.HOME.enter();
-    };
-    let bootDone = false;
-    if (window.EXC && typeof window.EXC.switchPage === 'function') {
+    if (window.EXC && typeof window.EXC.switchPage === 'function' && !window.EXC._homeWired) {
       const orig = window.EXC.switchPage;
       window.EXC.switchPage = function (page) {
-        // 拦截 exc.js 在 DOMContentLoaded 阶段默认的 switchPage('cutting')，确保打开网站首屏落位首页看板
-        if (!bootDone && page === 'cutting') {
-          bootDone = true;
-          showHome();
-          return;
+        if (page === 'todo') {
+          ST.tier = 'front';
+          return orig.call(this, 'home');
         }
-        bootDone = true;
-        if (page === 'home') { showHome(); return; }
-        if (page === 'todo') { ST.tier = 'front'; showHome(); return; }
-        hideHome();
         return orig.apply(this, arguments);
       };
+      window.EXC._homeWired = true;
     }
-    document.addEventListener('click', (e) => {
-      bootDone = true;
-      const l1 = e.target && e.target.closest ? e.target.closest('.tree-l1') : null;
-      if (l1 && l1.dataset && l1.dataset.page) {
-        if (l1.dataset.page === 'home') {
-          e.stopImmediatePropagation();
-          showHome();
-        } else {
-          hideHome();
-        }
-        return;
-      }
-      const sub = e.target && e.target.closest ? e.target.closest('.tree-l2 .nav-item') : null;
-      if (sub) hideHome();
-    }, true);
     // 在首页看板顶栏注入「车间大屏」快捷入口
     const refBtn = $('homeRefreshBtn');
     if (refBtn && refBtn.parentNode && !$('homeTvBtn')) {
@@ -901,9 +865,10 @@
       tvLink.textContent = '📺 车间大屏';
       refBtn.parentNode.insertBefore(tvLink, refBtn);
     }
-    if (document.readyState === 'complete') {
-      bootDone = true;
-      showHome();
+    // 若首屏已激活 #app-home 但尚未初始化数据，立即进入渲染
+    const h = $('app-home');
+    if (h && h.classList.contains('active') && !_inited) {
+      window.HOME.enter();
     }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireGlobalNav);
