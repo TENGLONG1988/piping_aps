@@ -517,7 +517,6 @@
           '<div class="panel-head"><h2>周计划分解校验（上周五~本周四）</h2>' +
             '<div class="panel-head-r">' +
               '<span class="panel-note">点击卡片下钻周计划明细</span>' +
-              '<button class="btn btn-primary" type="button" id="homeMidAuditRunBtn">手动校验</button>' +
             '</div>' +
           '</div>' +
           '<div class="panel-body">' + auditHtml + '</div>' +
@@ -690,8 +689,6 @@
   }
 
   function applyHomePerm() {
-    const auditBtn = $('homeMidAuditRunBtn');
-    if (auditBtn) lockBtn(auditBtn, 'plan_edit');
   }
 
   function bindBodyEvents() {
@@ -730,11 +727,6 @@
       });
     });
 
-    const auditBtn = $('homeMidAuditRunBtn');
-    if (auditBtn) {
-      lockBtn(auditBtn, 'plan_edit');
-      auditBtn.addEventListener('click', () => runWeeklyAudit(auditBtn));
-    }
     const projSel = $('homeMidProjSel');
     if (projSel) {
       projSel.addEventListener('change', () => {
