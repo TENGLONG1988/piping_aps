@@ -164,7 +164,7 @@ def main():
         '项目号': 'F502', '管段号': 'P-002', '计划完成日期': '2026-12-10', '主管': '测试一',
         '异常大类': '料', '异常小类': '未授权小类', '异常描述': '违反规范测试'
     }}, u1_op)
-    check('计划异常小类受exc_rules规范拦截', st == 400 and '余振华' in j.get('error', ''))
+    check('计划异常小类受exc_rules规范拦截', st == 400 and '管理员' in j.get('error', ''))
 
     # 异常侧：登记与编辑同样受填写规范约束（原先只有导入校验，手工建/改能绕过）
     st, j = api('/api/exc/create', {'rec': {
@@ -172,7 +172,7 @@ def main():
         '异常大类': '料', '异常小类': '未授权小类', '异常描述': '登记违反规范',
         '解决人': '测试一', '要求完成日期': '2026-12-20'}}, admin_op)
     check('单条登记违反规范被拒',
-          st == 400 and '余振华' in ''.join(j.get('errs') or []), j)
+          st == 400 and '管理员' in ''.join(j.get('errs') or []), j)
     st, j = api('/api/exc/create', {'rec': {
         '提出日期': '2026-12-01', '提出人': '测试一', '管段号': 'E-RULE',
         '异常大类': '料', '异常小类': '缺管材', '异常描述': '登记合规',
@@ -182,7 +182,7 @@ def main():
     eid = (j.get('rows') or [{}])[0].get('id')
     st, j = api('/api/exc/update', {'id': eid, 'patch': {'异常大类': '机'}}, u1_op)
     check('编辑只改大类致组合不合规被拒',
-          st == 400 and '余振华' in ''.join(j.get('errs') or []), j)
+          st == 400 and '管理员' in ''.join(j.get('errs') or []), j)
     st, j = api('/api/exc/update', {'id': eid, 'patch': {'异常大类': '机', '异常小类': '设备故障'}}, u1_op)
     check('大类小类一起改到合规组合放行', st == 200 and j['ok'])
     st, j = api('/api/exc/list?q=E-RULE')
