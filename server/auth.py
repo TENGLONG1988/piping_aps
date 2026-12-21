@@ -301,6 +301,22 @@ def set_name(c, email, name):
     return old, name
 
 
+def reject_user(c, email):
+    """拒绝并删除待审批账号（仅允许处理 role='pending'，防止误删已激活用户或预置管理员）。"""
+    email = norm_email(email)
+    if email == ADMIN_EMAIL:
+        raise ValueError('预置管理员不可拒绝或删除')
+    row = c.execute('SELECT role, name FROM auth_users WHERE email=?', (email,)).fetchone()
+    if not row:
+        raise ValueError('用户不存在')
+    if row['role'] != 'pending':
+        raise ValueError('仅支持拒绝「待审批」状态的账号；已启用用户请通过角色下拉调整权限')
+    c.execute('DELETE FROM auth_sessions WHERE email=?', (email,))
+    c.execute('DELETE FROM auth_users WHERE email=?', (email,))
+    c.commit()
+    return row['name'] or ''
+
+
 def change_password(c, email, old_pwd, new_pwd):
     """验证原密码并更新为新密码，同时清理该用户旧会话。"""
     email = norm_email(email)

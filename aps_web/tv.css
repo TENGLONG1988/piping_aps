@@ -629,13 +629,13 @@ body.kiosk-mode .tv-controls-ws {
 }
 
 .tv-matrix th.eng-col {
-  width: 84px;
+  width: 108px;
   text-align: left;
   padding-left: 9px;
 }
 
 .tv-matrix th.sum-col {
-  width: 90px;
+  width: 108px;
   color: var(--ink);
 }
 
@@ -696,7 +696,9 @@ body.kiosk-mode .tv-controls-ws {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  min-width: 0;
 }
 
 .m-qty {
@@ -737,14 +739,84 @@ body.kiosk-mode .tv-controls-ws {
   background: rgba(11, 17, 32, 0.72);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
-  padding: 7px 8px;
+  padding: 6px 8px;
+  text-align: center;
+  overflow: hidden;
+  min-width: 0;
 }
 
 .tv-matrix tfoot td {
   background: rgba(11, 17, 32, 0.78);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 7px;
+  padding: 6px 6px;
+  text-align: center;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.sum-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+.sum-stack .m-pct {
+  font-size: 13.5px;
+  line-height: 1.1;
+}
+.sum-stack .m-qty {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  line-height: 1.1;
+}
+.eng-fm {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #7DD3FC;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.foreman-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(11, 17, 32, 0.62);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.fm-strip-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.fm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.fm-chip strong {
+  color: #7DD3FC;
+  font-weight: 700;
+}
+.fm-chip .fm-stage {
+  color: var(--ink-3);
 }
 
 .matrix-foot {
