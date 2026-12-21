@@ -62,6 +62,7 @@ const PLAN = (function () {
     prioCycle: 'current',
     prioStage: 'all',
     prioOwner: '',
+    prioMatrixProj: '',
     gridLimit: RENDER_CHUNK,
     weeklyLimit: RENDER_CHUNK,
     inited: false
@@ -758,8 +759,33 @@ const PLAN = (function () {
       '</button>'
     ).join('') + '</div>';
 
-    // 3. 各主管高优先级日计划完成矩阵（联动顶部项目/工程师与漏斗筛选，替代原 30 条明细表）
-    const shown = items.filter(r => {
+    // 3. 各主管高优先级日计划完成矩阵（支持独立项目筛选 + 海工寸径/商船重量双指标，联动顶部筛选与漏斗）
+    const availPrioProjs = [...new Set(items.map(r => r.project_no).filter(Boolean))].sort();
+    if (ST.prioMatrixProj && !availPrioProjs.includes(ST.prioMatrixProj)) ST.prioMatrixProj = '';
+    const activePrioProj = ST.boardProj || ST.prioMatrixProj;
+    const matrixItems = (ST.prioMatrixProj && !ST.boardProj)
+      ? items.filter(r => r.project_no === ST.prioMatrixProj)
+      : items;
+
+    const isSingleProj = !!activePrioProj;
+    const projType = isSingleProj ? ((ST.meta.project_types && ST.meta.project_types[activePrioProj]) || '海工') : '';
+    const isMerchant = projType === '商船';
+    const engKey = isMerchant ? 'weight_kg' : 'prefab_inch';
+    const engLabel = isMerchant ? '重量' : '寸径';
+
+    const fmtEngPair = (doneVal, planVal) => {
+      if (isMerchant) {
+        if (planVal >= 1000) {
+          return { d: (doneVal / 1000).toFixed(1), p: (planVal / 1000).toFixed(1), u: 't' };
+        }
+        return { d: Math.round(doneVal), p: Math.round(planVal), u: 'kg' };
+      }
+      const f = v => v >= 100 ? Math.round(v) : Number(v.toFixed(1));
+      return { d: f(doneVal), p: f(planVal), u: 'DI' };
+    };
+    const toneColor = cls => cls === 'ok' ? 'var(--green)' : (cls === 'warn' ? 'var(--orange)' : (cls === 'err' ? 'var(--red)' : 'var(--blue)'));
+
+    const shown = matrixItems.filter(r => {
       if (ST.prioStage === 'all') return true;
       if (ST.prioStage === 'urgent') return r.stage === 'overdue' || r.stage === 'due_today';
       return r.stage === ST.prioStage;
@@ -774,6 +800,11 @@ const PLAN = (function () {
       : '';
 
     let dates = Array.isArray(dmMeta.dates) ? dmMeta.dates.slice() : [];
+    if (dmMeta.mode === 'recent' && isSingleProj) {
+      const pDates = new Set();
+      shown.forEach(r => (r.day_entries || []).forEach(e => { if (e.plan_date) pDates.add(e.plan_date); }));
+      if (pDates.size) dates = [...pDates].sort().slice(-14);
+    }
     if (!dates.length) {
       const dset = new Set();
       shown.forEach(r => (r.day_entries || []).forEach(e => { if (e.plan_date) dset.add(e.plan_date); }));
@@ -790,13 +821,15 @@ const PLAN = (function () {
 
     const rowMap = {};
     const colTotals = {};
-    dates.forEach(d => { colTotals[d] = { total: 0, done: 0, blocked: 0 }; });
+    dates.forEach(d => { colTotals[d] = { total: 0, done: 0, blocked: 0, ep: 0, ed: 0, hasEng: false }; });
     let grandTotal = 0, grandDone = 0, grandUnd = 0, grandBlk = 0;
+    let grandEP = 0, grandED = 0, grandHasEng = false;
 
     shown.forEach(r => {
       const ow = r.owner || '未指派';
       const slot = rowMap[ow] || (rowMap[ow] = {
-        owner: ow, total: 0, done: 0, undecomposed: 0, blocked: 0, urgent: 0, risk: 0, cells: {},
+        owner: ow, total: 0, done: 0, undecomposed: 0, blocked: 0, urgent: 0, risk: 0,
+        ep: 0, ed: 0, hasEng: false, cells: {},
       });
       slot.total++;
       grandTotal++;
@@ -805,15 +838,24 @@ const PLAN = (function () {
       else if (r.stage === 'blocked') { slot.blocked++; slot.risk++; grandBlk++; }
       else if (r.stage === 'overdue' || r.stage === 'due_today') { slot.urgent++; slot.risk++; }
 
+      const ev = r[engKey];
+      const hasV = isSingleProj && ev != null && ev !== '' && !isNaN(Number(ev)) && Number(ev) > 0;
+      const numV = hasV ? Number(ev) : 0;
+
       (r.day_entries || []).forEach(e => {
         const dt = e.plan_date;
         if (!dt || !dateSet.has(dt)) return;
-        const cell = slot.cells[dt] || (slot.cells[dt] = { total: 0, done: 0, blocked: 0 });
+        const cell = slot.cells[dt] || (slot.cells[dt] = { total: 0, done: 0, blocked: 0, ep: 0, ed: 0, hasEng: false });
         cell.total++;
         colTotals[dt].total++;
+        if (hasV) {
+          cell.ep += numV; slot.ep += numV; colTotals[dt].ep += numV; grandEP += numV;
+          cell.hasEng = true; slot.hasEng = true; colTotals[dt].hasEng = true; grandHasEng = true;
+        }
         if (e.done) {
           cell.done++;
           colTotals[dt].done++;
+          if (hasV) { cell.ed += numV; slot.ed += numV; colTotals[dt].ed += numV; grandED += numV; }
         } else if (r.has_blocker) {
           cell.blocked++;
           colTotals[dt].blocked++;
@@ -822,6 +864,9 @@ const PLAN = (function () {
     });
 
     const matrixRows = Object.values(rowMap).sort((a, b) => b.risk - a.risk || b.total - a.total || a.owner.localeCompare(b.owner, 'zh'));
+    const rateTone = (pct, d) => (todayStr && d >= todayStr)
+      ? (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'future'))
+      : (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
     const cellCls = (d, done, tot, blk) => {
       if (blk > 0) return 'err';
       if (tot > 0 && done >= tot) return 'ok';
@@ -834,12 +879,30 @@ const PLAN = (function () {
     const modeHint = (dmMeta.mode === 'recent')
       ? '全部周期模式 · 仅展示最近有高优日计划的 ' + dates.length + ' 天'
       : ('当前周期共 ' + dates.length + ' 天');
+    const typeBadgeHtml = isSingleProj
+      ? '<span class="plan-type-tag ' + (isMerchant ? 'merchant' : 'offshore') + '">' +
+        (isMerchant ? '商船 · 数量 + 重量' : '海工 · 数量 + 寸径 (DI)') + '</span>'
+      : '';
+    const projSelectHtml = ST.boardProj
+      ? '<select class="board-select" id="planPrioMatrixProj" disabled title="已由顶部项目筛选锁定">' +
+          '<option value="' + esc(ST.boardProj) + '" selected>' + esc(ST.boardProj) + '（已由顶部筛选）</option></select>'
+      : '<select class="board-select" id="planPrioMatrixProj" title="按项目筛选高优先级矩阵或查看全部项目合计">' +
+          '<option value="">全部项目（合计）</option>' +
+          availPrioProjs.map(p => '<option value="' + esc(p) + '"' + (p === ST.prioMatrixProj ? ' selected' : '') + '>' + esc(p) + '</option>').join('') +
+        '</select>';
 
-    const matrixHtml = matrixRows.length
-      ? '<div class="prio-matrix-bar">' +
+    const matrixBarHtml =
+      '<div class="prio-matrix-bar">' +
+        '<div class="prio-matrix-head-l">' +
           '<span class="prio-matrix-title">各主管高优先级日计划完成矩阵</span>' +
+          typeBadgeHtml +
           '<span class="prio-matrix-hint">' + esc(modeHint) + ' · 点击格子下钻日计划明细，点击主管/未分解直达高优周计划</span>' +
         '</div>' +
+        '<div class="prio-matrix-head-r">' + projSelectHtml + '</div>' +
+      '</div>';
+
+    const matrixHtml = matrixRows.length
+      ? matrixBarHtml +
         '<div class="table-wrap"><table class="dm-table prio-dm-table"><thead><tr>' +
           '<th class="dm-sticky-l">主管</th>' +
           dates.map(d => {
@@ -852,6 +915,9 @@ const PLAN = (function () {
         '</tr></thead><tbody>' +
         matrixRows.map(row => {
           const rate = row.total ? Math.round(row.done / row.total * 100) : 0;
+          const rHasEng = isSingleProj && row.hasEng && row.ep > 0;
+          const rEPct = rHasEng ? Math.round(row.ed / row.ep * 100) : null;
+          const rEng = rHasEng ? fmtEngPair(row.ed, row.ep) : null;
           const dateCells = dates.map(d => {
             const cell = row.cells[d];
             const tdCls = d === tomorrowStr ? 'dm-tomorrow-col' : '';
@@ -861,11 +927,32 @@ const PLAN = (function () {
             const pct = Math.round(cell.done / cell.total * 100);
             const cls = cellCls(d, cell.done, cell.total, cell.blocked);
             const blkTag = cell.blocked ? '<span class="prio-cell-blk">阻' + cell.blocked + '</span>' : '';
+            const hasEng = isSingleProj && cell.hasEng && cell.ep > 0;
+            const epct = hasEng ? Math.round(cell.ed / cell.ep * 100) : null;
+            const eCls = epct != null ? rateTone(epct, d) : 'na';
+            const engF = hasEng ? fmtEngPair(cell.ed, cell.ep) : null;
+            const tip = row.owner + (activePrioProj ? (' · 项目 ' + activePrioProj) : '') + ' · ' + d +
+              '：数量 ' + cell.done + '/' + cell.total + '（' + pct + '%）' +
+              (isSingleProj ? (' | ' + engLabel + ' ' + (hasEng ? (engF.d + '/' + engF.p + engF.u + '（' + epct + '%）') : '未填写')) : '') +
+              (cell.blocked ? ' / 阻' + cell.blocked : '') + ' · 点击下钻';
+            if (!isSingleProj) {
+              return '<td class="' + tdCls + '">' +
+                '<button type="button" class="dm-cell ' + cls + '" data-prio-mcell="1" data-prio-sup="' + esc(row.owner) + '" data-prio-date="' + esc(d) + '" title="' + esc(tip) + '">' +
+                  '<span class="dm-cell-frac">' + cell.done + '/' + cell.total + blkTag + '</span>' +
+                  '<span class="dm-cell-pct">' + pct + '%</span>' +
+                  '<span class="dm-cell-bar"><i style="width:' + pct + '%"></i></span>' +
+                '</button>' +
+              '</td>';
+            }
+            const engStr = hasEng
+              ? (engF.d + '/' + engF.p + '<span class="dm-a-unit">' + engF.u + '</span>')
+              : ('待补录<span class="dm-a-unit">' + (isMerchant ? 'kg' : 'DI') + '</span>');
             return '<td class="' + tdCls + '">' +
-              '<button type="button" class="dm-cell ' + cls + '" data-prio-mcell="1" data-prio-sup="' + esc(row.owner) + '" data-prio-date="' + esc(d) + '" title="' + esc(row.owner) + ' · ' + esc(d) + ' 高优日计划完工 ' + cell.done + '/' + cell.total + '（点击下钻）">' +
-                '<span class="dm-cell-frac">' + cell.done + '/' + cell.total + blkTag + '</span>' +
-                '<span class="dm-cell-pct">' + pct + '%</span>' +
+              '<button type="button" class="dm-cell dual-mode ' + cls + '" data-prio-mcell="1" data-prio-sup="' + esc(row.owner) + '" data-prio-date="' + esc(d) + '" title="' + esc(tip) + '">' +
+                '<div class="dm-a-row"><span class="dm-a-val">' + cell.done + '/' + cell.total + blkTag + '</span><span class="dm-a-pct">' + pct + '%</span></div>' +
                 '<span class="dm-cell-bar"><i style="width:' + pct + '%"></i></span>' +
+                '<div class="dm-a-row dm-a-eng eng-' + eCls + '"><span class="dm-a-val">' + engStr + '</span><span class="dm-a-pct">' + (epct != null ? epct + '%' : '—') + '</span></div>' +
+                '<span class="dm-eng-bar"><i style="width:' + (epct || 0) + '%;background:' + (epct != null ? toneColor(eCls) : 'var(--ink-4)') + '"></i></span>' +
               '</button>' +
             '</td>';
           }).join('');
@@ -887,30 +974,52 @@ const PLAN = (function () {
             '<td>' + blkCell + '</td>' +
             '<td class="dm-sticky-r">' +
               '<div class="dm-sum-main">' + row.done + ' / ' + row.total + '</div>' +
+              (isSingleProj ? ('<div class="dm-sum-eng">' + (rEng ? (rEng.d + '/' + rEng.p + ' ' + rEng.u + ' (' + rEPct + '%)') : (engLabel + '：未填写')) + '</div>') : '') +
               '<div class="dm-sum-sub">' + rate + '%' + (row.urgent ? ' · <b style="color:var(--orange)">急' + row.urgent + '</b>' : '') + '</div>' +
             '</td>' +
           '</tr>';
         }).join('') +
         '</tbody><tfoot><tr>' +
-          '<td class="dm-sticky-l">合计</td>' +
+          '<td class="dm-sticky-l">' + (activePrioProj ? esc(activePrioProj) + ' 合计' : '合计') + '</td>' +
           dates.map(d => {
             const ct = colTotals[d];
             const tdCls = d === tomorrowStr ? 'dm-tomorrow-col' : '';
             if (!ct || !ct.total) return '<td class="' + tdCls + '"><span class="dm-empty">—</span></td>';
             const pct = Math.round(ct.done / ct.total * 100);
-            return '<td class="' + tdCls + '"><div class="dm-sum-main">' + ct.done + '/' + ct.total + '</div><div class="dm-sum-sub">' + pct + '%</div></td>';
+            let engFoot = '';
+            if (isSingleProj) {
+              if (ct.hasEng && ct.ep > 0) {
+                const ef = fmtEngPair(ct.ed, ct.ep);
+                const epct = Math.round(ct.ed / ct.ep * 100);
+                engFoot = '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ef.u + ' ' + epct + '%</div>';
+              } else {
+                engFoot = '<div class="dm-sum-eng" style="color:var(--ink-4)">—</div>';
+              }
+            }
+            return '<td class="' + tdCls + '"><div class="dm-sum-main">' + ct.done + '/' + ct.total + '</div>' + engFoot + '<div class="dm-sum-sub">' + pct + '%</div></td>';
           }).join('') +
           '<td>' + (grandUnd ? '<b style="color:var(--red)">' + grandUnd + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
           '<td>' + (grandBlk ? '<b style="color:var(--red)">' + grandBlk + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
           '<td class="dm-sticky-r">' +
             '<div class="dm-sum-main">' + grandDone + ' / ' + grandTotal + '</div>' +
+            (isSingleProj && grandHasEng && grandEP > 0 ? (function () {
+              const ef = fmtEngPair(grandED, grandEP);
+              return '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ' ' + ef.u + ' (' + (grandED / grandEP * 100).toFixed(1) + '%)</div>';
+            })() : '') +
             '<div class="dm-sum-sub">' + (grandTotal ? Math.round(grandDone / grandTotal * 100) : 0) + '%</div>' +
           '</td>' +
         '</tr></tfoot></table></div>' +
         (ST.prioStage === 'undecomposed' ? '<div class="exc-foot">当前仅筛选「未分解」高优管段，尚未落到具体日期列；请点击「未分解」列数字前往周计划明细补排日计划。</div>' : '')
-      : '<div class="empty" style="padding:16px">当前筛选状态下无高优先级管段</div>';
+      : matrixBarHtml + '<div class="empty" style="padding:16px">当前筛选状态下无高优先级管段</div>';
 
     bodyEl.innerHTML = progHtml + funnelHtml + matrixHtml;
+    const pmSel = $('planPrioMatrixProj');
+    if (pmSel && !ST.boardProj) {
+      pmSel.addEventListener('change', () => {
+        ST.prioMatrixProj = pmSel.value;
+        renderPriorityBoard();
+      });
+    }
     bodyEl.querySelectorAll('[data-prio-stage]').forEach(b => b.addEventListener('click', () => {
       ST.prioStage = b.dataset.prioStage;
       renderPriorityBoard();
@@ -918,6 +1027,7 @@ const PLAN = (function () {
     bodyEl.querySelectorAll('[data-prio-mcell]').forEach(b => b.addEventListener('click', () => {
       const flt = { plan_date: b.dataset.prioDate };
       if (b.dataset.prioSup && b.dataset.prioSup !== '未指派') flt.supervisor = b.dataset.prioSup;
+      if (activePrioProj) flt.project_no = activePrioProj;
       drillToDetail({ filters: flt });
     }));
     bodyEl.querySelectorAll('[data-prio-wk]').forEach(b => b.addEventListener('click', () => {
