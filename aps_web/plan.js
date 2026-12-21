@@ -363,6 +363,29 @@ const PLAN = (function () {
     }
 
     const supSet = new Set(matrixRows.map(r => r.supervisor || '未指派'));
+    const auditCycleKey = (ST.audit && ST.audit.cycle_start && ST.audit.cycle_end) ? (ST.audit.cycle_start + '~' + ST.audit.cycle_end) : 'current';
+    const undMap = {};
+    if (ST.audit && Array.isArray(ST.audit.supervisors)) {
+      ST.audit.supervisors.forEach(s => {
+        const ow = s.supervisor || '未指派';
+        const miss = Array.isArray(s.missing_items) ? s.missing_items : [];
+        const cnt = activeMatrixProj
+          ? miss.filter(m => (m.project_no || '').trim() === activeMatrixProj).length
+          : (s.missing_count || miss.length || 0);
+        if (cnt > 0) {
+          undMap[ow] = (undMap[ow] || 0) + cnt;
+          supSet.add(ow);
+        }
+      });
+    }
+    const blkPipesMap = {};
+    matrixRows.forEach(r => {
+      if (r.exc_id && !r.actual_date) {
+        const sup = r.supervisor || '未指派';
+        if (!blkPipesMap[sup]) blkPipesMap[sup] = new Set();
+        if (r.pipe_no) blkPipesMap[sup].add(r.pipe_no);
+      }
+    });
     const cellMap = {}; // sup -> day -> {plan, done, ontime, overdue, exc, ep, ed, hasEng}
     const supWin = {};  // sup -> {plan, done, ontime, overdue, exc, ep, ed, hasEng}
     const matrixDayTot = {};  // day -> {plan, done, ep, ed, hasEng}
@@ -392,7 +415,9 @@ const PLAN = (function () {
     });
     const matrixSups = [...supSet].sort((a, b) => {
       const wa = supWin[a] || { overdue: 0, plan: 0 }, wb = supWin[b] || { overdue: 0, plan: 0 };
-      return wb.overdue - wa.overdue || wb.plan - wa.plan || a.localeCompare(b, 'zh');
+      const ra = (undMap[a] || 0) + (blkPipesMap[a] ? blkPipesMap[a].size : 0);
+      const rb = (undMap[b] || 0) + (blkPipesMap[b] ? blkPipesMap[b].size : 0);
+      return wb.overdue - wa.overdue || rb - ra || wb.plan - wa.plan || a.localeCompare(b, 'zh');
     });
 
     const mSub = $('planMatrixSub');
@@ -413,6 +438,8 @@ const PLAN = (function () {
           matrixDays.map(d => '<th class="' + colCls(d) + '">' +
             '<span class="dm-day-main">' + d.mmdd + '</span>' +
             '<span class="dm-day-sub">' + (d.isToday ? '今日' : (d.isTomorrow ? '次日' : d.wd)) + '</span></th>').join('') +
+          '<th class="prio-col-risk">未分解</th>' +
+          '<th class="prio-col-risk">阻塞</th>' +
           '<th class="dm-sticky-r">区间合计</th></tr></thead>';
 
         const tbody = '<tbody>' + matrixSups.map(sup => {
@@ -452,9 +479,17 @@ const PLAN = (function () {
                 '<span class="dm-eng-bar"><i style="width:' + (epct || 0) + '%;background:' + (epct != null ? toneColor(eCls) : 'var(--ink-4)') + '"></i></span>' +
               '</div></td>';
           }).join('');
+          const undCnt = undMap[sup] || 0;
+          const blkCnt = blkPipesMap[sup] ? blkPipesMap[sup].size : 0;
+          const undTd = '<td>' + (undCnt
+            ? '<button type="button" class="prio-risk-btn err" data-dm-und="' + esc(sup) + '" title="当前周期尚未分解到日计划，点击直达周计划明细">' + undCnt + '</button>'
+            : '<span class="dm-empty">0</span>') + '</td>';
+          const blkTd = '<td>' + (blkCnt
+            ? '<button type="button" class="prio-risk-btn err" data-dm-blk="' + esc(sup) + '" title="存在未关闭异常阻塞，点击下钻筛选后的异常明细">' + blkCnt + '</button>'
+            : '<span class="dm-empty">0</span>') + '</td>';
           return '<tr><td class="dm-sticky-l"><button type="button" class="dm-sup-btn" data-dm-sup="' + esc(sup) + '" title="点击查看 ' + esc(sup) + ' 全部计划">' +
             '<span class="dm-avatar">' + esc(sup.slice(0, 1)) + '</span><span>' + esc(sup) + '</span></button></td>' +
-            cells +
+            cells + undTd + blkTd +
             '<td class="dm-sticky-r"><div class="dm-sum-main">' + w.done + ' / ' + w.plan +
               (wPct != null ? ' <span style="color:' + (wPct >= 95 ? 'var(--green)' : (wPct >= 80 ? 'var(--orange)' : 'var(--red)')) + '">(' + wPct + '%)</span>' : '') +
             '</div>' +
@@ -466,6 +501,8 @@ const PLAN = (function () {
         }).join('') + '</tbody>';
 
         let allP = 0, allD = 0, allEP = 0, allED = 0, anyEng = false;
+        const allUnd = matrixSups.reduce((s, sup) => s + (undMap[sup] || 0), 0);
+        const allBlk = matrixSups.reduce((s, sup) => s + (blkPipesMap[sup] ? blkPipesMap[sup].size : 0), 0);
         const tfoot = '<tfoot><tr><td class="dm-sticky-l">' + (activeMatrixProj ? esc(activeMatrixProj) + ' 合计' : '车间日合计') + '</td>' +
           matrixDays.map(d => {
             const t = matrixDayTot[d.iso]; allP += t.plan; allD += t.done;
@@ -486,6 +523,8 @@ const PLAN = (function () {
             return '<td class="' + colCls(d) + '"><div class="dm-sum-main">' + t.done + '/' + t.plan +
               ' <span style="color:' + col + '">' + pct + '%</span></div>' + engFoot + '</td>';
           }).join('') +
+          '<td>' + (allUnd ? '<b style="color:var(--red)">' + allUnd + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
+          '<td>' + (allBlk ? '<b style="color:var(--red)">' + allBlk + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
           '<td class="dm-sticky-r"><div class="dm-sum-main">' + allD + ' / ' + allP + '</div>' +
           (isSingleProj && anyEng && allEP > 0 ? (function () {
             const ef = fmtEngPair(allED, allEP);
@@ -500,6 +539,23 @@ const PLAN = (function () {
           if (el.dataset.dmDay) flt.plan_date = el.dataset.dmDay;
           if (activeMatrixProj) flt.project_no = activeMatrixProj;
           drillToDetail({ filters: flt });
+        }));
+        matrixEl.querySelectorAll('[data-dm-und]').forEach(el => el.addEventListener('click', () => {
+          const ow = el.dataset.dmUnd;
+          openWeekly({ cycle: auditCycleKey, owner: ow === '未指派' ? '' : ow, status: 'missing' });
+        }));
+        matrixEl.querySelectorAll('[data-dm-blk]').forEach(el => el.addEventListener('click', () => {
+          const ow = el.dataset.dmBlk;
+          const pipes = blkPipesMap[ow] ? [...blkPipesMap[ow]] : [];
+          const flt = { status: ['待处理', '已延期'] };
+          if (ow && ow !== '未指派') flt.solver = ow;
+          if (activeMatrixProj) flt.project = activeMatrixProj;
+          if (pipes.length) flt.pipe_no = pipes;
+          if (typeof EXC !== 'undefined' && EXC.jumpToFilter) {
+            EXC.jumpToFilter(flt, '已下钻至阻塞异常明细：' + ow + (pipes.length ? '（' + pipes.length + ' 个管段）' : ''));
+          } else {
+            jumpToExc(pipes[0] || '');
+          }
         }));
       }
       const mSum = $('planMatrixSum');
@@ -829,13 +885,13 @@ const PLAN = (function () {
       const ow = r.owner || '未指派';
       const slot = rowMap[ow] || (rowMap[ow] = {
         owner: ow, total: 0, done: 0, undecomposed: 0, blocked: 0, urgent: 0, risk: 0,
-        ep: 0, ed: 0, hasEng: false, cells: {},
+        blockedPipes: [], ep: 0, ed: 0, hasEng: false, cells: {},
       });
       slot.total++;
       grandTotal++;
       if (r.stage === 'done') { slot.done++; grandDone++; }
       else if (r.stage === 'undecomposed') { slot.undecomposed++; slot.risk++; grandUnd++; }
-      else if (r.stage === 'blocked') { slot.blocked++; slot.risk++; grandBlk++; }
+      else if (r.stage === 'blocked') { slot.blocked++; slot.risk++; grandBlk++; if (r.pipe_no && !slot.blockedPipes.includes(r.pipe_no)) slot.blockedPipes.push(r.pipe_no); }
       else if (r.stage === 'overdue' || r.stage === 'due_today') { slot.urgent++; slot.risk++; }
 
       const ev = r[engKey];
@@ -952,7 +1008,7 @@ const PLAN = (function () {
             ? '<button type="button" class="prio-risk-btn err" data-prio-wk="' + esc(row.owner) + '" title="点击查看并分解未排入日计划的高优管段">' + row.undecomposed + '</button>'
             : '<span class="dm-empty">0</span>';
           const blkCell = row.blocked
-            ? '<button type="button" class="prio-risk-btn err" data-prio-wk-all="' + esc(row.owner) + '" title="存在未关闭异常阻塞的高优管段">' + row.blocked + '</button>'
+            ? '<button type="button" class="prio-risk-btn err" data-prio-blk="' + esc(row.owner) + '" title="存在未关闭异常阻塞，点击下钻筛选后的异常明细">' + row.blocked + '</button>'
             : '<span class="dm-empty">0</span>';
           return '<tr>' +
             '<td class="dm-sticky-l">' +
@@ -1025,6 +1081,20 @@ const PLAN = (function () {
     bodyEl.querySelectorAll('[data-prio-wk]').forEach(b => b.addEventListener('click', () => {
       openWeekly({ cycle: ST.prioCycle, owner: b.dataset.prioWk === '未指派' ? '' : b.dataset.prioWk, status: 'missing', priority: 'high' });
     }));
+    bodyEl.querySelectorAll('[data-prio-blk]').forEach(b => b.addEventListener('click', () => {
+      const ow = b.dataset.prioBlk;
+      const rSlot = rowMap[ow];
+      const pipes = (rSlot && rSlot.blockedPipes) ? rSlot.blockedPipes : [];
+      const flt = { status: ['待处理', '已延期'] };
+      if (ow && ow !== '未指派') flt.solver = ow;
+      if (activePrioProj) flt.project = activePrioProj;
+      if (pipes.length) flt.pipe_no = pipes;
+      if (typeof EXC !== 'undefined' && EXC.jumpToFilter) {
+        EXC.jumpToFilter(flt, '已下钻至高优阻塞异常明细：' + ow + (pipes.length ? '（' + pipes.length + ' 个管段）' : ''));
+      } else {
+        jumpToExc(pipes[0] || '');
+      }
+    }));
     bodyEl.querySelectorAll('[data-prio-wk-all]').forEach(b => b.addEventListener('click', () => {
       openWeekly({ cycle: ST.prioCycle, owner: b.dataset.prioWkAll === '未指派' ? '' : b.dataset.prioWkAll, status: 'all', priority: 'high' });
     }));
@@ -1044,12 +1114,12 @@ const PLAN = (function () {
       if (lnk) lnk.addEventListener('click', () => switchView('weekly'));
       return;
     }
-    const trigLabel = a.trigger_type === 'scheduled' ? '周四07:00自动' : (a.trigger_type === 'import' ? '导入触发' : (a.trigger_type === 'manual' ? '手动校验' : '实时'));
+    const trigLabel = a.trigger_type === 'scheduled' ? '周四07:00自动留痕' : (a.trigger_type === 'import' ? '导入留痕' : (a.trigger_type === 'manual' ? '手动留痕' : '实时比对'));
     const cycKey = (a.cycle_start && a.cycle_end) ? (a.cycle_start + '~' + a.cycle_end) : 'current';
     if (subEl) subEl.textContent = '周期：' + a.cycle_start + '（上周五）~ ' + a.cycle_end + '（本周四）· 每周四 07:00 自动校验 · 点击工程师卡片下钻周计划明细（遗漏筛选）';
     if (metaEl) {
       const missCnt = a.total_missing || 0;
-      metaEl.innerHTML = '上次校验：' + esc((a.checked_at || '').slice(5, 16)) + '（' + esc(trigLabel) + '）· 总漏分解 ' +
+      metaEl.innerHTML = '实时口径：' + esc((a.checked_at || '').slice(5, 16)) + '（' + esc(trigLabel) + '）· 总漏分解 ' +
         (missCnt > 0
           ? '<a href="javascript:void(0)" id="planAuditAllMissLink" style="color:var(--red);font-weight:600;text-decoration:underline">' + missCnt + ' / ' + (a.total_weekly || 0) + '</a>'
           : (missCnt + ' / ' + (a.total_weekly || 0)));
