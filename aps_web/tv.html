@@ -9,32 +9,41 @@
 </head>
 <body>
   <div id="tvRoot" class="tv-root">
-    <!-- 顶栏：极简厂区/车间定位 + 周期 + 时钟 -->
+    <!-- 三段式平衡顶栏：左（车间身份） · 中（车间切换与周期状态带，消除中空） · 右（控制与时钟） -->
     <header class="tv-header">
       <div class="hd-left">
-        <div class="hd-title-row">
-          <h1 id="tvTitle" class="hd-title">管道预制车间看板</h1>
-          <span id="tvSupBadge" class="hd-sup">全厂</span>
+        <div class="brand-mark">APS</div>
+        <div class="hd-ident">
+          <div class="hd-title-row">
+            <h1 id="tvTitle" class="hd-title">管道预制车间</h1>
+            <span id="tvSupBadge" class="hd-sup">全厂</span>
+          </div>
         </div>
-        <div class="hd-meta">
-          <span id="tvCycle" class="mono">--</span>
-          <span class="meta-sep">·</span>
-          <span id="tvBatch">批次 --</span>
+      </div>
+
+      <div class="hd-center">
+        <div class="seg-group tv-controls-ws" id="tvWorkshopSeg" role="tablist" aria-label="车间切换">
+          <button type="button" class="seg-btn active" data-ws="all">全厂</button>
+        </div>
+        <div class="hd-status-pill" id="tvStatusPill">
+          <span class="status-dot" id="tvStatusDot"></span>
+          <span id="tvStatusText">运行监测中</span>
+        </div>
+        <div class="hd-telemetry">
+          <span class="tele-item"><span class="tele-k">周期</span><strong id="tvCycle" class="num">--</strong></span>
+          <span class="tele-sep"></span>
+          <span class="tele-item"><span class="tele-k">批次</span><strong id="tvBatch">--</strong></span>
+          <span class="tele-sep"></span>
+          <span class="tele-item"><span class="tele-k">考核</span><strong class="num">周四 07:00</strong></span>
         </div>
       </div>
 
       <div class="hd-right">
-        <!-- 车间切换分段（kiosk 模式可隐藏） -->
         <div class="tv-controls" id="tvControls">
-          <div class="seg-group" id="tvWorkshopSeg" role="tablist" aria-label="车间切换">
-            <button type="button" class="seg-btn active" data-ws="all">全厂</button>
-            <button type="button" class="seg-btn" data-ws="carbon">碳钢管</button>
-            <button type="button" class="seg-btn" data-ws="nonferrous">有色金属管</button>
-          </div>
           <select id="tvProjSelect" class="tv-select" aria-label="项目筛选">
             <option value="">全部项目</option>
           </select>
-          <button id="tvBtnAuto" class="tv-btn" type="button">轮播</button>
+          <button id="tvBtnAuto" class="tv-btn active" type="button">暂停</button>
           <button id="tvBtnFull" class="tv-btn" type="button">全屏</button>
           <a class="tv-btn" href="/">返回</a>
         </div>
@@ -42,11 +51,11 @@
         <div class="hd-pager" id="tvPager">
           <button id="tvDot1" type="button" class="dot active" aria-label="第1屏"></button>
           <button id="tvDot2" type="button" class="dot" aria-label="第2屏"></button>
-          <span id="tvCountdown" class="mono">15s</span>
+          <span id="tvCountdown" class="num">15s</span>
         </div>
 
         <div class="hd-clock">
-          <div id="tvClockTime" class="clock-time mono">--:--</div>
+          <div id="tvClockTime" class="clock-time num">--:--</div>
           <div class="clock-sub">
             <span id="tvSyncDot" class="sync-dot"></span>
             <span id="tvSyncText">--</span>
@@ -65,7 +74,7 @@
 
     <!-- 底部异常简报条 -->
     <footer id="tvFooter" class="tv-footer">
-      <span id="tvFootTag" class="foot-tag">状态</span>
+      <span id="tvFootTag" class="foot-tag">正常</span>
       <div class="foot-track">
         <div id="tvFootText" class="foot-text">加载中…</div>
       </div>

@@ -1134,12 +1134,28 @@ class Handler(BaseHTTPRequestHandler):
                 proj = (q.get('project') or [''])[0].strip()
                 ref_date = (q.get('ref_date') or [''])[0].strip() or None
                 who_f = (q.get('who') or [''])[0].strip()
+                ws_q = (q.get('workshop') or ['']).pop(0).strip().lower() if q.get('workshop') else ''
+                ws_id = ''
+                ws_name = ''
+                ws_members = None
+                if ws_q and ws_q != 'all':
+                    ws_cfg_list, _, _ = load_tv_workshops(c)
+                    for w in ws_cfg_list:
+                        if str(w.get('id') or '').strip().lower() == ws_q:
+                            ws_id = ws_q
+                            ws_name = str(w.get('name') or '').strip()
+                            sup = str(w.get('supervisor') or '').strip()
+                            engs = [str(x).strip() for x in (w.get('engineers') or []) if str(x).strip()]
+                            ws_members = set(([sup] if sup else []) + engs)
+                            break
                 u_key = (user.get('email'), user.get('role'), user.get('name')) if user else None
-                ck = ('/api/home/overview', bid, proj, ref_date, who_f, u_key, _db_cache_token(c))
+                ws_key = (ws_id, tuple(sorted(ws_members))) if ws_members is not None else None
+                ck = ('/api/home/overview', bid, proj, ref_date, who_f, ws_key, u_key, _db_cache_token(c))
                 return self.send_cached_json(ck, lambda: {
                     'ok': True,
                     **home.build_overview(
-                        c, user=user, batch=bid, project=proj, ref_date=ref_date, who_filter=who_f
+                        c, user=user, batch=bid, project=proj, ref_date=ref_date, who_filter=who_f,
+                        workshop_id=ws_id, workshop_name=ws_name, workshop_members=ws_members,
                     ),
                 })
             except ValueError as e:
