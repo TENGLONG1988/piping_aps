@@ -856,9 +856,17 @@
       if (h) h.classList.add('active');
       window.HOME.enter();
     };
+    let bootDone = false;
     if (window.EXC && typeof window.EXC.switchPage === 'function') {
       const orig = window.EXC.switchPage;
       window.EXC.switchPage = function (page) {
+        // 拦截 exc.js 在 DOMContentLoaded 阶段默认的 switchPage('cutting')，确保打开网站首屏落位首页看板
+        if (!bootDone && page === 'cutting') {
+          bootDone = true;
+          showHome();
+          return;
+        }
+        bootDone = true;
         if (page === 'home') { showHome(); return; }
         if (page === 'todo') { ST.tier = 'front'; showHome(); return; }
         hideHome();
@@ -866,6 +874,7 @@
       };
     }
     document.addEventListener('click', (e) => {
+      bootDone = true;
       const l1 = e.target && e.target.closest ? e.target.closest('.tree-l1') : null;
       if (l1 && l1.dataset && l1.dataset.page) {
         if (l1.dataset.page === 'home') {
@@ -879,7 +888,23 @@
       const sub = e.target && e.target.closest ? e.target.closest('.tree-l2 .nav-item') : null;
       if (sub) hideHome();
     }, true);
-    showHome();
+    // 在首页看板顶栏注入「车间大屏」快捷入口
+    const refBtn = $('homeRefreshBtn');
+    if (refBtn && refBtn.parentNode && !$('homeTvBtn')) {
+      const tvLink = document.createElement('a');
+      tvLink.id = 'homeTvBtn';
+      tvLink.className = 'btn';
+      tvLink.href = 'tv.html';
+      tvLink.target = '_blank';
+      tvLink.rel = 'noopener';
+      tvLink.title = '打开 16:9 车间电视大屏看板';
+      tvLink.textContent = '📺 车间大屏';
+      refBtn.parentNode.insertBefore(tvLink, refBtn);
+    }
+    if (document.readyState === 'complete') {
+      bootDone = true;
+      showHome();
+    }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireGlobalNav);
   else wireGlobalNav();
