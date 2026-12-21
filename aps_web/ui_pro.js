@@ -404,15 +404,11 @@ window.UI_PRO = (function () {
     { id: 'planBtnNew', perm: 'plan_edit' },
     { id: 'planBtnUpload', perm: 'plan_edit' },
     { id: 'planBtnWeeklyUpload', perm: 'plan_edit' },
-    { id: 'planBtnAuditRun', perm: 'plan_edit' },
-    { id: 'planBtnWeeklyAuditRun', perm: 'plan_edit' },
     { id: 'planBtnImport', perm: 'plan_edit' },
     { id: 'planBtnComplete', perm: 'plan_edit', keepDisabled: true },
     { id: 'planBtnDel', perm: 'plan_delete', keepDisabled: true },
     { id: 'planBtnWeeklyDelSel', perm: 'plan_delete', keepDisabled: true },
     { id: 'planBtnWeeklyDelFiltered', perm: 'plan_delete', keepDisabled: true },
-    // 首页看板
-    { id: 'homeMidAuditRunBtn', perm: 'plan_edit' },
     // 下料作业
     { id: 'btnNewBatch', perm: 'cut_params' },
     { id: 'btnArchiveBatch', perm: 'cut_params', keepHidden: true },
