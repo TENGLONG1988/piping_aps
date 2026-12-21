@@ -44,16 +44,36 @@ def infer_default_tier(user):
     return 'front'
 
 
-def _cutting_summary(c, batch=None):
-    """汇总当前活跃批次的下料设备负荷与刀次报工进度。"""
+def _cutting_summary(c, batch=None, workshop_id='', workshop_name=''):
+    """汇总当前活跃批次的下料设备负荷与刀次报工进度（支持按车间匹配对应批次）。"""
+    ws_id = (workshop_id or '').strip().lower()
+    ws_nm = (workshop_name or '').strip().lower()
     if not batch:
-        row = c.execute(
-            "SELECT id, name, workshop FROM batches WHERE status='active' ORDER BY created_at DESC LIMIT 1"
-        ).fetchone()
-        if not row:
+        row = None
+        if ws_id and ws_id != 'all':
+            cands = {ws_id}
+            if ws_id.startswith('ws_'):
+                cands.add(ws_id[3:])
+            else:
+                cands.add('ws_' + ws_id)
+            if ws_nm:
+                cands.add(ws_nm)
+            all_b = c.execute(
+                "SELECT id, name, workshop, status FROM batches ORDER BY CASE WHEN status='active' THEN 0 ELSE 1 END, created_at DESC"
+            ).fetchall()
+            for r in all_b:
+                bw = (r[2] or '').strip().lower()
+                if bw in cands:
+                    row = r
+                    break
+        else:
             row = c.execute(
-                "SELECT id, name, workshop FROM batches ORDER BY created_at DESC LIMIT 1"
+                "SELECT id, name, workshop FROM batches WHERE status='active' ORDER BY created_at DESC LIMIT 1"
             ).fetchone()
+            if not row:
+                row = c.execute(
+                    "SELECT id, name, workshop FROM batches ORDER BY created_at DESC LIMIT 1"
+                ).fetchone()
         batch_id = row[0] if row else ''
         batch_name = row[1] if row else ''
     else:
@@ -174,40 +194,71 @@ def _risk_rank(level):
     return {'red': 0, 'amber': 1, 'green': 2}.get(level, 3)
 
 
-def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filter=''):
-    """聚合首页三层级看板全部数据。"""
+def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filter='',
+                   workshop_id='', workshop_name='', workshop_members=None):
+    """聚合首页三层级看板全部数据（支持按车间成员集合做全口径隔离）。"""
     today = _today_str(ref_date)
     today_dt = _parse_date(today) or datetime.date.today()
     cycle_start, cycle_end = plan_mod.fri_thu_cycle(today)
 
-    # 1. 基础业务全量读取（均已带工程量与衍生状态）
+    # 1. 基础业务读取（分车间时对计划、异常、周计划漏项、项目健康与下料批次全部做车间隔离）
     proj_types = exc_mod.get_project_types(c)
     plan_rows = plan_mod.all_rows(c)
     exc_rows = exc_mod.all_rows(c)
     weekly_audit = plan_mod.get_weekly_audit(c, ref_date=today)
-    cutting = _cutting_summary(c, batch=batch)
 
-    # 周计划涉及的项目集合
-    weekly_projects = [
-        r[0] for r in c.execute(
-            "SELECT DISTINCT project_no FROM weekly_plan_items WHERE project_no != '' ORDER BY project_no"
-        ).fetchall()
-    ]
+    ws_scoped = workshop_members is not None
+    ws_set = set(str(x).strip() for x in (workshop_members or []) if str(x).strip()) if ws_scoped else None
+
+    if ws_scoped:
+        plan_rows = [r for r in plan_rows if (r.get('supervisor') or '').strip() in ws_set]
+        exc_rows = [r for r in exc_rows if (r.get('solver') or '').strip() in ws_set]
+        ws_sups = [
+            s for s in (weekly_audit.get('supervisors') or [])
+            if (s.get('supervisor') or '').strip() in ws_set
+        ]
+        weekly_audit = dict(weekly_audit)
+        weekly_audit['supervisors'] = ws_sups
+        weekly_audit['total_missing'] = sum(len(s.get('missing_items') or []) for s in ws_sups)
+
+    cutting = _cutting_summary(c, batch=batch, workshop_id=workshop_id, workshop_name=workshop_name)
+
+    # 周计划涉及的项目集合（分车间时仅统计该车间成员名下的周计划项目）
+    if ws_scoped:
+        weekly_projects = []
+        if ws_set:
+            ph = ','.join(['?'] * len(ws_set))
+            weekly_projects = [
+                r[0] for r in c.execute(
+                    "SELECT DISTINCT project_no FROM weekly_plan_items WHERE project_no != '' AND TRIM(owner) IN (" + ph + ") ORDER BY project_no",
+                    tuple(sorted(ws_set)),
+                ).fetchall()
+            ]
+    else:
+        weekly_projects = [
+            r[0] for r in c.execute(
+                "SELECT DISTINCT project_no FROM weekly_plan_items WHERE project_no != '' ORDER BY project_no"
+            ).fetchall()
+        ]
 
     # 汇总项目清单：若已启用「项目号填写规范」（project_rules 非空），
-    # 严格区分大小写，仅展示符合规范清单的项目，过滤不在规范内或大小写不符的脏数据。
-    if proj_types:
+    # 严格区分大小写；分车间时仅展示该车间实际有计划/异常/周计划的项目。
+    active_proj_set = set()
+    for r in plan_rows:
+        if r.get('project_no'):
+            active_proj_set.add(r['project_no'])
+    for r in exc_rows:
+        if r.get('project'):
+            active_proj_set.add(r['project'])
+    for p in weekly_projects:
+        active_proj_set.add(p)
+
+    if ws_scoped:
+        all_proj_set = (active_proj_set & set(proj_types.keys())) if proj_types else active_proj_set
+    elif proj_types:
         all_proj_set = set(proj_types.keys())
     else:
-        all_proj_set = set()
-        for r in plan_rows:
-            if r.get('project_no'):
-                all_proj_set.add(r['project_no'])
-        for r in exc_rows:
-            if r.get('project'):
-                all_proj_set.add(r['project'])
-        for p in weekly_projects:
-            all_proj_set.add(p)
+        all_proj_set = active_proj_set
 
     # 2. 按项目统计周计划缺失数
     missing_by_proj = {}
@@ -503,6 +554,7 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
                 'role': (user or {}).get('role') or 'guest',
                 'perms': (user or {}).get('perms') or {},
             },
+            'workshop': (workshop_id or 'all'),
             'active_batch': cutting['batch'],
             'active_batch_name': cutting['batch_name'],
             'projects': projects_list,
