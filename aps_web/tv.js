@@ -1,14 +1,45 @@
 (function () {
   'use strict';
 
-  const params = new URLSearchParams(location.search);
-  const KIOSK = params.get('kiosk') === '1';
-  if (KIOSK) document.body.classList.add('kiosk-mode');
+  // 车间组织映射（主管 + 工程师）
+  const WORKSHOPS = {
+    all: {
+      id: 'all',
+      name: '管道预制车间看板',
+      sup: '全厂',
+      supervisor: '',
+      engineers: [],
+      members: null, // null = 不过滤
+    },
+    carbon: {
+      id: 'carbon',
+      name: '碳钢管车间',
+      sup: '主管：赵跃双',
+      supervisor: '赵跃双',
+      engineers: ['倪豹豹', '庄承志', '王长江'],
+      members: ['赵跃双', '倪豹豹', '庄承志', '王长江'],
+    },
+    nonferrous: {
+      id: 'nonferrous',
+      name: '有色金属管车间',
+      sup: '主管：余振华',
+      supervisor: '余振华',
+      engineers: ['李晟豪', '王云龙', '余亮亮'],
+      members: ['余振华', '李晟豪', '王云龙', '余亮亮'],
+    },
+  };
 
+  const params = new URLSearchParams(location.search);
+  if (params.get('kiosk') === '1') document.body.classList.add('kiosk-mode');
+
+  const rawWs = (params.get('workshop') || 'all').trim().toLowerCase();
+  const initWs = WORKSHOPS[rawWs] ? rawWs : 'all';
   const INTERVAL_SEC = Math.max(8, Math.min(120, parseInt(params.get('interval') || '15', 10) || 15));
   const POLL_MS = 30000;
 
   const ST = {
+    workshop: initWs,
+    matrixMode: params.get('mode') === 'prio' ? 'prio' : 'daily', // 'daily' | 'prio'
     page: params.get('page') === '2' ? 2 : 1,
     project: (params.get('project') || '').trim(),
     autoPlay: params.get('autoplay') !== '0',
@@ -16,42 +47,42 @@
     overview: null,
     prioBoard: null,
     lastSync: null,
-    syncState: 'loading', // loading | ok | warn | err
+    syncState: 'loading',
     errorMsg: '',
   };
 
   let tickTimer = null;
   let pollTimer = null;
-  let burnInStep = 0;
+  let burnStep = 0;
 
   const $ = id => document.getElementById(id);
 
   function esc(s) {
     return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  function statusClass(pct) {
-    if (pct >= 90) return 'ok';
-    if (pct >= 80) return 'warn';
-    return 'danger';
+  function wsCfg() {
+    return WORKSHOPS[ST.workshop] || WORKSHOPS.all;
   }
 
-  function colorForStatus(cls) {
-    if (cls === 'ok') return '#34D399';
-    if (cls === 'warn') return '#FBBF24';
-    if (cls === 'danger') return '#FCA5A5';
-    return '#94A3B8';
+  function inWorkshop(personName) {
+    const cfg = wsCfg();
+    if (!cfg.members) return true;
+    const n = String(personName || '').trim();
+    return cfg.members.includes(n);
   }
 
-  function fmtEngPair(done, total, unit) {
+  function stateOf(pct) {
+    if (pct >= 90) return 'is-ok';
+    if (pct >= 80) return 'is-warn';
+    return 'is-danger';
+  }
+
+  function fmtEng(done, total, unit) {
     if (unit === 'kg') {
-      const useTon = total >= 1000 || done >= 1000;
-      if (useTon) {
+      if (total >= 1000 || done >= 1000) {
         return { d: (done / 1000).toFixed(1), t: (total / 1000).toFixed(1), u: 't' };
       }
       return { d: Math.round(done).toString(), t: Math.round(total).toString(), u: 'kg' };
@@ -62,29 +93,25 @@
     return { d: Math.round(done || 0).toString(), t: Math.round(total || 0).toString(), u: unit || 'DI' };
   }
 
-  function weekdayLabel(isoDate) {
-    if (!isoDate) return '';
-    const d = new Date(isoDate + 'T00:00:00');
-    if (isNaN(d.getTime())) return '';
-    const ws = ['日', '一', '二', '三', '四', '五', '六'];
-    return ws[d.getDay()];
+  function shortDate(iso) {
+    return (iso || '').length >= 10 ? iso.slice(5) : (iso || '');
   }
 
-  function shortDate(isoDate) {
-    return (isoDate || '').length >= 10 ? isoDate.slice(5) : (isoDate || '');
+  function weekday(iso) {
+    if (!iso) return '';
+    const d = new Date(iso + 'T00:00:00');
+    return isNaN(d.getTime()) ? '' : ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
   }
 
   async function fetchJson(url) {
-    const resp = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
-    if (resp.status === 401) {
-      const err = new Error('AUTH_REQUIRED');
-      err.code = 401;
-      throw err;
+    const r = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+    if (r.status === 401) {
+      const e = new Error('AUTH_REQUIRED');
+      e.code = 401;
+      throw e;
     }
-    if (!resp.ok) {
-      throw new Error('HTTP ' + resp.status);
-    }
-    return resp.json();
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
   }
 
   async function loadData() {
@@ -94,41 +121,35 @@
         fetchJson(ovUrl),
         fetchJson('/api/plan/weekly_priority_board').catch(() => null),
       ]);
-      if (!ov || ov.ok === false) {
-        throw new Error((ov && ov.error) || '接口返回异常');
-      }
+      if (!ov || ov.ok === false) throw new Error((ov && ov.error) || '接口异常');
       ST.overview = ov;
       ST.prioBoard = (pb && pb.ok !== false) ? pb : null;
       ST.lastSync = new Date();
       ST.syncState = 'ok';
       ST.errorMsg = '';
-      syncProjectDropdown();
+      syncProjectSelect();
       renderAll();
     } catch (e) {
-      if (e && e.code === 401) {
-        ST.syncState = 'err';
-        ST.errorMsg = '当前系统开启了登录校验，请先在主站登录后再打开车间大屏。';
-      } else {
-        ST.syncState = ST.overview ? 'warn' : 'err';
-        ST.errorMsg = '实时同步受阻（' + (e && e.message ? e.message : '网络异常') + '），将自动重试。';
-      }
+      ST.syncState = e && e.code === 401 ? 'err' : (ST.overview ? 'warn' : 'err');
+      ST.errorMsg = e && e.code === 401
+        ? '需先登录主站后再访问大屏'
+        : ('数据同步失败（' + (e && e.message ? e.message : '网络异常') + '）');
       renderBanner();
-      updateClockAndSync();
+      updateClock();
     }
   }
 
-  function syncProjectDropdown() {
+  function syncProjectSelect() {
     const sel = $('tvProjSelect');
     if (!sel || !ST.overview) return;
     const projs = (ST.overview.meta && ST.overview.meta.projects) || [];
-    const cur = ST.project;
-    let html = '<option value="">全部项目（全厂视图）</option>';
+    let html = '<option value="">全部项目</option>';
     projs.forEach(p => {
-      const lbl = p.project_no + '（' + (p.project_type || '海工') + ' · ' + (p.unit || 'DI') + '）';
-      html += '<option value="' + esc(p.project_no) + '"' + (cur === p.project_no ? ' selected' : '') + '>' + esc(lbl) + '</option>';
+      const lbl = p.project_no + ' · ' + (p.project_type || '海工');
+      html += '<option value="' + esc(p.project_no) + '"' + (ST.project === p.project_no ? ' selected' : '') + '>' + esc(lbl) + '</option>';
     });
     sel.innerHTML = html;
-    if (cur && !projs.some(p => p.project_no === cur)) {
+    if (ST.project && !projs.some(p => p.project_no === ST.project)) {
       ST.project = '';
       sel.value = '';
     }
@@ -137,187 +158,75 @@
   function renderBanner() {
     const el = $('tvBanner');
     if (!el) return;
-    if (!ST.errorMsg) {
-      el.hidden = true;
-      el.innerHTML = '';
-      return;
-    }
+    if (!ST.errorMsg) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
-    el.innerHTML =
-      '<span>⚠ ' + esc(ST.errorMsg) + '</span>' +
-      '<a href="/">前往登录 / 返回主站 →</a>';
+    el.innerHTML = '<span>' + esc(ST.errorMsg) + '</span><a href="/">返回登录 →</a>';
   }
 
-  function renderHeaderMeta() {
+  function renderHeader() {
+    const cfg = wsCfg();
+    $('tvTitle').textContent = cfg.name;
+    $('tvSupBadge').textContent = cfg.sup;
+    document.querySelectorAll('#tvWorkshopSeg .seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.ws === ST.workshop);
+    });
     if (!ST.overview) return;
     const meta = ST.overview.meta || {};
-    const batchTxt = meta.active_batch_name || meta.active_batch || '暂无活跃下料批次';
-    $('tvBatchTag').textContent = '活跃批次：' + batchTxt;
-    if (meta.cycle_start && meta.cycle_end) {
-      $('tvCycleTag').textContent = '滚动周期 ' + shortDate(meta.cycle_start) + '(五) ~ ' + shortDate(meta.cycle_end) + '(四)';
-    }
-    if (meta.audit_schedule) {
-      $('tvAuditTag').textContent = '考核节点：' + meta.audit_schedule;
-    }
+    $('tvCycle').textContent = (meta.cycle_start && meta.cycle_end)
+      ? (shortDate(meta.cycle_start) + ' ~ ' + shortDate(meta.cycle_end))
+      : '--';
+    $('tvBatch').textContent = '批次 ' + (meta.active_batch_name || meta.active_batch || '--');
   }
 
-  function renderKPIs() {
-    const el = $('tvKpiStrip');
-    if (!el || !ST.overview) return;
-
-    const kpi = (ST.overview.exec && ST.overview.exec.kpi) || {};
-    const alerts = (ST.overview.mid && ST.overview.mid.alerts) || {};
-    const healthList = (ST.overview.exec && ST.overview.exec.project_health) || [];
-    const activeProjObj = ST.project ? healthList.find(p => p.project_no === ST.project) : null;
-
-    const planDone = activeProjObj ? activeProjObj.qty_done : (kpi.week_plan_done || 0);
-    const planTotal = activeProjObj ? activeProjObj.qty_total : (kpi.week_plan_total || 0);
-    const planRate = activeProjObj
-      ? Number(activeProjObj.qty_rate || 0)
-      : Number(kpi.week_plan_rate || 0);
-    const planCls = planTotal === 0 ? 'info' : statusClass(planRate);
-
-    let engFoot = '目标线 90%';
-    if (activeProjObj) {
-      const ep = fmtEngPair(activeProjObj.eng_done, activeProjObj.eng_total, activeProjObj.unit);
-      engFoot = '工程量：' + ep.d + ' / ' + ep.t + ' ' + ep.u;
-    } else {
-      let diDone = 0, diTot = 0, tDone = 0, tTot = 0;
-      healthList.forEach(p => {
-        if (p.project_type === '商船') { tDone += Number(p.eng_done || 0); tTot += Number(p.eng_total || 0); }
-        else { diDone += Number(p.eng_done || 0); diTot += Number(p.eng_total || 0); }
-      });
-      const parts = [];
-      if (diTot > 0) parts.push(Math.round(diDone) + '/' + Math.round(diTot) + ' DI');
-      if (tTot > 0) parts.push(tDone.toFixed(1) + '/' + tTot.toFixed(1) + ' t');
-      if (parts.length) engFoot = '工程量：' + parts.join(' · ');
-    }
-
-    const rRed = kpi.risk_red || 0;
-    const rAmb = kpi.risk_amber || 0;
-    const rGrn = kpi.risk_green || 0;
-    const healthCls = rRed > 0 ? 'danger' : (rAmb > 0 ? 'warn' : 'ok');
-
-    const overdueCnt = activeProjObj ? (activeProjObj.overdue_exc || 0) : (kpi.overdue_exc_total || 0);
-    const openCnt = activeProjObj ? (activeProjObj.open_exc || 0) : (kpi.open_exc_total || 0);
-    const excCls = overdueCnt >= 3 ? 'danger' : (overdueCnt >= 1 ? 'warn' : 'ok');
-    const topBlocker = (kpi.overdue_exc_top && kpi.overdue_exc_top[0])
-      ? ('头号卡点：' + kpi.overdue_exc_top[0].cat1 + ' (' + kpi.overdue_exc_top[0].count + ')')
-      : '当前无逾期阻塞项';
-
-    const cutPct = Number(kpi.cutting_progress_pct || 0);
-    const cutTotal = kpi.cutting_total_cuts || 0;
-    const cutDone = kpi.cutting_done_cuts || 0;
-    const cutCls = cutTotal === 0 ? 'info' : statusClass(cutPct);
-
-    const hasCritical = rRed >= 2 || overdueCnt >= 5;
-    $('tvRoot').classList.toggle('alert-critical', hasCritical);
-
-    el.innerHTML =
-      '<div class="kpi-card ' + planCls + '">' +
-        '<div class="kpi-top">' +
-          '<span class="kpi-label">本周期计划达成率（' + esc(ST.project || '全厂') + '）</span>' +
-          '<span class="kpi-tag ' + planCls + '">' + (planTotal === 0 ? '暂无计划' : planCls === 'ok' ? '达标 ≥90%' : planCls === 'warn' ? '关注 80-89%' : '落后 <80%') + '</span>' +
-        '</div>' +
-        '<div class="kpi-main">' +
-          '<span class="kpi-val" style="color:' + colorForStatus(planCls) + '">' + planRate.toFixed(1) + '%</span>' +
-          '<span class="kpi-sub-val">' + planDone + ' / ' + planTotal + ' 根</span>' +
-        '</div>' +
-        '<div class="kpi-bar"><div class="kpi-bar-fill" style="width:' + Math.min(100, planRate) + '%;background:' + colorForStatus(planCls) + '"></div></div>' +
-        '<div class="kpi-foot"><span>' + esc(engFoot) + '</span><span>目标线 90%</span></div>' +
-      '</div>' +
-
-      '<div class="kpi-card ' + healthCls + (rRed > 0 ? ' danger-glow' : '') + '">' +
-        '<div class="kpi-top">' +
-          '<span class="kpi-label">项目交付健康度（红 / 黄 / 绿）</span>' +
-          '<span class="kpi-tag ' + healthCls + '">' + rRed + ' 红 ' + rAmb + ' 黄 ' + rGrn + ' 绿</span>' +
-        '</div>' +
-        '<div class="kpi-main">' +
-          '<span class="kpi-val" style="color:#FCA5A5">' + rRed + '</span>' +
-          '<span class="kpi-sub-val" style="color:#FBBF24;font-size:22px;">/ ' + rAmb + '</span>' +
-          '<span class="kpi-sub-val" style="color:#34D399;font-size:22px;">/ ' + rGrn + '</span>' +
-        '</div>' +
-        '<div class="kpi-bar" style="display:flex;gap:3px;background:transparent;">' +
-          (rRed > 0 ? '<div style="flex:' + rRed + ';background:var(--danger);border-radius:999px;"></div>' : '') +
-          (rAmb > 0 ? '<div style="flex:' + rAmb + ';background:var(--warn);border-radius:999px;"></div>' : '') +
-          (rGrn > 0 ? '<div style="flex:' + rGrn + ';background:var(--ok);border-radius:999px;"></div>' : '') +
-          (rRed + rAmb + rGrn === 0 ? '<div style="flex:1;background:rgba(148,163,184,0.2);border-radius:999px;"></div>' : '') +
-        '</div>' +
-        '<div class="kpi-foot"><span>' + esc(kpi.risk_top_note || '全厂合规项目受控') + '</span><span>' + healthList.length + ' 个合规项目</span></div>' +
-      '</div>' +
-
-      '<div class="kpi-card ' + excCls + (overdueCnt >= 3 ? ' danger-glow' : '') + '">' +
-        '<div class="kpi-top">' +
-          '<span class="kpi-label">逾期未闭环异常 / 总未闭环</span>' +
-          '<span class="kpi-tag ' + excCls + '">' + (overdueCnt >= 3 ? '红灯 ≥3 项' : overdueCnt >= 1 ? '待清零' : '零逾期') + '</span>' +
-        '</div>' +
-        '<div class="kpi-main">' +
-          '<span class="kpi-val" style="color:' + colorForStatus(excCls) + '">' + overdueCnt + '</span>' +
-          '<span class="kpi-sub-val">/ ' + openCnt + ' 项未闭环</span>' +
-        '</div>' +
-        '<div class="kpi-bar"><div class="kpi-bar-fill" style="width:' + Math.min(100, openCnt ? (overdueCnt / openCnt * 100) : 0) + '%;background:var(--danger)"></div></div>' +
-        '<div class="kpi-foot"><span>' + esc(topBlocker) + '</span><span>周计划缺报 ' + (alerts.weekly_missing || 0) + '</span></div>' +
-      '</div>' +
-
-      '<div class="kpi-card ' + cutCls + '">' +
-        '<div class="kpi-top">' +
-          '<span class="kpi-label">下料产线进度</span>' +
-          '<span class="kpi-tag info">' + (kpi.cutting_devices_count || 0) + ' 台设备</span>' +
-        '</div>' +
-        '<div class="kpi-main">' +
-          '<span class="kpi-val" style="color:' + colorForStatus(cutCls) + '">' + cutPct.toFixed(1) + '%</span>' +
-          '<span class="kpi-sub-val">' + cutDone + ' / ' + cutTotal + ' 刀</span>' +
-        '</div>' +
-        '<div class="kpi-bar"><div class="kpi-bar-fill" style="width:' + Math.min(100, cutPct) + '%;background:var(--info)"></div></div>' +
-        '<div class="kpi-foot"><span>平均设备负荷 ' + Number(kpi.cutting_load_pct || 0).toFixed(1) + '%</span><span>未报工 ' + (alerts.cutting_unreported || 0) + ' 刀</span></div>' +
-      '</div>';
-  }
-
-  function buildPriorityMatrixHTML() {
+  // 构建当前矩阵数据（修复：正确读取 mid.matrix.cells[sup][d].qty_done/qty_total 与 weekly_priority_board items[].owner）
+  function buildMatrixModel() {
     const today = (ST.overview && ST.overview.meta && ST.overview.meta.today) || '';
     const projs = (ST.overview && ST.overview.meta && ST.overview.meta.projects) || [];
     const ptypeMap = {};
     projs.forEach(p => { ptypeMap[p.project_no] = p.project_type || '海工'; });
+    const cfg = wsCfg();
 
-    const pb = ST.prioBoard;
-    const allItems = (pb && Array.isArray(pb.items)) ? pb.items : [];
-    const shown = ST.project ? allItems.filter(it => (it.project_no || '').trim() === ST.project) : allItems;
-
-    // If high-priority items exist, compute dual-metric matrix (exact parity with aps_web/plan.js)
-    if (shown.length > 0 && pb && pb.daily_matrix) {
+    if (ST.matrixMode === 'prio' && ST.prioBoard && Array.isArray(ST.prioBoard.items)) {
+      const pb = ST.prioBoard;
+      const shown = pb.items.filter(it => {
+        if (ST.project && (it.project_no || '').trim() !== ST.project) return false;
+        const ow = (it.owner || it.supervisor || '').trim();
+        return inWorkshop(ow);
+      });
       const isShip = ST.project ? (ptypeMap[ST.project] === '商船') : false;
       const unit = isShip ? 'kg' : 'DI';
-      const typeLabel = ST.project
-        ? (isShip ? (ST.project + ' · 商船 · 数量 + 重量') : (ST.project + ' · 海工 · 数量 + 寸径 (DI)'))
-        : '高优先级 · 数量 + 寸径 (DI)';
-
-      let dates = (pb.daily_matrix.dates || []).slice();
-      if (ST.project && pb.daily_matrix.mode === 'recent') {
+      let dates = ((pb.daily_matrix && pb.daily_matrix.dates) || []).slice(-6);
+      if (ST.project && pb.daily_matrix && pb.daily_matrix.mode === 'recent') {
         const dSet = new Set();
         shown.forEach(it => (it.day_entries || []).forEach(e => { if (e.plan_date) dSet.add(e.plan_date); }));
-        if (dSet.size > 0) dates = Array.from(dSet).sort().slice(-7);
-      } else {
-        dates = dates.slice(-7);
+        if (dSet.size) dates = Array.from(dSet).sort().slice(-6);
       }
 
-      const supMap = {};
+      const map = {};
+      // 选定车间时预置全部工程师行，确保不遗漏人员
+      if (cfg.engineers.length) {
+        cfg.engineers.forEach(name => {
+          map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+        });
+      }
       shown.forEach(it => {
-        const sup = (it.supervisor || '').trim() || '未指派';
-        if (!supMap[sup]) supMap[sup] = { sup, byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+        const ow = (it.owner || it.supervisor || '').trim() || '未指派';
+        if (!map[ow]) {
+          map[ow] = { name: ow, role: ow === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+        }
         const eng = isShip ? Number(it.weight_kg || 0) : Number(it.prefab_inch || 0);
-        const entries = it.day_entries || [];
-        entries.forEach(e => {
+        (it.day_entries || []).forEach(e => {
           const d = e.plan_date;
           if (!d || (dates.length && !dates.includes(d))) return;
-          if (!supMap[sup].byDate[d]) supMap[sup].byDate[d] = { done: 0, total: 0, eDone: 0, eTot: 0 };
-          const c = supMap[sup].byDate[d];
+          if (!map[ow].byDate[d]) map[ow].byDate[d] = { done: 0, total: 0, eDone: 0, eTot: 0 };
+          const c = map[ow].byDate[d];
           c.total += 1;
           c.eTot += eng;
           if (e.done) { c.done += 1; c.eDone += eng; }
         });
       });
 
-      const rows = Object.values(supMap).map(r => {
+      const rows = Object.values(map).map(r => {
         dates.forEach(d => {
           const c = r.byDate[d];
           if (c) {
@@ -326,202 +235,315 @@
           }
         });
         return r;
-      }).filter(r => r.total > 0).sort((a, b) => b.total - a.total);
+      }).filter(r => cfg.members ? true : r.total > 0);
 
-      if (rows.length > 0 && dates.length > 0) {
-        return renderMatrixTable('各主管高优先级日计划完成矩阵', typeLabel, dates, rows, unit, today);
-      }
+      return {
+        title: '高优日计划矩阵',
+        unitLabel: ST.project ? (ST.project + ' · ' + (isShip ? '重量' : 'DI')) : '数量 + DI',
+        unit,
+        dates,
+        rows,
+        today,
+      };
     }
 
-    // Fallback to mid.matrix from /api/home/overview so TV is never blank
-    const mm = ST.overview && ST.overview.mid && ST.overview.mid.matrix;
-    if (mm && mm.dates && mm.dates.length && mm.supervisors && mm.supervisors.length) {
-      const dates = mm.dates.slice(-7);
-      const unit = mm.unit || 'DI';
-      const typeLabel = mm.selected_project
-        ? (mm.selected_project + ' · ' + (mm.project_type || '海工') + ' · 数量 + ' + unit)
-        : '全量日计划 · 数量达成矩阵';
-      const rows = mm.supervisors.map(sup => {
-        const r = { sup, byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
-        dates.forEach(d => {
-          const cell = mm.cells && mm.cells[sup] && mm.cells[sup][d];
-          if (cell && cell.total > 0) {
-            const c = {
-              done: cell.done || 0,
-              total: cell.total || 0,
-              eDone: Number(cell.eng_done || 0),
-              eTot: Number(cell.eng_total || 0),
-            };
-            r.byDate[d] = c;
-            r.done += c.done; r.total += c.total;
-            r.eDone += c.eDone; r.eTot += c.eTot;
-          }
-        });
-        return r;
-      }).filter(r => r.total > 0);
-      if (rows.length > 0) {
-        return renderMatrixTable('各主管日计划完成矩阵', typeLabel, dates, rows, unit, today);
-      }
+    // 默认模式：全量日计划完成矩阵（来源 /api/home/overview -> mid.matrix，字段为 qty_done/qty_total）
+    const mm = (ST.overview && ST.overview.mid && ST.overview.mid.matrix) || {};
+    const dates = (mm.dates || []).slice(-6);
+    const cells = mm.cells || {};
+    const sups = mm.supervisors || [];
+    const unit = mm.unit || (ST.project && ptypeMap[ST.project] === '商船' ? 't' : 'DI');
+    const hasEng = Boolean(mm.selected_project);
+
+    const map = {};
+    if (cfg.engineers.length) {
+      cfg.engineers.forEach(name => {
+        map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+      });
     }
 
-    return (
-      '<div class="panel-head">' +
-        '<div class="panel-title"><span class="panel-dot"></span>各主管高优先级日计划完成矩阵</div>' +
-        '<span class="panel-meta">暂无排产数据</span>' +
-      '</div>' +
-      '<div class="tv-empty">当前筛选条件下暂无已分解的高优先级日计划记录。</div>'
-    );
+    sups.forEach(sup => {
+      if (!inWorkshop(sup)) return;
+      if (!map[sup]) {
+        map[sup] = { name: sup, role: sup === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0 };
+      }
+      dates.forEach(d => {
+        const raw = cells[sup] && cells[sup][d];
+        if (!raw) return;
+        const tot = Number(raw.qty_total != null ? raw.qty_total : (raw.total || 0));
+        const dn = Number(raw.qty_done != null ? raw.qty_done : (raw.done || 0));
+        if (tot <= 0) return;
+        const c = {
+          done: dn,
+          total: tot,
+          eDone: Number(raw.eng_done || 0),
+          eTot: Number(raw.eng_total || 0),
+        };
+        map[sup].byDate[d] = c;
+        map[sup].done += c.done;
+        map[sup].total += c.total;
+        map[sup].eDone += c.eDone;
+        map[sup].eTot += c.eTot;
+      });
+    });
+
+    const rows = Object.values(map).filter(r => cfg.members ? true : r.total > 0);
+    return {
+      title: '日计划完成矩阵',
+      unitLabel: hasEng ? (mm.selected_project + ' · ' + unit) : '根数',
+      unit,
+      dates,
+      rows,
+      today,
+    };
   }
 
-  function renderMatrixTable(title, typeLabel, dates, rows, unit, today) {
-    const colTotals = dates.map(() => ({ done: 0, total: 0, eDone: 0, eTot: 0 }));
-    const grand = { done: 0, total: 0, eDone: 0, eTot: 0 };
-    const showEng = rows.some(r => r.eTot > 0);
+  function getFilteredOverdue() {
+    const blockers = (ST.overview && ST.overview.exec && ST.overview.exec.overdue_blockers) || [];
+    const flat = [];
+    blockers.forEach(b => {
+      (b.items || []).forEach(it => {
+        const solver = (it.solver || '').trim() || '未指派';
+        if (!inWorkshop(solver)) return;
+        if (ST.project && (it.project || '').trim() !== ST.project) return;
+        flat.push({
+          project: it.project || '',
+          pipe_no: it.pipe_no || '',
+          cat: b.cat1 || it.cat2 || '',
+          solver,
+          delay: Number(it.delay_days || b.max_delay || 0),
+          descr: it.descr || it.cat2 || '',
+        });
+      });
+    });
+    flat.sort((a, b) => b.delay - a.delay);
+    return flat;
+  }
 
-    const bodyHTML = rows.slice(0, 8).map(r => {
-      const tds = dates.map((d, idx) => {
+  function renderKPIs(matrix) {
+    const el = $('tvKpis');
+    if (!el || !ST.overview) return;
+
+    const kpi = (ST.overview.exec && ST.overview.exec.kpi) || {};
+    const alerts = (ST.overview.mid && ST.overview.mid.alerts) || {};
+    const healthList = (ST.overview.exec && ST.overview.exec.project_health) || [];
+    const activeProj = ST.project ? healthList.find(p => p.project_no === ST.project) : null;
+    const cfg = wsCfg();
+
+    // 1. 周期达成（分车间时直接统计该车间矩阵汇总）
+    let done = 0, total = 0, rate = 0;
+    if (cfg.members && matrix && matrix.rows.length) {
+      matrix.rows.forEach(r => { done += r.done; total += r.total; });
+      rate = total > 0 ? (done / total * 100) : 0;
+    } else if (activeProj) {
+      done = activeProj.qty_done || 0;
+      total = activeProj.qty_total || 0;
+      rate = Number(activeProj.qty_rate || 0);
+    } else {
+      done = kpi.week_plan_done || 0;
+      total = kpi.week_plan_total || 0;
+      rate = Number(kpi.week_plan_rate || 0);
+    }
+    const planSt = total === 0 ? 'is-ok' : stateOf(rate);
+
+    // 2. 项目健康度
+    const rRed = kpi.risk_red || 0;
+    const rAmb = kpi.risk_amber || 0;
+    const rGrn = kpi.risk_green || 0;
+    const hSt = rRed > 0 ? 'is-danger' : (rAmb > 0 ? 'is-warn' : 'is-ok');
+
+    // 3. 逾期异常（分车间按本车间责任人过滤）
+    const wsOverdue = getFilteredOverdue();
+    const overdueCnt = cfg.members || ST.project ? wsOverdue.length : (kpi.overdue_exc_total || 0);
+    const openCnt = activeProj ? (activeProj.open_exc || 0) : (kpi.open_exc_total || 0);
+    const excSt = overdueCnt >= 3 ? 'is-danger' : (overdueCnt >= 1 ? 'is-warn' : 'is-ok');
+    const topBlk = wsOverdue.length ? wsOverdue[0].cat : ((kpi.overdue_exc_top && kpi.overdue_exc_top[0]) ? kpi.overdue_exc_top[0].cat1 : '无阻塞');
+
+    // 4. 下料进度
+    const cutPct = Number(kpi.cutting_progress_pct || 0);
+    const cutDone = kpi.cutting_done_cuts || 0;
+    const cutTot = kpi.cutting_total_cuts || 0;
+    const cutSt = cutTot === 0 ? 'is-ok' : stateOf(cutPct);
+
+    $('tvRoot').classList.toggle('alert-critical', rRed >= 2 || overdueCnt >= 5);
+
+    el.innerHTML =
+      '<div class="kpi-card ' + planSt + '">' +
+        '<div class="kpi-head"><span>周期达成</span><span class="kpi-state ' + planSt + '">' + (total === 0 ? '无排产' : planSt === 'is-ok' ? '正常' : planSt === 'is-warn' ? '关注' : '滞后') + '</span></div>' +
+        '<div class="kpi-row"><span class="kpi-num mono ' + planSt + '">' + rate.toFixed(1) + '%</span><span class="kpi-sub mono">' + done + '/' + total + ' 根</span></div>' +
+        '<div class="kpi-bar"><div class="kpi-bar-fill ' + planSt + '" style="width:' + Math.min(100, rate) + '%"></div></div>' +
+        '<div class="kpi-foot"><span>' + esc(ST.project || cfg.name) + '</span><span>目标 90%</span></div>' +
+      '</div>' +
+
+      '<div class="kpi-card ' + hSt + '">' +
+        '<div class="kpi-head"><span>项目健康（红/黄/绿）</span><span class="kpi-state ' + hSt + '">' + (rRed > 0 ? (rRed + ' 红灯') : '受控') + '</span></div>' +
+        '<div class="kpi-row">' +
+          '<span class="kpi-num mono ' + (rRed > 0 ? 'is-danger' : '') + '">' + rRed + '</span>' +
+          '<span class="kpi-sub mono">/ ' + rAmb + ' / ' + rGrn + '</span>' +
+        '</div>' +
+        '<div class="kpi-bar" style="display:flex;gap:2px;">' +
+          (rRed > 0 ? '<div style="flex:' + rRed + ';background:var(--danger)"></div>' : '') +
+          (rAmb > 0 ? '<div style="flex:' + rAmb + ';background:var(--warn)"></div>' : '') +
+          (rGrn > 0 ? '<div style="flex:' + rGrn + ';background:var(--ok-muted)"></div>' : '') +
+        '</div>' +
+        '<div class="kpi-foot"><span>' + esc(kpi.risk_top_note || '全厂受控') + '</span><span>共 ' + healthList.length + ' 项</span></div>' +
+      '</div>' +
+
+      '<div class="kpi-card ' + excSt + '">' +
+        '<div class="kpi-head"><span>逾期异常</span><span class="kpi-state ' + excSt + '">' + (overdueCnt > 0 ? '待清零' : '零逾期') + '</span></div>' +
+        '<div class="kpi-row"><span class="kpi-num mono ' + excSt + '">' + overdueCnt + '</span><span class="kpi-sub mono">' + (cfg.members ? '本车间' : ('/ ' + openCnt + ' 未闭环')) + '</span></div>' +
+        '<div class="kpi-bar"><div class="kpi-bar-fill ' + excSt + '" style="width:' + Math.min(100, overdueCnt * 15) + '%"></div></div>' +
+        '<div class="kpi-foot"><span>主因：' + esc(topBlk) + '</span><span>缺报 ' + (alerts.weekly_missing || 0) + '</span></div>' +
+      '</div>' +
+
+      '<div class="kpi-card ' + cutSt + '">' +
+        '<div class="kpi-head"><span>下料进度</span><span class="kpi-state is-ok">' + (kpi.cutting_devices_count || 0) + ' 台</span></div>' +
+        '<div class="kpi-row"><span class="kpi-num mono ' + cutSt + '">' + cutPct.toFixed(1) + '%</span><span class="kpi-sub mono">' + cutDone + '/' + cutTot + ' 刀</span></div>' +
+        '<div class="kpi-bar"><div class="kpi-bar-fill ' + cutSt + '" style="width:' + Math.min(100, cutPct) + '%"></div></div>' +
+        '<div class="kpi-foot"><span>负荷 ' + Number(kpi.cutting_load_pct || 0).toFixed(0) + '%</span><span>未报 ' + (alerts.cutting_unreported || 0) + '</span></div>' +
+      '</div>';
+  }
+
+  function renderMatrixPanel(m) {
+    const modeSwitch =
+      '<div class="seg-group" id="tvModeSeg">' +
+        '<button type="button" class="seg-btn' + (ST.matrixMode === 'daily' ? ' active' : '') + '" data-mode="daily">日计划</button>' +
+        '<button type="button" class="seg-btn' + (ST.matrixMode === 'prio' ? ' active' : '') + '" data-mode="prio">高优</button>' +
+      '</div>';
+
+    if (!m.dates.length || !m.rows.length) {
+      return '<div class="panel-head"><span class="panel-title">' + esc(m.title) + '</span><div class="panel-head-r">' + modeSwitch + '</div></div>' +
+        '<div class="tv-empty">当前范围暂无排产记录</div>';
+    }
+
+    const showEng = m.rows.some(r => r.eTot > 0);
+    const colTotals = m.dates.map(() => ({ done: 0, total: 0, eDone: 0, eTot: 0 }));
+    const grand = { done: 0, total: 0, eDone: 0, eTot: 0 };
+
+    const tbody = m.rows.slice(0, 8).map(r => {
+      const tds = m.dates.map((d, idx) => {
         const c = r.byDate[d];
-        if (!c || c.total === 0) return '<td class="dm-cell empty">—</td>';
+        if (!c || c.total === 0) return '<td class="m-cell is-empty mono">—</td>';
         colTotals[idx].done += c.done; colTotals[idx].total += c.total;
         colTotals[idx].eDone += c.eDone; colTotals[idx].eTot += c.eTot;
         grand.done += c.done; grand.total += c.total;
         grand.eDone += c.eDone; grand.eTot += c.eTot;
 
         const pct = Math.round((c.done / c.total) * 100);
-        const isFutureZero = today && d > today && c.done === 0;
+        const isFutureZero = m.today && d > m.today && c.done === 0;
         if (isFutureZero) {
-          const ep = fmtEngPair(c.eDone, c.eTot, unit);
-          return '<td class="dm-cell empty" style="border:1px dashed rgba(148,163,184,0.22);">' +
-            '<div style="font-size:12px;color:#94A3B8;">待排 ' + c.total + ' 根</div>' +
-            (showEng ? '<div style="font-size:11px;color:#64748B;margin-top:2px;">' + ep.t + ' ' + ep.u + '</div>' : '') +
-          '</td>';
+          const ep = fmtEng(c.eDone, c.eTot, m.unit);
+          return '<td class="m-cell is-future mono"><div style="font-size:12px;">' + c.total + ' 根</div>' +
+            (showEng ? '<div style="font-size:10.5px;">' + ep.t + ' ' + ep.u + '</div>' : '') + '</td>';
         }
-        const cls = statusClass(pct);
-        const ep = fmtEngPair(c.eDone, c.eTot, unit);
-        const barPct = (showEng && c.eTot > 0) ? Math.round((c.eDone / c.eTot) * 100) : pct;
-        return '<td class="dm-cell ' + cls + '">' +
-          '<div class="dm-top"><span class="dm-qty">' + c.done + '/' + c.total + '</span><span class="dm-pct">' + pct + '%</span></div>' +
-          (showEng ? '<div class="dm-eng"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') +
-          '<div class="dm-mini-bar"><div class="dm-mini-fill" style="width:' + Math.min(100, barPct) + '%"></div></div>' +
+        const st = stateOf(pct);
+        const ep = fmtEng(c.eDone, c.eTot, m.unit);
+        const barW = (showEng && c.eTot > 0) ? Math.round((c.eDone / c.eTot) * 100) : pct;
+        return '<td class="m-cell ' + st + '">' +
+          '<div class="m-top mono"><span class="m-qty">' + c.done + '/' + c.total + '</span><span class="m-pct">' + pct + '%</span></div>' +
+          (showEng ? '<div class="m-eng mono"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') +
+          '<div class="m-bar"><div class="m-bar-fill" style="width:' + Math.min(100, barW) + '%"></div></div>' +
         '</td>';
       }).join('');
 
-      const rPct = r.total ? Math.round((r.done / r.total) * 100) : 0;
-      const rCls = statusClass(rPct);
-      const rEp = fmtEngPair(r.eDone, r.eTot, unit);
+      const rPct = r.total ? Math.round((r.done / r.total) * 100) : null;
+      const rSt = rPct == null ? '' : stateOf(rPct);
+      const rEp = fmtEng(r.eDone, r.eTot, m.unit);
       return '<tr>' +
-        '<td class="sup-name">' + esc(r.sup) + '</td>' +
+        '<td class="eng-name">' + esc(r.name) + (r.role ? '<span class="eng-role">' + esc(r.role) + '</span>' : '') + '</td>' +
         tds +
-        '<td class="dm-sum-cell">' +
-          '<div class="dm-top"><span class="dm-qty">' + r.done + '/' + r.total + '</span><span class="dm-pct" style="color:' + colorForStatus(rCls) + '">' + rPct + '%</span></div>' +
-          (showEng ? '<div class="dm-eng"><span>' + rEp.d + '/' + rEp.t + '</span><span>' + rEp.u + '</span></div>' : '') +
+        '<td class="m-sum">' +
+          (r.total > 0
+            ? '<div class="m-top mono"><span class="m-qty">' + r.done + '/' + r.total + '</span><span class="m-pct" style="color:' + (rSt === 'is-danger' ? 'var(--danger)' : rSt === 'is-warn' ? 'var(--warn)' : 'var(--ok-muted)') + '">' + rPct + '%</span></div>' +
+              (showEng ? '<div class="m-eng mono"><span>' + rEp.d + '/' + rEp.t + '</span><span>' + rEp.u + '</span></div>' : '')
+            : '<div class="mono" style="text-align:center;color:var(--ink-3);">—</div>') +
         '</td>' +
       '</tr>';
     }).join('');
 
-    const footCells = colTotals.map((ct, idx) => {
-      const pct = ct.total ? Math.round((ct.done / ct.total) * 100) : 0;
-      const cls = (today && dates[idx] > today && ct.done === 0) ? 'info' : statusClass(pct);
-      const ep = fmtEngPair(ct.eDone, ct.eTot, unit);
-      return '<td>' +
-        '<div class="dm-top"><span class="dm-qty">' + ct.done + '/' + ct.total + '</span><span class="dm-pct" style="color:' + colorForStatus(cls) + '">' + pct + '%</span></div>' +
-        (showEng ? '<div class="dm-eng"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') +
-      '</td>';
+    const footTds = colTotals.map((ct, idx) => {
+      if (ct.total === 0) return '<td class="mono" style="text-align:center;color:var(--ink-3);">—</td>';
+      const pct = Math.round((ct.done / ct.total) * 100);
+      const st = (m.today && m.dates[idx] > m.today && ct.done === 0) ? '' : stateOf(pct);
+      const col = st === 'is-danger' ? 'var(--danger)' : st === 'is-warn' ? 'var(--warn)' : 'var(--ink-2)';
+      const ep = fmtEng(ct.eDone, ct.eTot, m.unit);
+      return '<td><div class="m-top mono"><span class="m-qty">' + ct.done + '/' + ct.total + '</span><span class="m-pct" style="color:' + col + '">' + pct + '%</span></div>' +
+        (showEng ? '<div class="m-eng mono"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') + '</td>';
     }).join('');
 
     const gPct = grand.total ? Math.round((grand.done / grand.total) * 100) : 0;
-    const gCls = statusClass(gPct);
-    const gEp = fmtEngPair(grand.eDone, grand.eTot, unit);
+    const gSt = grand.total ? stateOf(gPct) : '';
+    const gCol = gSt === 'is-danger' ? 'var(--danger)' : gSt === 'is-warn' ? 'var(--warn)' : 'var(--ok-muted)';
+    const gEp = fmtEng(grand.eDone, grand.eTot, m.unit);
 
     return (
       '<div class="panel-head">' +
-        '<div class="panel-title"><span class="panel-dot"></span>' + esc(title) + '</div>' +
-        '<span class="eng-pill">' + esc(typeLabel) + '</span>' +
+        '<span class="panel-title">' + esc(m.title) + ' <span class="panel-sub mono">(' + esc(m.unitLabel) + ')</span></span>' +
+        '<div class="panel-head-r">' + modeSwitch + '</div>' +
       '</div>' +
       '<div class="matrix-wrap">' +
         '<table class="tv-matrix">' +
           '<thead><tr>' +
-            '<th class="sup-col">责任主管</th>' +
-            dates.map(d => {
-              const isToday = today && d === today;
-              return '<th class="' + (isToday ? 'today-col' : '') + '">' + esc(shortDate(d)) + '(' + weekdayLabel(d) + ')' + (isToday ? '·今' : '') + '</th>';
-            }).join('') +
-            '<th class="sum-col">周期合计</th>' +
+            '<th class="eng-col">工程师</th>' +
+            m.dates.map(d => '<th class="mono' + (d === m.today ? ' today-col' : '') + '">' + esc(shortDate(d)) + ' ' + weekday(d) + '</th>').join('') +
+            '<th class="sum-col">合计</th>' +
           '</tr></thead>' +
-          '<tbody>' + bodyHTML + '</tbody>' +
+          '<tbody>' + tbody + '</tbody>' +
           '<tfoot><tr>' +
-            '<td style="text-align:left;padding-left:10px;font-weight:800;font-size:13px;color:#E2E8F0;">全班组汇总</td>' +
-            footCells +
-            '<td>' +
-              '<div class="dm-top"><span class="dm-qty">' + grand.done + '/' + grand.total + '</span><span class="dm-pct" style="color:' + colorForStatus(gCls) + '">' + gPct + '%</span></div>' +
-              (showEng ? '<div class="dm-eng"><span>' + gEp.d + '/' + gEp.t + '</span><span>' + gEp.u + '</span></div>' : '') +
-            '</td>' +
+            '<td style="font-weight:700;padding-left:8px;">合计</td>' +
+            footTds +
+            '<td><div class="m-top mono"><span class="m-qty">' + grand.done + '/' + grand.total + '</span><span class="m-pct" style="color:' + gCol + '">' + gPct + '%</span></div>' +
+              (showEng ? '<div class="m-eng mono"><span>' + gEp.d + '/' + gEp.t + '</span><span>' + gEp.u + '</span></div>' : '') + '</td>' +
           '</tr></tfoot>' +
         '</table>' +
       '</div>' +
-      '<div class="matrix-legend">' +
-        '<div class="legend-items">' +
-          '<span class="lg-item"><span class="lg-swatch" style="background:var(--ok)"></span>≥90% 达标</span>' +
-          '<span class="lg-item"><span class="lg-swatch" style="background:var(--warn)"></span>80–89% 关注</span>' +
-          '<span class="lg-item"><span class="lg-swatch" style="background:var(--danger)"></span>&lt;80% 滞后</span>' +
+      '<div class="matrix-foot">' +
+        '<div class="legend-row">' +
+          '<span><i class="lg-dot" style="background:var(--ok-muted)"></i>≥90%</span>' +
+          '<span><i class="lg-dot" style="background:var(--warn)"></i>80–89%</span>' +
+          '<span><i class="lg-dot" style="background:var(--danger)"></i>&lt;80%</span>' +
         '</div>' +
-        '<span class="mono" style="font-size:11.5px;">上行：完成/计划根数' + (showEng ? ' · 下行：完成/计划工程量' : '') + '</span>' +
+        '<span class="mono">' + (showEng ? '根数 / 工程量' : '完成 / 计划根数') + '</span>' +
       '</div>'
     );
   }
 
   function buildTrendSVG(trend) {
     const list = (trend || []).filter(t => t && t.date);
-    if (!list.length) return '<div class="tv-empty">暂无近 14 天趋势数据</div>';
-
-    const w = 640, h = 220, padL = 40, padR = 16, padT = 22, padB = 30;
-    const innerW = w - padL - padR;
-    const innerH = h - padT - padB;
-    const minY = 0, maxY = 100;
-
-    const pts = list.map((item, i) => {
-      const rate = item.qty_rate == null ? 0 : Number(item.qty_rate);
-      const x = padL + (list.length > 1 ? (i / (list.length - 1)) * innerW : innerW / 2);
-      const y = padT + ((maxY - Math.max(0, Math.min(100, rate))) / (maxY - minY)) * innerH;
-      return { date: shortDate(item.date), rate, hasData: item.qty_rate != null, x, y };
+    if (!list.length) return '<div class="tv-empty">暂无趋势数据</div>';
+    const w = 620, h = 210, padL = 36, padR = 14, padT = 18, padB = 28;
+    const iw = w - padL - padR, ih = h - padT - padB;
+    const pts = list.map((it, i) => {
+      const rate = it.qty_rate == null ? 0 : Number(it.qty_rate);
+      const x = padL + (list.length > 1 ? (i / (list.length - 1)) * iw : iw / 2);
+      const y = padT + ((100 - Math.max(0, Math.min(100, rate))) / 100) * ih;
+      return { d: shortDate(it.date), rate, ok: it.qty_rate != null, x, y };
     });
-
-    const y90 = padT + ((maxY - 90) / (maxY - minY)) * innerH;
-    const y80 = padT + ((maxY - 80) / (maxY - minY)) * innerH;
-    const validPts = pts.filter(p => p.hasData);
-    const linePath = validPts.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
-    const areaPath = validPts.length
-      ? (linePath + ' L' + validPts[validPts.length - 1].x.toFixed(1) + ',' + (padT + innerH).toFixed(1) + ' L' + validPts[0].x.toFixed(1) + ',' + (padT + innerH).toFixed(1) + ' Z')
-      : '';
+    const y90 = padT + 0.1 * ih;
+    const y80 = padT + 0.2 * ih;
+    const valid = pts.filter(p => p.ok);
+    const path = valid.map((p, i) => (i === 0 ? 'M' : 'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
 
     return (
       '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:auto;display:block;">' +
-        '<defs><linearGradient id="tvTrendGrad" x1="0" y1="0" x2="0" y2="1">' +
-          '<stop offset="0%" stop-color="#38BDF8" stop-opacity="0.35" />' +
-          '<stop offset="100%" stop-color="#38BDF8" stop-opacity="0.02" />' +
-        '</linearGradient></defs>' +
-        '<line x1="' + padL + '" y1="' + y90 + '" x2="' + (w - padR) + '" y2="' + y90 + '" stroke="#10B981" stroke-dasharray="5,4" stroke-width="1.2" opacity="0.7" />' +
-        '<text x="' + (w - padR - 4) + '" y="' + (y90 - 5) + '" text-anchor="end" fill="#34D399" font-size="11" font-family="monospace">90% 达标线</text>' +
-        '<line x1="' + padL + '" y1="' + y80 + '" x2="' + (w - padR) + '" y2="' + y80 + '" stroke="#F59E0B" stroke-dasharray="4,4" stroke-width="1.2" opacity="0.6" />' +
-        '<text x="' + (w - padR - 4) + '" y="' + (y80 - 5) + '" text-anchor="end" fill="#FBBF24" font-size="11" font-family="monospace">80% 红线</text>' +
+        '<line x1="' + padL + '" y1="' + y90 + '" x2="' + (w - padR) + '" y2="' + y90 + '" stroke="#52A87C" stroke-dasharray="4,4" stroke-width="1" opacity="0.6" />' +
+        '<line x1="' + padL + '" y1="' + y80 + '" x2="' + (w - padR) + '" y2="' + y80 + '" stroke="#D99B26" stroke-dasharray="4,4" stroke-width="1" opacity="0.6" />' +
         [0, 50, 80, 100].map(v => {
-          const y = padT + ((maxY - v) / (maxY - minY)) * innerH;
-          return '<text x="' + (padL - 8) + '" y="' + (y + 4) + '" text-anchor="end" fill="#64748B" font-size="11" font-family="monospace">' + v + '%</text>';
+          const y = padT + ((100 - v) / 100) * ih;
+          return '<text x="' + (padL - 6) + '" y="' + (y + 3) + '" text-anchor="end" fill="#687382" font-size="10.5" font-family="monospace">' + v + '%</text>';
         }).join('') +
-        (areaPath ? '<path d="' + areaPath + '" fill="url(#tvTrendGrad)" />' : '') +
-        (linePath ? '<path d="' + linePath + '" fill="none" stroke="#38BDF8" stroke-width="2.6" stroke-linejoin="round" />' : '') +
+        (path ? '<path d="' + path + '" fill="none" stroke="#9AA4B2" stroke-width="2" stroke-linejoin="round" />' : '') +
         pts.map((p, idx) => {
-          const col = !p.hasData ? '#475569' : (p.rate >= 90 ? '#10B981' : p.rate >= 80 ? '#38BDF8' : '#EF4444');
-          const showLbl = idx % 2 === 0 || idx === pts.length - 1;
-          return (p.hasData ? '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (idx === pts.length - 1 ? 5 : 3.5) + '" fill="' + col + '" stroke="#0B1120" stroke-width="1.5" />' : '') +
-            (showLbl ? '<text x="' + p.x.toFixed(1) + '" y="' + (h - 8) + '" text-anchor="middle" fill="#94A3B8" font-size="10.5" font-family="monospace">' + esc(p.date) + '</text>' : '') +
-            (p.hasData && idx === pts.length - 1 ? '<text x="' + (p.x - 6).toFixed(1) + '" y="' + Math.max(14, p.y - 10).toFixed(1) + '" text-anchor="end" fill="#F8FAFC" font-size="12" font-weight="700" font-family="monospace">' + p.rate.toFixed(1) + '%</text>' : '');
+          const col = !p.ok ? '#384152' : (p.rate < 80 ? '#E05252' : p.rate < 90 ? '#D99B26' : '#E6EAF0');
+          return (p.ok ? '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + (idx === pts.length - 1 ? 4.5 : 3) + '" fill="' + col + '" />' : '') +
+            ((idx % 2 === 0 || idx === pts.length - 1) ? '<text x="' + p.x.toFixed(1) + '" y="' + (h - 6) + '" text-anchor="middle" fill="#687382" font-size="10" font-family="monospace">' + esc(p.d) + '</text>' : '') +
+            (p.ok && idx === pts.length - 1 ? '<text x="' + (p.x - 6).toFixed(1) + '" y="' + Math.max(14, p.y - 8).toFixed(1) + '" text-anchor="end" fill="#E6EAF0" font-size="11.5" font-weight="700" font-family="monospace">' + p.rate.toFixed(1) + '%</text>' : '');
         }).join('') +
       '</svg>'
     );
   }
 
-  function renderMain() {
+  function renderMain(matrix) {
     const main = $('tvMain');
     if (!main || !ST.overview) return;
 
@@ -534,206 +556,180 @@
 
       const projHTML = healthList.length
         ? healthList.slice(0, 6).map(p => {
-            const risk = p.risk_level || 'green';
-            const riskTxt = risk === 'red' ? '红灯预警' : risk === 'amber' ? '黄灯关注' : '绿灯受控';
-            const ep = fmtEngPair(p.eng_done, p.eng_total, p.unit);
-            const sel = ST.project === p.project_no ? ' selected' : '';
-            return '<div class="proj-card ' + risk + sel + '" data-proj="' + esc(p.project_no) + '">' +
-              '<div class="proj-row1">' +
-                '<div class="proj-code">' + esc(p.project_no) +
-                  '<span class="ptype-badge' + (p.project_type === '商船' ? ' ship' : '') + '">' + esc(p.project_type || '海工') + '</span>' +
-                '</div>' +
-                '<span class="risk-pill ' + risk + '">' + riskTxt + '</span>' +
+            const r = p.risk_level || 'green';
+            const rLbl = r === 'red' ? '红灯' : r === 'amber' ? '关注' : '正常';
+            const ep = fmtEng(p.eng_done, p.eng_total, p.unit);
+            return '<div class="proj-card ' + r + (ST.project === p.project_no ? ' selected' : '') + '" data-proj="' + esc(p.project_no) + '">' +
+              '<div class="proj-top">' +
+                '<div><span class="proj-no mono">' + esc(p.project_no) + '</span><span class="proj-type">' + esc(p.project_type || '海工') + '</span></div>' +
+                '<span class="risk-txt ' + r + '">' + rLbl + '</span>' +
               '</div>' +
-              '<div class="proj-metrics">' +
-                '<div class="pm-box"><div class="pm-k">计划达成</div><div class="pm-v">' + Number(p.qty_rate || 0).toFixed(1) + '% <span style="font-size:11px;color:#94A3B8;">(' + p.qty_done + '/' + p.qty_total + ')</span></div></div>' +
-                '<div class="pm-box"><div class="pm-k">' + (p.project_type === '商船' ? '吨位进度' : '寸径进度') + '</div><div class="pm-v">' + ep.d + '/' + ep.t + ' ' + ep.u + '</div></div>' +
-              '</div>' +
-              '<div class="proj-alerts"><span>逾期异常 <strong class="mono" style="color:' + (p.overdue_exc > 0 ? '#FCA5A5' : '#34D399') + '">' + (p.overdue_exc || 0) + '</strong> · 缺报 <strong class="mono">' + (p.missing_weekly || 0) + '</strong></span></div>' +
+              '<div class="proj-line mono"><span>达成 <strong>' + Number(p.qty_rate || 0).toFixed(0) + '%</strong> (' + p.qty_done + '/' + p.qty_total + ')</span><span>' + ep.d + '/' + ep.t + ' ' + ep.u + '</span></div>' +
+              '<div class="proj-line mono"><span>逾期 <strong style="color:' + (p.overdue_exc > 0 ? 'var(--danger)' : 'var(--ink-2)') + '">' + (p.overdue_exc || 0) + '</strong></span><span>缺报 ' + (p.missing_weekly || 0) + '</span></div>' +
             '</div>';
           }).join('')
-        : '<div class="tv-empty">暂无合规项目数据</div>';
+        : '<div class="tv-empty">暂无项目</div>';
 
       const devHTML = devices.length
         ? devices.slice(0, 5).map(d => {
-            const st = d.status === 'overload' ? 'over' : d.status === 'busy' ? 'high' : 'run';
-            const stTxt = st === 'over' ? '过载' : st === 'high' ? '高负荷' : '正常';
-            const barCol = st === 'over' ? 'var(--danger)' : st === 'high' ? 'var(--warn)' : 'var(--ok)';
             const load = Number(d.load_pct || 0);
-            return '<div class="dev-item">' +
-              '<div class="dev-top"><span>' + esc(d.name) + '</span><span class="dev-status ' + st + '">' + stTxt + '</span></div>' +
-              '<div class="dev-bar-row"><div class="dev-bar"><div class="dev-bar-fill" style="width:' + Math.min(100, load) + '%;background:' + barCol + '"></div></div><span class="dev-pct" style="color:' + barCol + '">' + load.toFixed(0) + '%</span></div>' +
-              '<div class="dev-sub"><span>切割 ' + (d.done_cuts || 0) + '/' + (d.total_cuts || 0) + ' 刀</span><span>负荷率</span></div>' +
+            const st = d.status === 'overload' ? 'is-danger' : d.status === 'busy' ? 'is-warn' : '';
+            return '<div class="dev-row">' +
+              '<div class="dev-top"><span>' + esc(d.name) + '</span><span class="mono" style="color:' + (st === 'is-danger' ? 'var(--danger)' : st === 'is-warn' ? 'var(--warn)' : 'var(--ink-2)') + '">' + load.toFixed(0) + '%</span></div>' +
+              '<div class="dev-bar-wrap"><div class="dev-bar"><div class="dev-bar-fill ' + st + '" style="width:' + Math.min(100, load) + '%"></div></div></div>' +
+              '<div class="dev-sub mono"><span>切割 ' + (d.done_cuts || 0) + '/' + (d.total_cuts || 0) + ' 刀</span><span>未报 ' + (d.unreported_cuts || 0) + '</span></div>' +
             '</div>';
           }).join('')
-        : '<div class="tv-empty">暂无在网下料设备记录</div>';
+        : '<div class="tv-empty">暂无设备</div>';
 
       const maxBlk = blockers.length ? Math.max(...blockers.map(b => b.count || 0), 1) : 1;
       const blkHTML = blockers.length
         ? blockers.slice(0, 5).map(b => (
-            '<div class="blk-row">' +
-              '<div class="blk-head"><span class="blk-name">' + esc(b.cat1 || '未分类') + '</span><span class="blk-cnt">' + (b.count || 0) + ' 项（最长 ' + (b.max_delay || 0) + ' 天）</span></div>' +
-              '<div class="blk-track"><div class="blk-fill" style="width:' + Math.round(((b.count || 0) / maxBlk) * 100) + '%"></div></div>' +
+            '<div class="blk-item">' +
+              '<div class="blk-top"><span>' + esc(b.cat1 || '其他') + '</span><span class="blk-cnt mono">' + (b.count || 0) + ' 项</span></div>' +
+              '<div class="blk-bar"><div class="blk-fill" style="width:' + Math.round(((b.count || 0) / maxBlk) * 100) + '%"></div></div>' +
             '</div>'
           )).join('')
-        : '<div class="tv-empty" style="color:#34D399;">当前无逾期卡点，全线畅通</div>';
+        : '<div class="tv-empty">无逾期卡点</div>';
 
       main.innerHTML =
-        '<section class="panel">' +
-          '<div class="panel-head"><div class="panel-title"><span class="panel-dot" style="background:var(--warn)"></span>项目交付健康度</div><span class="panel-meta">点击切换项目</span></div>' +
-          '<div class="proj-list">' + projHTML + '</div>' +
-        '</section>' +
-        '<section class="panel">' + buildPriorityMatrixHTML() + '</section>' +
+        '<section class="panel"><div class="panel-head"><span class="panel-title">项目健康</span><span class="panel-sub">' + healthList.length + ' 项</span></div><div class="proj-list">' + projHTML + '</div></section>' +
+        '<section class="panel">' + renderMatrixPanel(matrix) + '</section>' +
         '<div class="right-col">' +
-          '<section class="panel" style="flex:1.15;">' +
-            '<div class="panel-head"><div class="panel-title"><span class="panel-dot" style="background:var(--ok)"></span>下料设备实时负荷</div><span class="panel-meta">' + devices.length + ' 台</span></div>' +
-            '<div class="device-list">' + devHTML + '</div>' +
-          '</section>' +
-          '<section class="panel" style="flex:0.85;">' +
-            '<div class="panel-head"><div class="panel-title"><span class="panel-dot" style="background:var(--danger)"></span>逾期卡点 Top 分布</div><span class="panel-meta">按异常大类</span></div>' +
-            '<div class="blocker-list">' + blkHTML + '</div>' +
-          '</section>' +
+          '<section class="panel" style="flex:1.15;"><div class="panel-head"><span class="panel-title">下料设备</span><span class="panel-sub">' + devices.length + ' 台</span></div><div class="dev-list">' + devHTML + '</div></section>' +
+          '<section class="panel" style="flex:0.85;"><div class="panel-head"><span class="panel-title">逾期卡点</span><span class="panel-sub">Top</span></div><div class="blk-list">' + blkHTML + '</div></section>' +
         '</div>';
 
-      main.querySelectorAll('.proj-card').forEach(card => {
-        card.addEventListener('click', () => {
-          const pno = card.getAttribute('data-proj') || '';
+      main.querySelectorAll('.proj-card').forEach(c => {
+        c.addEventListener('click', () => {
+          const pno = c.getAttribute('data-proj') || '';
           ST.project = (ST.project === pno) ? '' : pno;
           $('tvProjSelect').value = ST.project;
           loadData();
         });
       });
+      const modeSeg = $('tvModeSeg');
+      if (modeSeg) {
+        modeSeg.querySelectorAll('.seg-btn').forEach(btn => {
+          btn.addEventListener('click', () => {
+            ST.matrixMode = btn.dataset.mode;
+            renderAll();
+          });
+        });
+      }
     } else {
       main.className = 'tv-main page-2';
       const trend = (ST.overview.exec && ST.overview.exec.trend_14d) || [];
-      const validRates = trend.filter(t => t.qty_rate != null).map(t => Number(t.qty_rate));
-      const avgRate = validRates.length ? (validRates.reduce((a, b) => a + b, 0) / validRates.length).toFixed(1) : '--';
-      const okDays = validRates.filter(r => r >= 90).length;
-      const sumDoneDi = trend.reduce((s, t) => s + Number(t.done_di || 0), 0);
+      const rates = trend.filter(t => t.qty_rate != null).map(t => Number(t.qty_rate));
+      const avg = rates.length ? (rates.reduce((a, b) => a + b, 0) / rates.length).toFixed(1) + '%' : '--';
+      const okDays = rates.filter(r => r >= 90).length;
+      const sumDi = Math.round(trend.reduce((s, t) => s + Number(t.done_di || 0), 0));
+      const overdue = getFilteredOverdue();
 
-      // Flatten overdue items from overdue_blockers
-      const flatOverdue = [];
-      blockers.forEach(b => {
-        (b.items || []).forEach(it => {
-          flatOverdue.push({
-            project: it.project || '',
-            pipe_no: it.pipe_no || '',
-            cat: b.cat1 || it.cat2 || '',
-            solver: it.solver || '未指派',
-            delay: Number(it.delay_days || b.max_delay || 0),
-            descr: it.descr || it.cat2 || '',
-          });
-        });
-      });
-      flatOverdue.sort((a, b) => b.delay - a.delay);
-
-      const excHTML = flatOverdue.length
-        ? '<table class="exc-table"><thead><tr><th>项目</th><th>管段号</th><th>异常大类</th><th>责任主管</th><th>超期</th><th>阻塞说明</th></tr></thead><tbody>' +
-            flatOverdue.slice(0, 8).map(e => (
-              '<tr class="overdue-row">' +
-                '<td class="mono" style="font-weight:700;color:#7DD3FC;">' + esc(e.project) + '</td>' +
+      const excHTML = overdue.length
+        ? '<table class="exc-table"><thead><tr><th>项目</th><th>管段</th><th>大类</th><th>责任人</th><th>超期</th><th>说明</th></tr></thead><tbody>' +
+            overdue.slice(0, 8).map(e => (
+              '<tr>' +
+                '<td class="mono">' + esc(e.project) + '</td>' +
                 '<td class="mono">' + esc(e.pipe_no) + '</td>' +
-                '<td><span class="risk-pill red">' + esc(e.cat) + '</span></td>' +
-                '<td style="font-weight:700;">' + esc(e.solver) + '</td>' +
-                '<td class="mono" style="color:#FCA5A5;font-weight:800;">+' + e.delay + '天</td>' +
-                '<td style="color:#CBD5E1;">' + esc(e.descr) + '</td>' +
+                '<td>' + esc(e.cat) + '</td>' +
+                '<td>' + esc(e.solver) + '</td>' +
+                '<td class="mono delay">+' + e.delay + '天</td>' +
+                '<td style="color:var(--ink-2);">' + esc(e.descr) + '</td>' +
               '</tr>'
             )).join('') +
           '</tbody></table>'
-        : '<div class="tv-empty" style="color:#34D399;">当前无逾期未闭环异常项</div>';
+        : '<div class="tv-empty">无逾期异常</div>';
 
       main.innerHTML =
         '<section class="panel">' +
-          '<div class="panel-head"><div class="panel-title"><span class="panel-dot"></span>近 14 天车间日计划达成率趋势</div><span class="panel-meta">基准：90% 达标 / 80% 红线</span></div>' +
+          '<div class="panel-head"><span class="panel-title">14 天达成率趋势</span><span class="panel-sub">90% 达标 / 80% 预警</span></div>' +
           '<div class="trend-box">' + buildTrendSVG(trend) + '</div>' +
-          '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;">' +
-            '<div class="pm-box"><div class="pm-k">14 天平均达成率</div><div class="pm-v" style="color:#38BDF8;font-size:18px;">' + avgRate + (avgRate === '--' ? '' : '%') + '</div></div>' +
-            '<div class="pm-box"><div class="pm-k">达标天数 (≥90%)</div><div class="pm-v" style="color:#34D399;font-size:18px;">' + okDays + ' / ' + validRates.length + ' 天</div></div>' +
-            '<div class="pm-box"><div class="pm-k">14 天累计完成寸径</div><div class="pm-v" style="color:#DDD6FE;font-size:18px;">' + Math.round(sumDoneDi) + ' DI</div></div>' +
+          '<div class="trend-kpis">' +
+            '<div class="mini-box"><div class="mini-k">14 天均值</div><div class="mini-v mono">' + avg + '</div></div>' +
+            '<div class="mini-box"><div class="mini-k">达标天数</div><div class="mini-v mono">' + okDays + '/' + rates.length + '</div></div>' +
+            '<div class="mini-box"><div class="mini-k">累计寸径</div><div class="mini-v mono">' + sumDi + ' DI</div></div>' +
           '</div>' +
         '</section>' +
         '<section class="panel">' +
-          '<div class="panel-head"><div class="panel-title"><span class="panel-dot" style="background:var(--danger)"></span>逾期未闭环异常攻坚清单（红牌督办）</div><span class="panel-meta">共 ' + flatOverdue.length + ' 项</span></div>' +
+          '<div class="panel-head"><span class="panel-title">逾期异常督办</span><span class="panel-sub mono">' + overdue.length + ' 项</span></div>' +
           '<div style="overflow-x:auto;flex:1;">' + excHTML + '</div>' +
         '</section>';
     }
   }
 
-  function renderTicker() {
+  function renderFooter() {
     if (!ST.overview) return;
     const kpi = (ST.overview.exec && ST.overview.exec.kpi) || {};
-    const healthList = (ST.overview.exec && ST.overview.exec.project_health) || [];
-    const alerts = (ST.overview.mid && ST.overview.mid.alerts) || {};
-
+    const health = (ST.overview.exec && ST.overview.exec.project_health) || [];
+    const overdue = getFilteredOverdue();
     const msgs = [];
-    healthList.filter(p => p.risk_level === 'red').forEach(p => {
-      msgs.push('【红灯预警】' + p.project_no + ' 计划达成率 ' + Number(p.qty_rate || 0).toFixed(1) + '%，逾期异常 ' + (p.overdue_exc || 0) + ' 项，请责任主管立即督办');
+
+    health.filter(p => p.risk_level === 'red').forEach(p => {
+      msgs.push(p.project_no + ' 红灯 · 达成 ' + Number(p.qty_rate || 0).toFixed(0) + '% · 逾期 ' + (p.overdue_exc || 0) + ' 项');
     });
-    if (kpi.overdue_exc_top && kpi.overdue_exc_top.length) {
-      const top = kpi.overdue_exc_top[0];
-      msgs.push('【头号卡点】' + top.cat1 + ' 累计逾期 ' + top.count + ' 项，需跨部门优先消缺');
-    }
-    if ((alerts.weekly_missing || 0) > 0) {
-      msgs.push('【周计划提醒】当前存在 ' + alerts.weekly_missing + ' 项周计划遗漏未分解，请于每周四 07:00 考核前补齐');
-    }
-    if ((alerts.cutting_unreported || 0) > 0) {
-      msgs.push('【下料报工】当前活跃批次仍有 ' + alerts.cutting_unreported + ' 刀待报工');
-    }
-    healthList.filter(p => p.risk_level === 'green').slice(0, 2).forEach(p => {
-      msgs.push('【绿灯受控】' + p.project_no + ' 达成率 ' + Number(p.qty_rate || 0).toFixed(1) + '%，按期稳步推进');
+    overdue.slice(0, 3).forEach(e => {
+      msgs.push(e.project + ' ' + e.pipe_no + ' · ' + e.cat + ' · ' + e.solver + ' (+' + e.delay + '天)');
     });
+
+    const isAlert = msgs.length > 0 || (kpi.risk_red || 0) > 0;
+    $('tvFooter').className = 'tv-footer' + (isAlert ? ' is-alert' : '');
+    $('tvFootTag').textContent = isAlert ? '预警' : '正常';
+
+    const el = $('tvFootText');
     if (!msgs.length) {
-      msgs.push('【运行平稳】当前全厂计划与异常指标均处于受控状态');
-    }
-
-    const isAlert = (kpi.risk_red || 0) > 0 || (kpi.overdue_exc_total || 0) >= 3;
-    $('tvFooter').className = 'tv-footer' + (isAlert ? ' alert-mode' : '');
-    const badge = $('tvTickerBadge');
-    badge.className = 'ticker-badge' + (isAlert ? '' : ' ok');
-    badge.textContent = isAlert ? '实时预警' : '运行播报';
-
-    const html = msgs.map(m => '<span class="ticker-item">' + esc(m) + '</span>').join('<span class="ticker-sep">•</span>');
-    $('tvTickerContent').innerHTML = html + '<span class="ticker-sep">•</span>' + html;
-  }
-
-  function updateCarouselUI() {
-    $('tvDot1').className = 'page-dot' + (ST.page === 1 ? ' active' : '');
-    $('tvDot2').className = 'page-dot' + (ST.page === 2 ? ' active' : '');
-    $('tvPageLabel').textContent = ST.page === 1 ? '1/2 全局指挥' : '2/2 趋势与异常';
-    $('tvCountdown').textContent = ST.autoPlay ? (ST.countdown + 's') : '已暂停';
-    const btn = $('tvBtnAuto');
-    if (btn) {
-      btn.className = 'tv-ctrl-btn' + (ST.autoPlay ? ' active' : '');
-      btn.textContent = ST.autoPlay ? ('⏸ ' + ST.countdown + 's') : '▶ 轮播';
+      el.className = 'foot-text';
+      el.textContent = '全线指标正常';
+    } else {
+      el.className = 'foot-text' + (msgs.length > 1 ? ' scrolling' : '');
+      const html = msgs.map(m => '<span>' + esc(m) + '</span>').join('<span style="color:var(--border-strong)">|</span>');
+      el.innerHTML = msgs.length > 1 ? (html + '<span style="color:var(--border-strong)">|</span>' + html) : html;
     }
   }
 
-  function updateClockAndSync() {
+  function updatePager() {
+    $('tvDot1').className = 'dot' + (ST.page === 1 ? ' active' : '');
+    $('tvDot2').className = 'dot' + (ST.page === 2 ? ' active' : '');
+    $('tvCountdown').textContent = ST.autoPlay ? (ST.countdown + 's') : '停';
+    const b = $('tvBtnAuto');
+    if (b) {
+      b.className = 'tv-btn' + (ST.autoPlay ? ' active' : '');
+      b.textContent = ST.autoPlay ? '暂停' : '轮播';
+    }
+  }
+
+  function updateClock() {
     const now = new Date();
-    const pad = n => String(n).padStart(2, '0');
-    $('tvClockTime').textContent = pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+    const p = n => String(n).padStart(2, '0');
+    $('tvClockTime').textContent = p(now.getHours()) + ':' + p(now.getMinutes());
     const dot = $('tvSyncDot');
     const txt = $('tvSyncText');
-    dot.className = 'live-dot' + (ST.syncState === 'warn' ? ' warn' : ST.syncState === 'err' ? ' err' : '');
-    if (ST.lastSync) {
-      const s = pad(ST.lastSync.getHours()) + ':' + pad(ST.lastSync.getMinutes()) + ':' + pad(ST.lastSync.getSeconds());
-      txt.textContent = (ST.syncState === 'ok' ? '已同步 ' : '重试中 · 上次 ') + s;
-    } else {
-      txt.textContent = ST.syncState === 'err' ? '连接异常' : '同步中…';
-    }
+    dot.className = 'sync-dot' + (ST.syncState === 'warn' ? ' warn' : ST.syncState === 'err' ? ' err' : '');
+    txt.textContent = ST.lastSync
+      ? ('同步 ' + p(ST.lastSync.getHours()) + ':' + p(ST.lastSync.getMinutes()))
+      : (ST.syncState === 'err' ? '离线' : '加载');
   }
 
   function renderAll() {
     renderBanner();
-    renderHeaderMeta();
-    renderKPIs();
-    renderMain();
-    renderTicker();
-    updateCarouselUI();
-    updateClockAndSync();
+    renderHeader();
+    const matrix = buildMatrixModel();
+    renderKPIs(matrix);
+    renderMain(matrix);
+    renderFooter();
+    updatePager();
+    updateClock();
   }
 
   function bindEvents() {
+    document.querySelectorAll('#tvWorkshopSeg .seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ST.workshop = btn.dataset.ws;
+        ST.page = 1;
+        ST.countdown = INTERVAL_SEC;
+        renderAll();
+      });
+    });
     $('tvProjSelect').addEventListener('change', e => {
       ST.project = e.target.value;
       ST.page = 1;
@@ -743,10 +739,7 @@
     $('tvBtnAuto').addEventListener('click', () => {
       ST.autoPlay = !ST.autoPlay;
       if (ST.autoPlay) ST.countdown = INTERVAL_SEC;
-      updateCarouselUI();
-    });
-    $('tvBtnRefresh').addEventListener('click', () => {
-      loadData();
+      updatePager();
     });
     $('tvBtnFull').addEventListener('click', () => {
       if (!document.fullscreenElement) {
@@ -755,22 +748,23 @@
         document.exitFullscreen().catch(() => {});
       }
     });
-    $('tvDot1').addEventListener('click', () => { ST.page = 1; ST.countdown = INTERVAL_SEC; renderMain(); updateCarouselUI(); });
-    $('tvDot2').addEventListener('click', () => { ST.page = 2; ST.countdown = INTERVAL_SEC; renderMain(); updateCarouselUI(); });
+    $('tvDot1').addEventListener('click', () => { ST.page = 1; ST.countdown = INTERVAL_SEC; renderAll(); });
+    $('tvDot2').addEventListener('click', () => { ST.page = 2; ST.countdown = INTERVAL_SEC; renderAll(); });
   }
 
   function startLoops() {
     if (tickTimer) clearInterval(tickTimer);
     tickTimer = setInterval(() => {
-      updateClockAndSync();
+      updateClock();
       if (ST.autoPlay && !document.hidden) {
         ST.countdown -= 1;
         if (ST.countdown <= 0) {
           ST.page = ST.page === 1 ? 2 : 1;
           ST.countdown = INTERVAL_SEC;
-          renderMain();
+          renderAll();
+        } else {
+          updatePager();
         }
-        updateCarouselUI();
       }
     }, 1000);
 
@@ -779,18 +773,17 @@
       if (!document.hidden) loadData();
     }, POLL_MS);
 
-    // Subtle 1px pixel shift every 30 min to protect workshop TV panels from burn-in
     setInterval(() => {
-      burnInStep = (burnInStep + 1) % 4;
-      const shifts = ['translate(0px,0px)', 'translate(1px,0px)', 'translate(1px,1px)', 'translate(0px,1px)'];
+      burnStep = (burnStep + 1) % 4;
+      const sh = ['translate(0px,0px)', 'translate(1px,0px)', 'translate(1px,1px)', 'translate(0px,1px)'];
       const root = $('tvRoot');
-      if (root) root.style.transform = shifts[burnInStep];
+      if (root) root.style.transform = sh[burnStep];
     }, 30 * 60 * 1000);
   }
 
   document.addEventListener('DOMContentLoaded', () => {
     bindEvents();
-    updateClockAndSync();
+    updateClock();
     loadData();
     startLoops();
   });

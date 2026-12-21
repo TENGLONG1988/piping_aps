@@ -3,72 +3,71 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Piping APS · 管道预制车间生产指挥大屏</title>
+  <title>Piping APS · 车间看板</title>
   <link rel="icon" type="image/svg+xml" href="favicon-dark.svg" />
   <link rel="stylesheet" href="tv.css" />
 </head>
 <body>
   <div id="tvRoot" class="tv-root">
-    <!-- 顶部态势栏 -->
+    <!-- 顶栏：极简厂区/车间定位 + 周期 + 时钟 -->
     <header class="tv-header">
-      <div class="brand-group">
-        <div class="brand-mark">APS</div>
-        <div class="brand-text">
-          <div class="brand-title">管道预制车间生产指挥大屏</div>
-          <div class="brand-sub">
-            <span id="tvBatchTag">活跃批次：加载中…</span>
-            <span id="tvCycleTag" class="cycle-pill">滚动周期 --</span>
-            <span id="tvAuditTag" class="sub-muted">考核节点：每周四 07:00</span>
-          </div>
+      <div class="hd-left">
+        <div class="hd-title-row">
+          <h1 id="tvTitle" class="hd-title">管道预制车间看板</h1>
+          <span id="tvSupBadge" class="hd-sup">全厂</span>
+        </div>
+        <div class="hd-meta">
+          <span id="tvCycle" class="mono">--</span>
+          <span class="meta-sep">·</span>
+          <span id="tvBatch">批次 --</span>
         </div>
       </div>
 
-      <div class="header-right">
+      <div class="hd-right">
+        <!-- 车间切换分段（kiosk 模式可隐藏） -->
         <div class="tv-controls" id="tvControls">
-          <select id="tvProjSelect" class="tv-select" aria-label="大屏项目筛选">
+          <div class="seg-group" id="tvWorkshopSeg" role="tablist" aria-label="车间切换">
+            <button type="button" class="seg-btn active" data-ws="all">全厂</button>
+            <button type="button" class="seg-btn" data-ws="carbon">碳钢管</button>
+            <button type="button" class="seg-btn" data-ws="nonferrous">有色金属管</button>
+          </div>
+          <select id="tvProjSelect" class="tv-select" aria-label="项目筛选">
             <option value="">全部项目</option>
           </select>
-          <button id="tvBtnAuto" class="tv-ctrl-btn active" type="button" title="暂停/恢复双屏自动轮播">⏸ 15s</button>
-          <button id="tvBtnRefresh" class="tv-ctrl-btn" type="button" title="立即刷新数据">↻ 刷新</button>
-          <button id="tvBtnFull" class="tv-ctrl-btn" type="button" title="全屏显示">⛶ 全屏</button>
-          <a class="tv-ctrl-btn" href="/" title="返回管理端首页看板">← 返回工作台</a>
+          <button id="tvBtnAuto" class="tv-btn" type="button">轮播</button>
+          <button id="tvBtnFull" class="tv-btn" type="button">全屏</button>
+          <a class="tv-btn" href="/">返回</a>
         </div>
 
-        <div class="carousel-status" id="tvCarouselBox">
-          <div class="page-dots">
-            <span id="tvDot1" class="page-dot active" title="第 1 屏：全局指挥"></span>
-            <span id="tvDot2" class="page-dot" title="第 2 屏：趋势与异常攻坚"></span>
-          </div>
-          <span id="tvPageLabel" class="carousel-label">1/2 全局指挥</span>
-          <span id="tvCountdown" class="carousel-timer">15s</span>
+        <div class="hd-pager" id="tvPager">
+          <button id="tvDot1" type="button" class="dot active" aria-label="第1屏"></button>
+          <button id="tvDot2" type="button" class="dot" aria-label="第2屏"></button>
+          <span id="tvCountdown" class="mono">15s</span>
         </div>
 
-        <div class="live-clock">
-          <div id="tvClockTime" class="clock-time">--:--:--</div>
-          <div class="clock-meta">
-            <span id="tvSyncDot" class="live-dot"></span>
-            <span id="tvSyncText">同步中…</span>
+        <div class="hd-clock">
+          <div id="tvClockTime" class="clock-time mono">--:--</div>
+          <div class="clock-sub">
+            <span id="tvSyncDot" class="sync-dot"></span>
+            <span id="tvSyncText">--</span>
           </div>
         </div>
       </div>
     </header>
 
-    <!-- 鉴权/错误提示横幅（正常态隐藏） -->
     <div id="tvBanner" class="tv-banner" hidden></div>
 
-    <!-- 4 卡核心 KPI 横条 -->
-    <section id="tvKpiStrip" class="kpi-strip"></section>
+    <!-- 4 项核心指标条 -->
+    <section id="tvKpis" class="kpi-strip"></section>
 
-    <!-- 主业务区（双屏轮播） -->
+    <!-- 主内容区（双屏轮播） -->
     <main id="tvMain" class="tv-main"></main>
 
-    <!-- 底部告警跑马灯 -->
+    <!-- 底部异常简报条 -->
     <footer id="tvFooter" class="tv-footer">
-      <span id="tvTickerBadge" class="ticker-badge">实时预警</span>
-      <div class="ticker-track">
-        <div id="tvTickerContent" class="ticker-content">
-          <span class="ticker-item">正在连接 Piping APS 车间实时数据源…</span>
-        </div>
+      <span id="tvFootTag" class="foot-tag">状态</span>
+      <div class="foot-track">
+        <div id="tvFootText" class="foot-text">加载中…</div>
       </div>
     </footer>
   </div>
