@@ -290,7 +290,7 @@ const PLAN = (function () {
     const otdPct = otdNum == null ? '—' : otdNum.toFixed(1) + '%';
     const excCount = rows.filter(r => !!r.exc_id).length;
 
-    const otdTone = otdNum == null ? '' : (otdNum >= 90 ? ' ok' : (otdNum >= 75 ? ' warn' : ' danger'));
+    const otdTone = otdNum == null ? '' : (otdNum >= 90 ? ' ok' : (otdNum >= 80 ? ' warn' : ' danger'));
     const cards = [
       { l: '今日计划达成', v: dueTodayDone + ' / ' + dueTodayRows.length, sub: today + ' · 达成 ' + todayPct, tone: ' accent', act: '今日到期' },
       { l: '按期完成率 (OTD)', v: otdPct, sub: '按期 ' + ontime + ' / 应评 ' + evalBase, tone: otdTone, act: '按期完成' },
@@ -351,8 +351,8 @@ const PLAN = (function () {
     };
     const toneColor = cls => cls === 'ok' ? 'var(--green)' : (cls === 'warn' ? 'var(--orange)' : (cls === 'err' ? 'var(--red)' : 'var(--blue)'));
     const rateTone = (pct, iso) => (iso >= today)
-      ? (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'future'))
-      : (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
+      ? (pct >= 90 ? 'ok' : 'future')
+      : (pct >= 90 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
 
     const badgeEl = $('planMatrixTypeBadge');
     if (badgeEl) {
@@ -491,7 +491,7 @@ const PLAN = (function () {
             '<span class="dm-avatar">' + esc(sup.slice(0, 1)) + '</span><span>' + esc(sup) + '</span></button></td>' +
             cells + undTd + blkTd +
             '<td class="dm-sticky-r"><div class="dm-sum-main">' + w.done + ' / ' + w.plan +
-              (wPct != null ? ' <span style="color:' + (wPct >= 95 ? 'var(--green)' : (wPct >= 80 ? 'var(--orange)' : 'var(--red)')) + '">(' + wPct + '%)</span>' : '') +
+              (wPct != null ? ' <span style="color:' + (wPct >= 90 ? 'var(--green)' : (wPct >= 80 ? 'var(--orange)' : 'var(--red)')) + '">(' + wPct + '%)</span>' : '') +
             '</div>' +
             (isSingleProj ? ('<div class="dm-sum-eng">' + (wEng ? (wEng.d + '/' + wEng.p + ' ' + wEng.u + ' (' + wEPct + '%)') : (engLabel + '：未匹配')) + '</div>') : '') +
             '<div class="dm-sum-sub">' +
@@ -509,7 +509,7 @@ const PLAN = (function () {
             if (t.hasEng) { allEP += t.ep; allED += t.ed; anyEng = true; }
             if (!t.plan) return '<td class="' + colCls(d) + '"><span class="dm-empty">—</span></td>';
             const pct = Math.round(t.done / t.plan * 100);
-            const col = pct >= 95 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : (d.iso >= today ? 'var(--blue)' : 'var(--red)'));
+            const col = d.iso >= today ? (pct >= 90 ? 'var(--green)' : 'var(--blue)') : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
             let engFoot = '';
             if (isSingleProj) {
               if (t.hasEng && t.ep > 0) {
@@ -920,10 +920,10 @@ const PLAN = (function () {
     });
 
     const matrixRows = Object.values(rowMap).sort((a, b) => b.risk - a.risk || b.total - a.total || a.owner.localeCompare(b.owner, 'zh'));
-    // 与日计划完成矩阵保持同一完成率着色规则（≥95% 绿 / 80–94% 橙 / <80% 红，当日及未来未达标呈蓝），不再因阻塞强制标红（右侧已有独立阻塞列）
+    // 与日计划完成矩阵及大屏保持同一完成率着色规则（≥90% 绿 / 80–89% 橙 / <80% 红，当日及未来未达标呈蓝）
     const rateTone = (pct, d) => (todayStr && d >= todayStr)
-      ? (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'future'))
-      : (pct >= 95 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
+      ? (pct >= 90 ? 'ok' : 'future')
+      : (pct >= 90 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
 
     const modeHint = (dmMeta.mode === 'recent')
       ? '全部周期模式 · 仅展示最近有高优日计划的 ' + dates.length + ' 天'
