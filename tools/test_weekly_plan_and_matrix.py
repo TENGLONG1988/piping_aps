@@ -251,6 +251,46 @@ def test_non_iso_date_format_decomposition_match():
     assert pb['summary']['total'] == 2 and pb['summary']['undecomposed'] == 0, pb['summary']
 
 
+
+def test_weekly_audit_cycle_selection_and_cycles_list():
+    """验证 weekly_audit 支持按指定周周期查询未分解，并返回周计划+日计划合并去重后的周期下拉列表。"""
+    c = make_db()
+    admin = {'name': '管理员', 'role': 'admin'}
+    # 上周期 2026-12-11 ~ 2026-12-17：2条周计划，仅分解1条
+    # 本周期 2026-12-18 ~ 2026-12-24：1条周计划，未分解
+    plan.import_weekly_items(c, [
+        {'project_no': 'F502HULL', 'pipe_no': 'CYC-PREV-1', 'task_item': '下料-组对',
+         'owner': '示例主管A', 'plan_date': '2026-12-14'},
+        {'project_no': 'F502HULL', 'pipe_no': 'CYC-PREV-2', 'task_item': '下料-组对',
+         'owner': '示例主管A', 'plan_date': '2026-12-15'},
+        {'project_no': 'F502HULL', 'pipe_no': 'CYC-CUR-1', 'task_item': '下料-组对',
+         'owner': '示例主管A', 'plan_date': '2026-12-22'},
+    ], who='管理员', actor=admin)
+    plan.create_item(c, {
+        '项目号': 'F502HULL', '管段号': 'CYC-PREV-1',
+        '计划完成日期': '2026-12-14', '主管': '示例主管A',
+    }, '管理员')
+    # 仅存在日计划的下周期 2026-12-25 ~ 2026-12-31，也应出现在可选周期列表中
+    plan.create_item(c, {
+        '项目号': 'F502HULL', '管段号': 'CYC-NEXT-1',
+        '计划完成日期': '2026-12-26', '主管': '示例主管A',
+    }, '管理员')
+
+    cur = plan.get_weekly_audit(c, ref_date=date(2026, 12, 22))
+    assert cur['current_cycle'] == '2026-12-18~2026-12-24', cur
+    assert cur['active_cycle'] == '2026-12-18~2026-12-24', cur
+    assert cur['total_weekly'] == 1 and cur['total_missing'] == 1, cur
+    cyc_keys = [x['start'] + '~' + x['end'] for x in cur['cycles']]
+    assert '2026-12-25~2026-12-31' in cyc_keys, cyc_keys
+    assert '2026-12-18~2026-12-24' in cyc_keys, cyc_keys
+    assert '2026-12-11~2026-12-17' in cyc_keys, cyc_keys
+
+    prev = plan.get_weekly_audit(c, ref_date=date(2026, 12, 22), cycle='2026-12-11~2026-12-17')
+    assert prev['active_cycle'] == '2026-12-11~2026-12-17', prev
+    assert prev['current_cycle'] == '2026-12-18~2026-12-24', prev
+    assert prev['total_weekly'] == 2 and prev['total_decomposed'] == 1 and prev['total_missing'] == 1, prev
+
+
 if __name__ == '__main__':
     test_fri_thu_cycle()
     test_project_types_offshore_and_merchant()
@@ -258,4 +298,5 @@ if __name__ == '__main__':
     test_cross_cycle_decomposition_isolated()
     test_weekly_rollover_preserves_history_and_project_scoped_exc()
     test_non_iso_date_format_decomposition_match()
+    test_weekly_audit_cycle_selection_and_cycles_list()
     print('ALL WEEKLY PLAN & MATRIX TESTS PASSED')
