@@ -293,7 +293,7 @@ const PLAN = (function () {
     const otdTone = otdNum == null ? '' : (otdNum >= 90 ? ' ok' : (otdNum >= 80 ? ' warn' : ' danger'));
     const cards = [
       { l: '今日计划达成', v: dueTodayDone + ' / ' + dueTodayRows.length, sub: today + ' · 达成 ' + todayPct, tone: ' accent', act: '今日到期' },
-      { l: '按期完成率 (OTD)', v: otdPct, sub: '按期 ' + ontime + ' / 应评 ' + evalBase, tone: otdTone, act: '按期完成' },
+      { l: '按期完成率 (OTD)', v: otdPct, sub: '按期 ' + ontime + ' / 应完成 ' + evalBase, tone: otdTone, act: '按期完成' },
       { l: '逾期未完', v: overdue, sub: overdue ? '点击直达明细处理' : '当前无逾期', tone: overdue > 0 ? ' danger' : ' ok', act: '逾期未完' },
       { l: '延期完成', v: lateDone, sub: '晚于计划完成日', tone: lateDone > 0 ? ' warn' : '', act: '延期完成' },
       { l: '已转入异常', v: excCount, sub: '自动流转至异常明细', tone: excCount > 0 ? ' warn' : '', act: '已转异常' },
