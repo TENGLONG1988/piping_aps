@@ -47,6 +47,8 @@ const PLAN = (function () {
     matrixProj: '',
     matrixCycle: 'current',
     boardDays: 7,
+    supScope: 'cycle',
+    supSort: 'rate',
     colFilter: {},
     report: null,
     audit: null,
@@ -680,40 +682,171 @@ const PLAN = (function () {
     const sumP = planned.reduce((a, b) => a + b, 0), sumD = doneOnDay.reduce((a, b) => a + b, 0);
     $('planTrendSum').textContent = ST.boardDays + ' 天计划 ' + sumP + ' / 已完成 ' + sumD + (sumP ? '（' + (sumD / sumP * 100).toFixed(1) + '%）' : '');
 
-    // 3. 各工程师履约负荷排行（统一横向堆积条）
+    // 3. 各工程师履约排行（支持本周期复盘 / 按月考核 / 全量累计 + 按完成率 / 按逾期风险排序）
+    const curMonth = today.slice(0, 7);
+    const availMonths = [...new Set([curMonth, ...ST.rows.map(r => (r.plan_date || '').slice(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m))])].sort().reverse();
+    const supScopeSel = $('planSupScope');
+    if (supScopeSel) {
+      let sOpts = '<option value="cycle">本周期（' + esc(cycleStart.slice(5) + '~' + cycleEnd.slice(5)) + '）</option>';
+      availMonths.forEach(m => {
+        sOpts += '<option value="month:' + esc(m) + '">' + (m === curMonth ? ('本月（' + esc(m) + '）') : (esc(m) + ' 月')) + '</option>';
+      });
+      sOpts += '<option value="all">全量累计</option>';
+      supScopeSel.innerHTML = sOpts;
+      supScopeSel.value = ST.supScope || 'cycle';
+      if (!supScopeSel.value) { ST.supScope = 'cycle'; supScopeSel.value = 'cycle'; }
+    }
+    const supSortTabs = $('planSupSort');
+    if (supSortTabs) {
+      supSortTabs.querySelectorAll('.seg-tab').forEach(b =>
+        b.classList.toggle('active', b.dataset.supSort === (ST.supSort || 'rate')));
+    }
+
+    const isCycleScope = (ST.supScope || 'cycle') === 'cycle';
+    const isMonthScope = (ST.supScope || '').startsWith('month:');
+    const activeMonth = isMonthScope ? ST.supScope.slice(6) : '';
+    const supScopeRows = isCycleScope
+      ? rows.filter(r => matrixDaySet.has(r.plan_date))
+      : (isMonthScope ? rows.filter(r => (r.plan_date || '').startsWith(activeMonth)) : rows);
+
+    const supUndMap = {};
+    if (isCycleScope && ST.audit && Array.isArray(ST.audit.supervisors)) {
+      ST.audit.supervisors.forEach(s => {
+        const ow = s.supervisor || '未指派';
+        if (ST.boardSup && ow !== ST.boardSup) return;
+        const miss = Array.isArray(s.missing_items) ? s.missing_items : [];
+        const cnt = ST.boardProj
+          ? miss.filter(m => (m.project_no || '').trim() === ST.boardProj).length
+          : (s.missing_count || miss.length || 0);
+        if (cnt > 0) supUndMap[ow] = (supUndMap[ow] || 0) + cnt;
+      });
+    }
+
+    const supIsSingleProj = !!ST.boardProj;
+    const supProjType = supIsSingleProj ? ((ST.meta.project_types && ST.meta.project_types[ST.boardProj]) || '海工') : '';
+    const supIsMerchant = supProjType === '商船';
+    const supEngKey = supIsMerchant ? 'weight_kg' : 'prefab_inch';
+    const fmtSupEng = (doneVal, planVal) => {
+      if (supIsMerchant) {
+        if (planVal >= 1000) return (doneVal / 1000).toFixed(1) + '/' + (planVal / 1000).toFixed(1) + 't';
+        return Math.round(doneVal) + '/' + Math.round(planVal) + 'kg';
+      }
+      const f = v => v >= 100 ? Math.round(v) : Number(v.toFixed(1));
+      return f(doneVal) + '/' + f(planVal) + 'DI';
+    };
+
     const bySup = {};
-    rows.forEach(r => {
-      const k = r.supervisor || '未指派';
-      bySup[k] = bySup[k] || { '按期完成': 0, '延期完成': 0, '今日到期': 0, '计划中': 0, '逾期未完': 0 };
-      bySup[k][r.plan_status] = (bySup[k][r.plan_status] || 0) + 1;
+    const ensureSup = k => bySup[k] || (bySup[k] = {
+      '按期完成': 0, '延期完成': 0, '今日到期': 0, '计划中': 0, '逾期未完': 0,
+      ep: 0, ed: 0, hasEng: false
     });
-    const totSup = n => Object.values(bySup[n]).reduce((a, b) => a + b, 0);
-    const sups = Object.keys(bySup).sort((a, b) => bySup[b]['逾期未完'] - bySup[a]['逾期未完'] || totSup(b) - totSup(a) || a.localeCompare(b, 'zh'));
+    supScopeRows.forEach(r => {
+      const k = r.supervisor || '未指派';
+      const slot = ensureSup(k);
+      slot[r.plan_status] = (slot[r.plan_status] || 0) + 1;
+      if (supIsSingleProj) {
+        const ev = r[supEngKey];
+        if (ev != null && ev !== '' && !isNaN(Number(ev)) && Number(ev) > 0) {
+          const nv = Number(ev);
+          slot.ep += nv;
+          slot.hasEng = true;
+          if (r.actual_date) slot.ed += nv;
+        }
+      }
+    });
+    Object.keys(supUndMap).forEach(k => ensureSup(k));
+
     const supColors = { '按期完成': 'var(--green)', '延期完成': 'var(--orange)', '今日到期': 'var(--cyan)', '计划中': 'var(--blue)', '逾期未完': 'var(--red)' };
     const segOrder = ['按期完成', '延期完成', '今日到期', '计划中', '逾期未完'];
-    $('planChartSup').innerHTML = sups.length ? sups.map(n => {
-      const v = bySup[n], tot = totSup(n);
+    const supStats = Object.keys(bySup).map(n => {
+      const v = bySup[n];
+      const done = v['按期完成'] + v['延期完成'];
+      const tot = segOrder.reduce((s, k) => s + (v[k] || 0), 0);
       const base = v['按期完成'] + v['延期完成'] + v['逾期未完'];
-      const rate = base ? Math.round(v['按期完成'] / base * 100) + '%' : '—';
-      const segs = segOrder.filter(k => v[k] > 0).map(k =>
-        '<div class="rank-seg" style="width:' + (v[k] / tot * 100).toFixed(2) + '%;background:' + supColors[k] + '" title="' + k + ' ' + v[k] + '"></div>'
-      ).join('');
-      return '<div class="rank-row" data-rank-sup="' + esc(n) + '" title="点击查看 ' + esc(n) + ' 明细">' +
+      const compRatio = tot ? (done / tot) : -1;
+      const compPct = tot ? (done / tot * 100) : null;
+      const otdRatio = base ? (v['按期完成'] / base) : -1;
+      const otdPct = base ? Math.round(v['按期完成'] / base * 100) : null;
+      const und = supUndMap[n] || 0;
+      const hasPending = (v['今日到期'] + v['计划中']) > 0;
+      return { n, v, done, tot, base, compRatio, compPct, otdRatio, otdPct, und, hasPending, ep: v.ep, ed: v.ed, hasEng: v.hasEng };
+    });
+
+    if ((ST.supSort || 'rate') === 'rate') {
+      supStats.sort((a, b) =>
+        (b.tot > 0 ? 1 : 0) - (a.tot > 0 ? 1 : 0) ||
+        b.compRatio - a.compRatio ||
+        b.otdRatio - a.otdRatio ||
+        b.tot - a.tot ||
+        a.und - b.und ||
+        a.v['逾期未完'] - b.v['逾期未完'] ||
+        a.n.localeCompare(b.n, 'zh'));
+    } else {
+      supStats.sort((a, b) =>
+        b.v['逾期未完'] - a.v['逾期未完'] ||
+        b.und - a.und ||
+        b.tot - a.tot ||
+        a.n.localeCompare(b.n, 'zh'));
+    }
+
+    const scopeLabelTxt = isCycleScope ? ('本周期 ' + cycleStart.slice(5) + '~' + cycleEnd.slice(5))
+      : (isMonthScope ? (activeMonth + ' 月') : '全量累计');
+    const isRateMode = (ST.supSort || 'rate') === 'rate';
+    let rankIdx = 0;
+    $('planChartSup').innerHTML = supStats.length ? supStats.map(s => {
+      const { n, v, done, tot, base, compPct, otdPct, und, hasPending } = s;
+      const rankBadge = isRateMode
+        ? (tot > 0
+          ? (function () {
+              rankIdx++;
+              const topCls = rankIdx === 1 ? ' top1' : (rankIdx === 2 ? ' top2' : (rankIdx === 3 ? ' top3' : ''));
+              return '<span class="rank-no' + topCls + '">' + rankIdx + '</span>';
+            })()
+          : '<span class="rank-no">—</span>')
+        : '';
+      const pctCol = compPct == null ? 'var(--ink-4)' : sumToneCol(compPct, hasPending);
+      const compTxt = compPct != null
+        ? ('<b style="color:' + pctCol + '">' + compPct.toFixed(1) + '%</b> (' + done + '/' + tot + ')')
+        : '<span style="color:var(--ink-4)">无日计划</span>';
+      const engMeta = (supIsSingleProj && s.hasEng && s.ep > 0) ? (' · ' + fmtSupEng(s.ed, s.ep)) : '';
+      const otdTxt = otdPct != null ? (otdPct + '%') : '—';
+      const segs = tot > 0
+        ? segOrder.filter(k => v[k] > 0).map(k =>
+            '<div class="rank-seg" style="width:' + (v[k] / tot * 100).toFixed(2) + '%;background:' + supColors[k] + '" title="' + k + ' ' + v[k] + '"></div>'
+          ).join('')
+        : '';
+      const rowTip = n + ' · ' + scopeLabelTxt +
+        (tot ? (' · 完成率 ' + compPct.toFixed(1) + '%（' + done + '/' + tot + '） · OTD ' + otdTxt + '（按期 ' + v['按期完成'] + '/' + base + '）') : ' · 本周期暂无日计划') +
+        (v['逾期未完'] ? (' · 逾期 ' + v['逾期未完']) : '') +
+        (und ? (' · 未分解 ' + und) : '') + ' · 点击下钻日计划明细';
+      return '<div class="rank-row" data-rank-sup="' + esc(n) + '" title="' + esc(rowTip) + '">' +
         '<div class="rank-top">' +
-          '<span class="rank-name"><span class="dm-avatar">' + esc(n.slice(0, 1)) + '</span>' + esc(n) +
+          '<span class="rank-name">' + rankBadge + '<span class="dm-avatar">' + esc(n.slice(0, 1)) + '</span>' + esc(n) +
             (v['逾期未完'] ? ' <span class="plan-status err">逾期 ' + v['逾期未完'] + '</span>' : '') +
+            (und ? ' <button type="button" class="plan-status err rank-und-btn" data-rank-und="' + esc(n) + '" title="本周期尚未分解到日计划，点击直达周计划明细">未分解 ' + und + '</button>' : '') +
           '</span>' +
-          '<span class="rank-meta"><b>' + tot + '</b> 管段 · OTD ' + rate + '</span>' +
+          '<span class="rank-meta">' + compTxt + engMeta + ' · OTD ' + otdTxt + '</span>' +
         '</div>' +
         '<div class="rank-track">' + segs + '</div>' +
       '</div>';
-    }).join('') : '<div class="panel-note">暂无计划数据</div>';
+    }).join('') : '<div class="panel-note">' + esc(scopeLabelTxt) + '暂无计划数据</div>';
     $('planChartSup').querySelectorAll('[data-rank-sup]').forEach(el => el.addEventListener('click', () => {
-      drillToDetail({ filters: { supervisor: el.dataset.rankSup } });
+      const flt = {};
+      if (el.dataset.rankSup && el.dataset.rankSup !== '未指派') flt.supervisor = el.dataset.rankSup;
+      if (ST.boardProj) flt.project_no = ST.boardProj;
+      drillToDetail({ filters: flt });
     }));
+    $('planChartSup').querySelectorAll('[data-rank-und]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const ow = btn.dataset.rankUnd;
+      openWeekly({ cycle: auditCycleKey, owner: ow === '未指派' ? '' : ow, status: 'missing', priority: '', q: ST.boardProj || '' });
+    }));
+    const totScopePlan = supStats.reduce((a, s) => a + s.tot, 0);
+    const totScopeDone = supStats.reduce((a, s) => a + s.done, 0);
+    const scopeAvgTxt = totScopePlan ? (' · 综合完成 ' + (totScopeDone / totScopePlan * 100).toFixed(1) + '% (' + totScopeDone + '/' + totScopePlan + ')') : '';
     $('planLegendSup').innerHTML = segOrder.map(k =>
-      '<span><i style="background:' + supColors[k] + '"></i>' + k + '</span>').join('');
-    $('planSupSum').textContent = sups.length + ' 位工程师 · 点击行下钻明细';
+      '<span><i style="background:' + supColors[k] + '"></i>' + k + '</span>').join('') +
+      '<span id="planSupSum" style="margin-left:auto">' + esc(supStats.length + ' 位工程师' + scopeAvgTxt) + '</span>';
 
     // 4. 各项目号交付进度（支持下钻）
     const byProj = {};
@@ -2078,6 +2211,16 @@ const PLAN = (function () {
     const rTabs = $('planRangeTabs');
     if (rTabs) rTabs.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
       ST.boardDays = Number(b.dataset.days) || 7;
+      renderBoard();
+    }));
+    const supScopeSel = $('planSupScope');
+    if (supScopeSel) supScopeSel.addEventListener('change', () => {
+      ST.supScope = supScopeSel.value || 'cycle';
+      renderBoard();
+    });
+    const supSortTabs = $('planSupSort');
+    if (supSortTabs) supSortTabs.querySelectorAll('.seg-tab').forEach(b => b.addEventListener('click', () => {
+      ST.supSort = b.dataset.supSort || 'rate';
       renderBoard();
     }));
   }
