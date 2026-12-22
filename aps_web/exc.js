@@ -458,14 +458,17 @@ const EXC = (function () {
           '</tr>';
         }).join('') + '</tbody>';
 
+        const openSupsClosed = openSups.reduce((acc, sv) => acc + (bySup[sv].closed || 0), 0);
+        const openSupsTot = openSups.reduce((acc, sv) => acc + (bySup[sv].tot || 0), 0);
+        const openSupsRate = openSupsTot ? Math.round(openSupsClosed / openSupsTot * 100) + '%' : '0%';
         const tfoot = '<tfoot><tr>' +
           '<td class="dm-sticky-l">合计（' + openSups.length + ' 位工程师）</td>' +
           '<td><span class="dm-sum-main">' + openCnt + '</span></td>' +
           '<td><span class="dm-sum-main" style="color:' + (lateCnt ? 'var(--red)' : 'var(--ink-3)') + '">' + lateCnt + '</span></td>' +
           '<td><span class="dm-sum-main" style="color:var(--blue)">' + waitCnt + '</span></td>' +
-          '<td style="text-align:left;padding:8px 12px;color:var(--ink-3);font-weight:500">已延期占比 ' + (openCnt ? (lateCnt / openCnt * 100).toFixed(1) + '%' : '0%') + '</td>' +
+          '<td style="text-align:left;padding:8px 12px;color:var(--ink-3);font-weight:500">已延期占比 ' + (openCnt ? Math.round(lateCnt / openCnt * 100) + '%' : '0%') + '</td>' +
           '<td>—</td>' +
-          '<td class="dm-sticky-r"><div class="dm-sum-main">' + closePct + '</div><div class="dm-sum-sub">' + closedCnt + ' / ' + rows.length + '</div></td>' +
+          '<td class="dm-sticky-r" title="表内 ' + openSups.length + ' 位工程师历史闭环率；全员历史闭环率 ' + esc(closePct) + '（' + closedCnt + '/' + rows.length + '）"><div class="dm-sum-main">' + openSupsRate + '</div><div class="dm-sum-sub">' + openSupsClosed + ' / ' + openSupsTot + '</div></td>' +
         '</tr></tfoot>';
 
         blEl.innerHTML = '<table class="dm-table">' + thead + tbody + tfoot + '</table>';
