@@ -118,7 +118,10 @@ const PLAN = (function () {
     if (cr) cr.textContent = '计划管理 / ' + title;
     const bf = $('planBoardFilters');
     if (bf) bf.style.display = ST.view === 'board' ? 'flex' : 'none';
-    if (ST.view === 'board') renderBoard();
+    if (ST.view === 'board') {
+      renderBoard();
+      if (ST.cloud) Promise.all([loadWeeklyAudit(), loadPriorityBoard()]).then(() => { if (ST.view === 'board') renderBoard(); });
+    }
     if (ST.view === 'detail') renderGrid();
     if (ST.view === 'weekly') { loadWeeklyRows().then(renderWeeklyGrid); }
   }
@@ -368,6 +371,7 @@ const PLAN = (function () {
     if (ST.audit && Array.isArray(ST.audit.supervisors)) {
       ST.audit.supervisors.forEach(s => {
         const ow = s.supervisor || '未指派';
+        if (ST.boardSup && ow !== ST.boardSup) return;
         const miss = Array.isArray(s.missing_items) ? s.missing_items : [];
         const cnt = activeMatrixProj
           ? miss.filter(m => (m.project_no || '').trim() === activeMatrixProj).length
@@ -387,17 +391,19 @@ const PLAN = (function () {
       }
     });
     const cellMap = {}; // sup -> day -> {plan, done, ontime, overdue, exc, ep, ed, hasEng}
-    const supWin = {};  // sup -> {plan, done, ontime, overdue, exc, ep, ed, hasEng}
+    const supWin = {};  // sup -> {plan, done, duePlan, dueDone, ontime, overdue, exc, ep, ed, hasEng}
     const matrixDayTot = {};  // day -> {plan, done, ep, ed, hasEng}
     matrixDays.forEach(d => { matrixDayTot[d.iso] = { plan: 0, done: 0, ep: 0, ed: 0, hasEng: false }; });
     matrixRows.forEach(r => {
       if (!matrixDaySet.has(r.plan_date)) return;
       const sup = r.supervisor || '未指派';
       const d = r.plan_date;
+      const isDue = d < today;
       cellMap[sup] = cellMap[sup] || {};
       const c = cellMap[sup][d] || (cellMap[sup][d] = { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0, ep: 0, ed: 0, hasEng: false });
-      const w = supWin[sup] || (supWin[sup] = { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0, ep: 0, ed: 0, hasEng: false });
+      const w = supWin[sup] || (supWin[sup] = { plan: 0, done: 0, duePlan: 0, dueDone: 0, ontime: 0, overdue: 0, exc: 0, ep: 0, ed: 0, hasEng: false });
       c.plan++; w.plan++; matrixDayTot[d].plan++;
+      if (isDue) w.duePlan++;
       const ev = r[engKey];
       const hasV = isSingleProj && ev != null && ev !== '' && !isNaN(Number(ev)) && Number(ev) > 0;
       const numV = hasV ? Number(ev) : 0;
@@ -407,12 +413,16 @@ const PLAN = (function () {
       }
       if (r.actual_date) {
         c.done++; w.done++; matrixDayTot[d].done++;
+        if (isDue) w.dueDone++;
         if (hasV) { c.ed += numV; w.ed += numV; matrixDayTot[d].ed += numV; }
       }
       if (r.plan_status === '按期完成') { c.ontime++; w.ontime++; }
       if (r.plan_status === '逾期未完') { c.overdue++; w.overdue++; }
       if (r.exc_id) { c.exc++; w.exc++; }
     });
+    const sumToneCol = (pct, hasPending) => hasPending
+      ? (pct >= 90 ? 'var(--green)' : 'var(--blue)')
+      : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
     const matrixSups = [...supSet].sort((a, b) => {
       const wa = supWin[a] || { overdue: 0, plan: 0 }, wb = supWin[b] || { overdue: 0, plan: 0 };
       const ra = (undMap[a] || 0) + (blkPipesMap[a] ? blkPipesMap[a].size : 0);
@@ -443,8 +453,9 @@ const PLAN = (function () {
           '<th class="dm-sticky-r">区间合计</th></tr></thead>';
 
         const tbody = '<tbody>' + matrixSups.map(sup => {
-          const w = supWin[sup] || { plan: 0, done: 0, ontime: 0, overdue: 0, exc: 0, ep: 0, ed: 0, hasEng: false };
+          const w = supWin[sup] || { plan: 0, done: 0, duePlan: 0, dueDone: 0, ontime: 0, overdue: 0, exc: 0, ep: 0, ed: 0, hasEng: false };
           const wPct = w.plan ? Math.round(w.done / w.plan * 100) : null;
+          const wCol = wPct != null ? sumToneCol(wPct, w.plan > w.duePlan) : 'var(--ink-3)';
           const wEPct = (isSingleProj && w.hasEng && w.ep > 0) ? Math.round(w.ed / w.ep * 100) : null;
           const wEng = (isSingleProj && w.hasEng && w.ep > 0) ? fmtEngPair(w.ed, w.ep) : null;
           const cells = matrixDays.map(d => {
@@ -490,8 +501,8 @@ const PLAN = (function () {
           return '<tr><td class="dm-sticky-l"><button type="button" class="dm-sup-btn" data-dm-sup="' + esc(sup) + '" title="点击查看 ' + esc(sup) + ' 全部计划">' +
             '<span class="dm-avatar">' + esc(sup.slice(0, 1)) + '</span><span>' + esc(sup) + '</span></button></td>' +
             cells + undTd + blkTd +
-            '<td class="dm-sticky-r"><div class="dm-sum-main">' + w.done + ' / ' + w.plan +
-              (wPct != null ? ' <span style="color:' + (wPct >= 90 ? 'var(--green)' : (wPct >= 80 ? 'var(--orange)' : 'var(--red)')) + '">(' + wPct + '%)</span>' : '') +
+            '<td class="dm-sticky-r" title="' + esc(w.plan ? ('区间合计 ' + w.done + '/' + w.plan + '（' + (w.done / w.plan * 100).toFixed(1) + '%）' + (w.duePlan > 0 && w.plan > w.duePlan ? (' · 截至昨日 ' + w.dueDone + '/' + w.duePlan + '（' + Math.round(w.dueDone / w.duePlan * 100) + '%）') : '')) : '区间无计划') + '"><div class="dm-sum-main">' + w.done + ' / ' + w.plan +
+              (wPct != null ? ' <span style="color:' + wCol + '">(' + wPct + '%)</span>' : '') +
             '</div>' +
             (isSingleProj ? ('<div class="dm-sum-eng">' + (wEng ? (wEng.d + '/' + wEng.p + ' ' + wEng.u + ' (' + wEPct + '%)') : (engLabel + '：未匹配')) + '</div>') : '') +
             '<div class="dm-sum-sub">' +
@@ -500,37 +511,50 @@ const PLAN = (function () {
             '</div></td></tr>';
         }).join('') + '</tbody>';
 
-        let allP = 0, allD = 0, allEP = 0, allED = 0, anyEng = false;
+        let allP = 0, allD = 0, allDueP = 0, allDueD = 0, allEP = 0, allED = 0, anyEng = false;
         const allUnd = matrixSups.reduce((s, sup) => s + (undMap[sup] || 0), 0);
         const allBlk = matrixSups.reduce((s, sup) => s + (blkPipesMap[sup] ? blkPipesMap[sup].size : 0), 0);
-        const tfoot = '<tfoot><tr><td class="dm-sticky-l">' + (activeMatrixProj ? esc(activeMatrixProj) + ' 合计' : '车间日合计') + '</td>' +
-          matrixDays.map(d => {
-            const t = matrixDayTot[d.iso]; allP += t.plan; allD += t.done;
-            if (t.hasEng) { allEP += t.ep; allED += t.ed; anyEng = true; }
-            if (!t.plan) return '<td class="' + colCls(d) + '"><span class="dm-empty">—</span></td>';
-            const pct = Math.round(t.done / t.plan * 100);
-            const col = d.iso >= today ? (pct >= 90 ? 'var(--green)' : 'var(--blue)') : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
-            let engFoot = '';
-            if (isSingleProj) {
-              if (t.hasEng && t.ep > 0) {
-                const ef = fmtEngPair(t.ed, t.ep);
-                const epct = Math.round(t.ed / t.ep * 100);
-                engFoot = '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ef.u + ' ' + epct + '%</div>';
-              } else {
-                engFoot = '<div class="dm-sum-eng" style="color:var(--ink-4)">—</div>';
-              }
+        const footColsHtml = matrixDays.map(d => {
+          const t = matrixDayTot[d.iso]; allP += t.plan; allD += t.done;
+          if (d.iso < today) { allDueP += t.plan; allDueD += t.done; }
+          if (t.hasEng) { allEP += t.ep; allED += t.ed; anyEng = true; }
+          if (!t.plan) return '<td class="' + colCls(d) + '"><span class="dm-empty">—</span></td>';
+          const pct = Math.round(t.done / t.plan * 100);
+          const col = d.iso >= today ? (pct >= 90 ? 'var(--green)' : 'var(--blue)') : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
+          let engFoot = '';
+          if (isSingleProj) {
+            if (t.hasEng && t.ep > 0) {
+              const ef = fmtEngPair(t.ed, t.ep);
+              const epct = Math.round(t.ed / t.ep * 100);
+              engFoot = '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ef.u + ' ' + epct + '%</div>';
+            } else {
+              engFoot = '<div class="dm-sum-eng" style="color:var(--ink-4)">—</div>';
             }
-            return '<td class="' + colCls(d) + '"><div class="dm-sum-main">' + t.done + '/' + t.plan +
-              ' <span style="color:' + col + '">' + pct + '%</span></div>' + engFoot + '</td>';
-          }).join('') +
+          }
+          return '<td class="' + colCls(d) + '"><div class="dm-sum-main">' + t.done + '/' + t.plan +
+            ' <span style="color:' + col + '">' + pct + '%</span></div>' + engFoot + '</td>';
+        }).join('');
+        const allPct = allP ? Math.round(allD / allP * 100) : null;
+        const allHasPending = allP > allDueP;
+        const allCol = allPct != null ? sumToneCol(allPct, allHasPending) : 'var(--ink-3)';
+        const allDuePct = allDueP ? Math.round(allDueD / allDueP * 100) : null;
+        const allTip = allP
+          ? ('区间合计 ' + allD + '/' + allP + '（' + (allD / allP * 100).toFixed(1) + '%）' +
+            (allDueP > 0 && allHasPending ? (' · 截至昨日已到期 ' + allDueD + '/' + allDueP + '（' + allDuePct + '%）') : ''))
+          : '区间无计划';
+        const tfoot = '<tfoot><tr><td class="dm-sticky-l">' + (activeMatrixProj ? esc(activeMatrixProj) + ' 合计' : '车间日合计') + '</td>' +
+          footColsHtml +
           '<td>' + (allUnd ? '<b style="color:var(--red)">' + allUnd + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
           '<td>' + (allBlk ? '<b style="color:var(--red)">' + allBlk + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
-          '<td class="dm-sticky-r"><div class="dm-sum-main">' + allD + ' / ' + allP + '</div>' +
+          '<td class="dm-sticky-r" title="' + esc(allTip) + '"><div class="dm-sum-main">' + allD + ' / ' + allP +
+          (allPct != null ? ' <span style="color:' + allCol + '">(' + allPct + '%)</span>' : '') + '</div>' +
           (isSingleProj && anyEng && allEP > 0 ? (function () {
             const ef = fmtEngPair(allED, allEP);
-            return '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ' ' + ef.u + ' (' + (allED / allEP * 100).toFixed(1) + '%)</div>';
+            return '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ' ' + ef.u + ' (' + Math.round(allED / allEP * 100) + '%)</div>';
           })() : '') +
-          '<div class="dm-sum-sub">' + (allP ? '区间达成 ' + (allD / allP * 100).toFixed(1) + '%' : '区间无计划') + '</div></td></tr></tfoot>';
+          '<div class="dm-sum-sub">' + (allP
+            ? (allDueP > 0 && allHasPending ? ('截至昨日 ' + allDueD + '/' + allDueP + ' (' + allDuePct + '%)') : ('区间达成 ' + allPct + '%'))
+            : '区间无计划') + '</div></td></tr></tfoot>';
 
         matrixEl.innerHTML = '<table class="dm-table">' + thead + tbody + tfoot + '</table>';
         matrixEl.querySelectorAll('[data-dm-sup]').forEach(el => el.addEventListener('click', () => {
@@ -542,7 +566,7 @@ const PLAN = (function () {
         }));
         matrixEl.querySelectorAll('[data-dm-und]').forEach(el => el.addEventListener('click', () => {
           const ow = el.dataset.dmUnd;
-          openWeekly({ cycle: auditCycleKey, owner: ow === '未指派' ? '' : ow, status: 'missing' });
+          openWeekly({ cycle: auditCycleKey, owner: ow === '未指派' ? '' : ow, status: 'missing', priority: '', q: activeMatrixProj || '' });
         }));
         matrixEl.querySelectorAll('[data-dm-blk]').forEach(el => el.addEventListener('click', () => {
           const ow = el.dataset.dmBlk;
@@ -878,12 +902,14 @@ const PLAN = (function () {
     const colTotals = {};
     dates.forEach(d => { colTotals[d] = { total: 0, done: 0, blocked: 0, ep: 0, ed: 0, hasEng: false }; });
     let grandTotal = 0, grandDone = 0, grandUnd = 0, grandBlk = 0;
+    let grandSchedTotal = 0, grandSchedDone = 0, grandHasPending = false;
     let grandEP = 0, grandED = 0, grandHasEng = false;
 
     shown.forEach(r => {
       const ow = r.owner || '未指派';
       const slot = rowMap[ow] || (rowMap[ow] = {
-        owner: ow, total: 0, done: 0, undecomposed: 0, blocked: 0, urgent: 0, risk: 0,
+        owner: ow, total: 0, done: 0, schedTotal: 0, schedDone: 0, hasPending: false,
+        undecomposed: 0, blocked: 0, urgent: 0, risk: 0,
         blockedPipes: [], ep: 0, ed: 0, hasEng: false, cells: {},
       });
       slot.total++;
@@ -892,25 +918,38 @@ const PLAN = (function () {
       else if (r.stage === 'undecomposed') { slot.undecomposed++; slot.risk++; grandUnd++; }
       else if (r.stage === 'blocked') { slot.blocked++; slot.risk++; grandBlk++; if (r.pipe_no && !slot.blockedPipes.includes(r.pipe_no)) slot.blockedPipes.push(r.pipe_no); }
       else if (r.stage === 'overdue' || r.stage === 'due_today') { slot.urgent++; slot.risk++; }
+      if (r.stage !== 'done' && !r.is_overdue) {
+        slot.hasPending = true;
+        grandHasPending = true;
+      }
 
       const ev = r[engKey];
       const hasV = isSingleProj && ev != null && ev !== '' && !isNaN(Number(ev)) && Number(ev) > 0;
       const numV = hasV ? Number(ev) : 0;
+      if (hasV) {
+        slot.ep += numV; slot.hasEng = true;
+        grandEP += numV; grandHasEng = true;
+        if (r.stage === 'done') { slot.ed += numV; grandED += numV; }
+      }
 
       (r.day_entries || []).forEach(e => {
         const dt = e.plan_date;
         if (!dt || !dateSet.has(dt)) return;
         const cell = slot.cells[dt] || (slot.cells[dt] = { total: 0, done: 0, blocked: 0, ep: 0, ed: 0, hasEng: false });
         cell.total++;
+        slot.schedTotal++;
+        grandSchedTotal++;
         colTotals[dt].total++;
         if (hasV) {
-          cell.ep += numV; slot.ep += numV; colTotals[dt].ep += numV; grandEP += numV;
-          cell.hasEng = true; slot.hasEng = true; colTotals[dt].hasEng = true; grandHasEng = true;
+          cell.ep += numV; colTotals[dt].ep += numV;
+          cell.hasEng = true; colTotals[dt].hasEng = true;
         }
         if (e.done) {
           cell.done++;
+          slot.schedDone++;
+          grandSchedDone++;
           colTotals[dt].done++;
-          if (hasV) { cell.ed += numV; slot.ed += numV; colTotals[dt].ed += numV; grandED += numV; }
+          if (hasV) { cell.ed += numV; colTotals[dt].ed += numV; }
         } else if (r.has_blocker) {
           cell.blocked++;
           colTotals[dt].blocked++;
@@ -1019,10 +1058,10 @@ const PLAN = (function () {
             dateCells +
             '<td>' + undCell + '</td>' +
             '<td>' + blkCell + '</td>' +
-            '<td class="dm-sticky-r">' +
-              '<div class="dm-sum-main">' + row.done + ' / ' + row.total + '</div>' +
+            '<td class="dm-sticky-r" title="' + esc(row.owner + ' 合计：总计 ' + row.done + '/' + row.total + '（' + rate + '%） · 日期列已排 ' + row.schedDone + '/' + row.schedTotal + (row.undecomposed ? (' · 未分解 ' + row.undecomposed) : '')) + '">' +
+              '<div class="dm-sum-main">' + row.done + ' / ' + row.total + ' <span style="color:' + toneColor(row.hasPending ? (rate >= 90 ? 'ok' : 'future') : (rate >= 90 ? 'ok' : (rate >= 80 ? 'warn' : 'err'))) + '">(' + rate + '%)</span></div>' +
               (isSingleProj ? ('<div class="dm-sum-eng">' + (rEng ? (rEng.d + '/' + rEng.p + ' ' + rEng.u + ' (' + rEPct + '%)') : (engLabel + '：未填写')) + '</div>') : '') +
-              '<div class="dm-sum-sub">' + rate + '%' + (row.urgent ? ' · <b style="color:var(--orange)">急' + row.urgent + '</b>' : '') + '</div>' +
+              '<div class="dm-sum-sub">' + (row.urgent ? '<b style="color:var(--orange)">急' + row.urgent + '</b>' : (row.undecomposed ? ('含未分解 ' + row.undecomposed) : '已全分解')) + '</div>' +
             '</td>' +
           '</tr>';
         }).join('') +
@@ -1033,6 +1072,7 @@ const PLAN = (function () {
             const tdCls = d === tomorrowStr ? 'dm-tomorrow-col' : '';
             if (!ct || !ct.total) return '<td class="' + tdCls + '"><span class="dm-empty">—</span></td>';
             const pct = Math.round(ct.done / ct.total * 100);
+            const col = toneColor(rateTone(pct, d));
             let engFoot = '';
             if (isSingleProj) {
               if (ct.hasEng && ct.ep > 0) {
@@ -1043,18 +1083,23 @@ const PLAN = (function () {
                 engFoot = '<div class="dm-sum-eng" style="color:var(--ink-4)">—</div>';
               }
             }
-            return '<td class="' + tdCls + '"><div class="dm-sum-main">' + ct.done + '/' + ct.total + '</div>' + engFoot + '<div class="dm-sum-sub">' + pct + '%</div></td>';
+            return '<td class="' + tdCls + '"><div class="dm-sum-main">' + ct.done + '/' + ct.total + ' <span style="color:' + col + '">' + pct + '%</span></div>' + engFoot + '</td>';
           }).join('') +
           '<td>' + (grandUnd ? '<b style="color:var(--red)">' + grandUnd + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
           '<td>' + (grandBlk ? '<b style="color:var(--red)">' + grandBlk + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
-          '<td class="dm-sticky-r">' +
-            '<div class="dm-sum-main">' + grandDone + ' / ' + grandTotal + '</div>' +
-            (isSingleProj && grandHasEng && grandEP > 0 ? (function () {
-              const ef = fmtEngPair(grandED, grandEP);
-              return '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ' ' + ef.u + ' (' + (grandED / grandEP * 100).toFixed(1) + '%)</div>';
-            })() : '') +
-            '<div class="dm-sum-sub">' + (grandTotal ? Math.round(grandDone / grandTotal * 100) : 0) + '%</div>' +
-          '</td>' +
+          (function () {
+            const gPct = grandTotal ? Math.round(grandDone / grandTotal * 100) : 0;
+            const gCol = grandTotal ? toneColor(grandHasPending ? (gPct >= 90 ? 'ok' : 'future') : (gPct >= 90 ? 'ok' : (gPct >= 80 ? 'warn' : 'err'))) : 'var(--ink-3)';
+            const gTip = '合计完成：总计 ' + grandDone + '/' + grandTotal + '（' + (grandTotal ? (grandDone / grandTotal * 100).toFixed(1) : '0.0') + '%） · 日期列已排 ' + grandSchedDone + '/' + grandSchedTotal + (grandUnd ? (' · 未分解 ' + grandUnd) : '');
+            return '<td class="dm-sticky-r" title="' + esc(gTip) + '">' +
+              '<div class="dm-sum-main">' + grandDone + ' / ' + grandTotal + ' <span style="color:' + gCol + '">(' + gPct + '%)</span></div>' +
+              (isSingleProj && grandHasEng && grandEP > 0 ? (function () {
+                const ef = fmtEngPair(grandED, grandEP);
+                return '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ' ' + ef.u + ' (' + Math.round(grandED / grandEP * 100) + '%)</div>';
+              })() : '') +
+              '<div class="dm-sum-sub">' + (grandUnd ? ('已排 ' + grandSchedDone + '/' + grandSchedTotal + ' · 未分解 ' + grandUnd) : ('已排 ' + grandSchedDone + '/' + grandSchedTotal)) + '</div>' +
+            '</td>';
+          })() +
         '</tr></tfoot></table></div>' +
         (ST.prioStage === 'undecomposed' ? '<div class="exc-foot">当前仅筛选「未分解」高优管段，尚未落到具体日期列；请点击「未分解」列数字前往周计划明细补排日计划。</div>' : '')
       : matrixBarHtml + '<div class="empty" style="padding:16px">当前筛选状态下无高优先级管段</div>';
@@ -1612,7 +1657,7 @@ const PLAN = (function () {
       if (v !== old) {
         try {
           const j = await api('update', { id: Number(id), patch: { [f]: v }, inline: true });
-          await loadRows();
+          await Promise.all([loadRows(), loadWeeklyAudit(), loadPriorityBoard()]);
           if (j.exc_sync === 'created') toast('已保存 ' + f + '，并自动转入异常明细 #' + j.row.exc_id);
           else if (j.exc_sync === 'updated') toast('已保存 ' + f + '，并同步更新异常明细 #' + j.row.exc_id);
           else toast('已保存 ' + f);
@@ -1655,7 +1700,7 @@ const PLAN = (function () {
     try {
       const j = await api('complete', { ids: ids, actual_date: todayStr() });
       ST.sel.clear();
-      await Promise.all([loadRows(), loadPriorityBoard()]);
+      await Promise.all([loadRows(), loadWeeklyAudit(), loadPriorityBoard()]);
       if (ST.view === 'board') renderBoard();
       else renderGrid();
       toast('已标记 ' + j.completed + ' 条今日完工（' + j.actual_date + '）' +
@@ -1727,7 +1772,7 @@ const PLAN = (function () {
       try {
         const j = await api(edit ? 'update' : 'create', edit ? { id: rec.id, patch: rec2, inline: false } : { rec: rec2 });
         EXC.closeModal();
-        await Promise.all([loadRows(), loadPriorityBoard()]);
+        await Promise.all([loadRows(), loadWeeklyAudit(), loadPriorityBoard()]);
         renderGrid();
         if (ST.view === 'board') renderBoard();
         if (j.exc_sync === 'created') toast((edit ? '已保存' : '已新增') + '，并自动转入异常明细 #' + j.row.exc_id);
@@ -1787,7 +1832,7 @@ const PLAN = (function () {
         const r = await fetch('/api/plan/import_xlsx', { method: 'POST', body: fd });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
-        await loadRows(); renderGrid(); renderBoard();
+        await Promise.all([loadRows(), loadWeeklyAudit(), loadPriorityBoard()]); renderGrid(); renderBoard();
         showImportResult(j);
       } catch (e) {
         $('excFail').innerHTML = '<div class="exc-fail-list">导入失败：' + esc(e.message) + '</div>';
@@ -1899,7 +1944,7 @@ const PLAN = (function () {
       const recs = rows.map(cells => { const o = {}; head.forEach((h, i) => { const nk = (h === '工程师' || h === '责任人') ? '主管' : h; if (F2K[nk]) o[nk] = cells[i]; }); return o; });
       try {
         const j = await api('import', { recs, head, rows });
-        await loadRows(); renderGrid(); renderBoard();
+        await Promise.all([loadRows(), loadWeeklyAudit(), loadPriorityBoard()]); renderGrid(); renderBoard();
         showImportResult(j);
       } catch (e) { toast('导入失败：' + e.message, true); }
     };
@@ -1925,7 +1970,7 @@ const PLAN = (function () {
       try {
         await api('delete', { ids: [...ST.sel].map(Number) });
         ST.sel.clear();
-        await loadRows(); renderGrid(); renderBoard();
+        await Promise.all([loadRows(), loadWeeklyAudit(), loadPriorityBoard()]); renderGrid(); renderBoard();
         toast('已删除');
       } catch (e) { toast('删除失败：' + e.message, true); }
     });
