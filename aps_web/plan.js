@@ -45,6 +45,7 @@ const PLAN = (function () {
     boardProj: '',
     boardSup: '',
     matrixProj: '',
+    matrixCycle: 'current',
     boardDays: 7,
     colFilter: {},
     report: null,
@@ -180,7 +181,8 @@ const PLAN = (function () {
   async function loadWeeklyAudit() {
     if (!ST.cloud) { ST.audit = null; return; }
     try {
-      ST.audit = await api('weekly_audit');
+      const qs = new URLSearchParams({ cycle: ST.matrixCycle || 'current' });
+      ST.audit = await api('weekly_audit?' + qs.toString());
     } catch (e) {
       ST.audit = null;
     }
@@ -257,6 +259,38 @@ const PLAN = (function () {
     return days;
   }
 
+  function currentFriThuCycle() {
+    const nowD = new Date();
+    const p = x => String(x).padStart(2, '0');
+    const fmt = d => d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    const daysSinceFri = (nowD.getDay() - 5 + 7) % 7;
+    const start = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() - daysSinceFri);
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    return { start: fmt(start), end: fmt(end) };
+  }
+
+  function buildCycleDays(cycleStart, cycleEnd) {
+    const p = x => String(x).padStart(2, '0');
+    const fmt = d => d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+    const nowD = new Date();
+    const todayIso = fmt(nowD);
+    const tomD = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate() + 1);
+    const tomorrowIso = fmt(tomD);
+    const [sy, sm, sd] = cycleStart.split('-').map(Number);
+    const [ey, em, ed] = cycleEnd.split('-').map(Number);
+    const startDt = new Date(sy, sm - 1, sd);
+    const endDt = new Date(ey, em - 1, ed);
+    const days = [];
+    for (let d = new Date(startDt); d <= endDt && days.length < 14; d.setDate(d.getDate() + 1)) {
+      const iso = fmt(d);
+      days.push({
+        iso, mmdd: iso.slice(5), wd: '周' + WEEKDAYS[d.getDay()],
+        isToday: iso === todayIso, isTomorrow: iso === tomorrowIso
+      });
+    }
+    return days;
+  }
+
   function renderBoardFilters() {
     const pSel = $('planFilterProj'), sSel = $('planFilterSup');
     if (!pSel || !sSel) return;
@@ -313,7 +347,32 @@ const PLAN = (function () {
     }));
 
     const days = buildDateWindow(ST.boardDays, false);
-    const matrixDays = buildDateWindow(ST.boardDays, true);
+    const localCurCyc = currentFriThuCycle();
+    const curCycleKey = (ST.audit && ST.audit.current_cycle) || (localCurCyc.start + '~' + localCurCyc.end);
+    const mcSel = $('planMatrixCycle');
+    if (mcSel) {
+      const cycs = (ST.audit && Array.isArray(ST.audit.cycles)) ? ST.audit.cycles
+        : ((ST.prioBoard && Array.isArray(ST.prioBoard.cycles)) ? ST.prioBoard.cycles : []);
+      let opts = '<option value="current">当前周期（' + esc(curCycleKey.replace('~', ' ~ ')) + '）</option>';
+      cycs.forEach(c => {
+        const val = c.start + '~' + c.end;
+        if (val !== curCycleKey) {
+          opts += '<option value="' + esc(val) + '">' + esc(c.label) + '</option>';
+        }
+      });
+      mcSel.innerHTML = opts;
+      mcSel.value = (ST.matrixCycle === curCycleKey) ? 'current' : (ST.matrixCycle || 'current');
+      if (!mcSel.value) mcSel.value = 'current';
+    }
+    let cycleStart = localCurCyc.start, cycleEnd = localCurCyc.end;
+    if (ST.matrixCycle && ST.matrixCycle !== 'current' && ST.matrixCycle.includes('~')) {
+      const parts = ST.matrixCycle.split('~');
+      if (parts[0] && parts[1]) { cycleStart = parts[0].trim(); cycleEnd = parts[1].trim(); }
+    } else if (ST.audit && ST.audit.cycle_start && ST.audit.cycle_end) {
+      cycleStart = ST.audit.cycle_start;
+      cycleEnd = ST.audit.cycle_end;
+    }
+    const matrixDays = buildCycleDays(cycleStart, cycleEnd);
     const matrixDaySet = new Set(matrixDays.map(d => d.iso));
 
     // 矩阵右上角项目选择器（全部项目合计 / 单项目）
@@ -365,8 +424,8 @@ const PLAN = (function () {
         : '';
     }
 
-    const supSet = new Set(matrixRows.map(r => r.supervisor || '未指派'));
-    const auditCycleKey = (ST.audit && ST.audit.cycle_start && ST.audit.cycle_end) ? (ST.audit.cycle_start + '~' + ST.audit.cycle_end) : 'current';
+    const supSet = new Set(matrixRows.filter(r => matrixDaySet.has(r.plan_date)).map(r => r.supervisor || '未指派'));
+    const auditCycleKey = cycleStart + '~' + cycleEnd;
     const undMap = {};
     if (ST.audit && Array.isArray(ST.audit.supervisors)) {
       ST.audit.supervisors.forEach(s => {
@@ -384,6 +443,7 @@ const PLAN = (function () {
     }
     const blkPipesMap = {};
     matrixRows.forEach(r => {
+      if (!matrixDaySet.has(r.plan_date)) return;
       if (r.exc_id && !r.actual_date) {
         const sup = r.supervisor || '未指派';
         if (!blkPipesMap[sup]) blkPipesMap[sup] = new Set();
@@ -435,13 +495,13 @@ const PLAN = (function () {
       const scopeLabel = activeMatrixProj
         ? ('项目 ' + activeMatrixProj + '（' + projType + ' · ' + engLabel + '按管段号匹配周计划）')
         : '全部项目合计';
-      mSub.textContent = scopeLabel + ' · 含次日计划列 · 点击任意单元格直达该工程师当日计划明细';
+      mSub.textContent = '周期：' + cycleStart + ' ~ ' + cycleEnd + ' · ' + scopeLabel + ' · 点击任意单元格直达该工程师当日计划明细';
     }
 
     const matrixEl = $('planDailyMatrix');
     if (matrixEl) {
       if (!matrixSups.length) {
-        matrixEl.innerHTML = '<div class="empty">暂无计划数据，可在「日计划明细」新增或导入 Excel</div>';
+        matrixEl.innerHTML = '<div class="empty">当前周期（' + esc(cycleStart) + ' ~ ' + esc(cycleEnd) + '）暂无日计划或未分解周计划数据</div>';
       } else {
         const colCls = d => d.isToday ? 'dm-today-col' : (d.isTomorrow ? 'dm-tomorrow-col' : '');
         const thead = '<thead><tr><th class="dm-sticky-l">工程师</th>' +
@@ -450,7 +510,7 @@ const PLAN = (function () {
             '<span class="dm-day-sub">' + (d.isToday ? '今日' : (d.isTomorrow ? '次日' : d.wd)) + '</span></th>').join('') +
           '<th class="prio-col-risk">未分解</th>' +
           '<th class="prio-col-risk">阻塞</th>' +
-          '<th class="dm-sticky-r">区间合计</th></tr></thead>';
+          '<th class="dm-sticky-r">周期合计</th></tr></thead>';
 
         const tbody = '<tbody>' + matrixSups.map(sup => {
           const w = supWin[sup] || { plan: 0, done: 0, duePlan: 0, dueDone: 0, ontime: 0, overdue: 0, exc: 0, ep: 0, ed: 0, hasEng: false };
@@ -493,15 +553,15 @@ const PLAN = (function () {
           const undCnt = undMap[sup] || 0;
           const blkCnt = blkPipesMap[sup] ? blkPipesMap[sup].size : 0;
           const undTd = '<td>' + (undCnt
-            ? '<button type="button" class="prio-risk-btn err" data-dm-und="' + esc(sup) + '" title="当前周期尚未分解到日计划，点击直达周计划明细">' + undCnt + '</button>'
+            ? '<button type="button" class="prio-risk-btn err" data-dm-und="' + esc(sup) + '" title="本周期尚未分解到日计划，点击直达周计划明细">' + undCnt + '</button>'
             : '<span class="dm-empty">0</span>') + '</td>';
           const blkTd = '<td>' + (blkCnt
-            ? '<button type="button" class="prio-risk-btn err" data-dm-blk="' + esc(sup) + '" title="存在未关闭异常阻塞，点击下钻筛选后的异常明细">' + blkCnt + '</button>'
+            ? '<button type="button" class="prio-risk-btn err" data-dm-blk="' + esc(sup) + '" title="本周期存在未关闭异常阻塞，点击下钻筛选后的异常明细">' + blkCnt + '</button>'
             : '<span class="dm-empty">0</span>') + '</td>';
           return '<tr><td class="dm-sticky-l"><button type="button" class="dm-sup-btn" data-dm-sup="' + esc(sup) + '" title="点击查看 ' + esc(sup) + ' 全部计划">' +
             '<span class="dm-avatar">' + esc(sup.slice(0, 1)) + '</span><span>' + esc(sup) + '</span></button></td>' +
             cells + undTd + blkTd +
-            '<td class="dm-sticky-r" title="' + esc(w.plan ? ('区间合计 ' + w.done + '/' + w.plan + '（' + (w.done / w.plan * 100).toFixed(1) + '%）' + (w.duePlan > 0 && w.plan > w.duePlan ? (' · 截至昨日 ' + w.dueDone + '/' + w.duePlan + '（' + Math.round(w.dueDone / w.duePlan * 100) + '%）') : '')) : '区间无计划') + '"><div class="dm-sum-main">' + w.done + ' / ' + w.plan +
+            '<td class="dm-sticky-r" title="' + esc(w.plan ? ('周期合计 ' + w.done + '/' + w.plan + '（' + (w.done / w.plan * 100).toFixed(1) + '%）' + (w.duePlan > 0 && w.plan > w.duePlan ? (' · 截至昨日 ' + w.dueDone + '/' + w.duePlan + '（' + Math.round(w.dueDone / w.duePlan * 100) + '%）') : '')) : '本周期无计划') + '"><div class="dm-sum-main">' + w.done + ' / ' + w.plan +
               (wPct != null ? ' <span style="color:' + wCol + '">(' + wPct + '%)</span>' : '') +
             '</div>' +
             (isSingleProj ? ('<div class="dm-sum-eng">' + (wEng ? (wEng.d + '/' + wEng.p + ' ' + wEng.u + ' (' + wEPct + '%)') : (engLabel + '：未匹配')) + '</div>') : '') +
@@ -539,9 +599,9 @@ const PLAN = (function () {
         const allCol = allPct != null ? sumToneCol(allPct, allHasPending) : 'var(--ink-3)';
         const allDuePct = allDueP ? Math.round(allDueD / allDueP * 100) : null;
         const allTip = allP
-          ? ('区间合计 ' + allD + '/' + allP + '（' + (allD / allP * 100).toFixed(1) + '%）' +
+          ? ('周期合计 ' + allD + '/' + allP + '（' + (allD / allP * 100).toFixed(1) + '%）' +
             (allDueP > 0 && allHasPending ? (' · 截至昨日已到期 ' + allDueD + '/' + allDueP + '（' + allDuePct + '%）') : ''))
-          : '区间无计划';
+          : '本周期无计划';
         const tfoot = '<tfoot><tr><td class="dm-sticky-l">' + (activeMatrixProj ? esc(activeMatrixProj) + ' 合计' : '车间日合计') + '</td>' +
           footColsHtml +
           '<td>' + (allUnd ? '<b style="color:var(--red)">' + allUnd + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
@@ -553,8 +613,8 @@ const PLAN = (function () {
             return '<div class="dm-sum-eng">' + ef.d + '/' + ef.p + ' ' + ef.u + ' (' + Math.round(allED / allEP * 100) + '%)</div>';
           })() : '') +
           '<div class="dm-sum-sub">' + (allP
-            ? (allDueP > 0 && allHasPending ? ('截至昨日 ' + allDueD + '/' + allDueP + ' (' + allDuePct + '%)') : ('区间达成 ' + allPct + '%'))
-            : '区间无计划') + '</div></td></tr></tfoot>';
+            ? (allDueP > 0 && allHasPending ? ('截至昨日 ' + allDueD + '/' + allDueP + ' (' + allDuePct + '%)') : ('周期达成 ' + allPct + '%'))
+            : '本周期无计划') + '</div></td></tr></tfoot>';
 
         matrixEl.innerHTML = '<table class="dm-table">' + thead + tbody + tfoot + '</table>';
         matrixEl.querySelectorAll('[data-dm-sup]').forEach(el => el.addEventListener('click', () => {
@@ -1990,10 +2050,18 @@ const PLAN = (function () {
       q.addEventListener('input', debounce(() => loadRows().then(() => { renderGrid(); }), 180));
       q.addEventListener('keydown', e => { if (e.key === 'Escape') { q.value = ''; loadRows().then(renderGrid); } });
     }
-    const pSel = $('planFilterProj'), sSel = $('planFilterSup'), mpSel = $('planMatrixProj');
+    const pSel = $('planFilterProj'), sSel = $('planFilterSup'), mpSel = $('planMatrixProj'), mcSel = $('planMatrixCycle');
     if (pSel) pSel.addEventListener('change', () => { ST.boardProj = pSel.value; renderBoard(); });
     if (sSel) sSel.addEventListener('change', () => { ST.boardSup = sSel.value; renderBoard(); });
     if (mpSel) mpSel.addEventListener('change', () => { ST.matrixProj = mpSel.value; renderBoard(); });
+    if (mcSel) mcSel.addEventListener('change', () => {
+      ST.matrixCycle = mcSel.value || 'current';
+      // 主矩阵切换周期时默认联动高优先级看板
+      ST.prioCycle = ST.matrixCycle;
+      ST.prioStage = 'all';
+      ST.prioOwner = '';
+      Promise.all([loadWeeklyAudit(), loadPriorityBoard()]).then(() => renderBoard());
+    });
     const wq = $('planWeeklyQ');
     if (wq) {
       wq.addEventListener('input', debounce(() => { ST.weeklyQ = wq.value.trim(); loadWeeklyRows().then(renderWeeklyGrid); }, 180));
