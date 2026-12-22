@@ -912,11 +912,22 @@ def import_weekly_items(c, recs, who='', actor=None):
     }
 
 
-def run_weekly_audit(c, ref_date=None, trigger_type='manual', who='', save=True):
+def _resolve_audit_cycle(ref_date=None, cycle=None):
+    cyc = norm(cycle)
+    if cyc and cyc != 'current' and '~' in cyc:
+        a, b = cyc.split('~', 1)
+        sa = exc.date10(a.strip())
+        sb = exc.date10(b.strip())
+        if sa and sb and sa <= sb:
+            return sa, sb
+    return fri_thu_cycle(ref_date)
+
+
+def run_weekly_audit(c, ref_date=None, trigger_type='manual', who='', save=True, cycle=None):
     """按「上周五 ~ 本周四」周期校验每位主管日计划分解是否有遗漏。
     比对键：(管段号, 责任人 ↔ 主管)。
     周计划内同一 (管段号, 责任人) 若多条去重合并，与 plan_items 唯一键同口径。"""
-    cycle_start, cycle_end = fri_thu_cycle(ref_date)
+    cycle_start, cycle_end = _resolve_audit_cycle(ref_date=ref_date, cycle=cycle)
     w_rows = []
     for r in c.execute(
         'SELECT project_no, pipe_no, task_item, owner, plan_date, prefab_inch, weight_kg '
@@ -1008,14 +1019,35 @@ def run_weekly_audit(c, ref_date=None, trigger_type='manual', who='', save=True)
     return result
 
 
-def get_weekly_audit(c, ref_date=None):
-    """获取指定日期所在「周五~下周四」周期的实时校验结果（无需手动校验）。
+def get_weekly_audit(c, ref_date=None, cycle=None):
+    """获取指定周期（默认当前日期所在「周五~下周四」）的实时校验结果，并返回可选周周期列表。
     周四 07:00 定时任务仍会写入 weekly_audit_logs 供历史留痕与推送。"""
+    cur_start, cur_end = fri_thu_cycle(ref_date)
     weekly_total_all = c.execute('SELECT COUNT(*) FROM weekly_plan_items').fetchone()[0]
-    live = run_weekly_audit(c, ref_date=ref_date, trigger_type='live', who='', save=False)
+    live = run_weekly_audit(c, ref_date=ref_date, trigger_type='live', who='', save=False, cycle=cycle)
+    cyc_set = {(cur_start, cur_end)}
+    for r in c.execute(
+        'SELECT DISTINCT week_start, week_end FROM weekly_plan_items '
+        'WHERE week_start != "" AND week_end != ""'
+    ).fetchall():
+        ws = exc.date10(r[0])
+        we = exc.date10(r[1])
+        if ws and we and ws <= we:
+            cyc_set.add((ws, we))
+    for (pdate_v,) in c.execute('SELECT DISTINCT plan_date FROM plan_items WHERE plan_date != ""').fetchall():
+        dp = exc.date10(pdate_v)
+        if dp:
+            cyc_set.add(fri_thu_cycle(dp))
+    cycles = [
+        {'start': a, 'end': b, 'label': a + ' ~ ' + b}
+        for a, b in sorted(cyc_set, key=lambda x: x[0], reverse=True)
+    ]
     live['has_weekly_data'] = weekly_total_all > 0
     live['weekly_total_all'] = weekly_total_all
     live['from_snapshot'] = False
+    live['current_cycle'] = cur_start + '~' + cur_end
+    live['active_cycle'] = live['cycle_start'] + '~' + live['cycle_end']
+    live['cycles'] = cycles
     return live
 
 
