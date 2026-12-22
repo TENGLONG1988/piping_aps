@@ -422,7 +422,7 @@
         <div class="panel-head">
           <div>
             <h2 style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">每日 × 工程师日计划完成矩阵 <span id="planMatrixTypeBadge"></span></h2>
-            <span class="panel-note" id="planMatrixSub">含次日计划列 · 点击任意单元格直达该工程师当日计划明细</span>
+            <span class="panel-note" id="planMatrixSub">按周计划周期（周五至下周四）展示 · 点击任意单元格直达该工程师当日计划明细</span>
           </div>
           <div class="panel-head-r">
             <div class="dm-legend">
@@ -431,14 +431,12 @@
               <span><i class="dot-bad"></i>&lt;80%</span>
               <span><i class="dot-prog"></i>进行中/次日</span>
             </div>
+            <select class="board-select" id="planMatrixCycle" title="按周计划周期查看每日工程师完成矩阵">
+              <option value="current">当前周期</option>
+            </select>
             <select class="board-select" id="planMatrixProj" title="按项目筛选矩阵或查看全部项目合计">
               <option value="">全部项目（合计）</option>
             </select>
-            <div class="seg-tabs" id="planRangeTabs">
-              <button type="button" class="seg-tab active" data-days="7">近 7 天</button>
-              <button type="button" class="seg-tab" data-days="14">近 14 天</button>
-              <button type="button" class="seg-tab" data-days="30">近 30 天</button>
-            </div>
           </div>
         </div>
         <div class="panel-body">
@@ -448,7 +446,16 @@
 
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-head"><h2 id="planTrendTitle">近 7 天日计划达成趋势</h2><span class="panel-note" id="planRange"></span></div>
+          <div class="panel-head">
+            <div><h2 id="planTrendTitle">近 7 天日计划达成趋势</h2><span class="panel-note" id="planRange"></span></div>
+            <div class="panel-head-r">
+              <div class="seg-tabs" id="planRangeTabs">
+                <button type="button" class="seg-tab active" data-days="7">近 7 天</button>
+                <button type="button" class="seg-tab" data-days="14">近 14 天</button>
+                <button type="button" class="seg-tab" data-days="30">近 30 天</button>
+              </div>
+            </div>
+          </div>
           <div class="panel-body">
             <div class="exc-chart" id="planChartTrend"></div>
             <div class="exc-legend">
