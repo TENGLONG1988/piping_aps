@@ -1319,6 +1319,30 @@ table.dm-table {
   transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .rank-seg + .rank-seg { border-left: 1px solid var(--surface); }
+.rank-no {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--bg-subtle);
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+.rank-no.top1 { background: rgba(22, 163, 74, 0.14); color: var(--green); }
+.rank-no.top2 { background: rgba(37, 99, 235, 0.12); color: var(--blue); }
+.rank-no.top3 { background: rgba(217, 119, 6, 0.12); color: var(--orange); }
+.rank-und-btn {
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+}
+.rank-und-btn:hover { filter: brightness(0.95); }
 
 /* Clickable Hbar & Project Rows */
 .exc-hbar-row.clickable { cursor: pointer; }
