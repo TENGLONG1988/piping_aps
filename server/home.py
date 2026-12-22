@@ -148,13 +148,11 @@ def _cutting_summary(c, batch=None, workshop_id='', workshop_name=''):
     unreported = max(0, total_cuts - done_cuts)
     progress_pct = round(done_cuts / total_cuts * 100, 1) if total_cuts else 0.0
 
-    # 结合单台设备刀次数估算相对负荷（若无排程明细则 0）
+    # 按满载基准 90 刀/班次估算绝对负荷（避免相对峰值公式导致单台最大刀数设备永远 95% 误报瓶颈）
     devices = []
-    max_cuts = max((d['total_cuts'] for d in dev_agg.values()), default=0)
     for d in sorted(dev_agg.values(), key=lambda x: (-x['total_cuts'], x['name'])):
         pct = round(d['done_cuts'] / d['total_cuts'] * 100, 1) if d['total_cuts'] else 0.0
-        # 负荷按满载基准 90 刀/班次或相对峰值估算并封顶 100%
-        est_load = round(min(100.0, d['total_cuts'] / max(max_cuts, 1) * 85.0 + 10.0), 1) if d['total_cuts'] else 0.0
+        est_load = round(min(100.0, d['total_cuts'] / 90.0 * 100.0), 1) if d['total_cuts'] else 0.0
         status = 'bottleneck' if est_load >= 90 else ('busy' if est_load >= 75 else 'normal')
         devices.append({
             'name': d['name'],
@@ -567,10 +565,15 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
                 cell['eng_done'] = round(cell['eng_done'], 2 if sel_is_ship else 1)
                 cell['eng_rate'] = round(cell['eng_done'] / cell['eng_total'] * 100, 1) if cell['eng_total'] > 0 else None
 
-    due_today_open = sum(
+    overdue_plan_open = sum(
         1 for r in plan_rows
-        if not (r.get('actual_date') or '').strip() and (r.get('plan_date') or '') <= today
+        if not (r.get('actual_date') or '').strip() and (r.get('plan_date') or '') < today
     )
+    today_plan_open = sum(
+        1 for r in plan_rows
+        if not (r.get('actual_date') or '').strip() and (r.get('plan_date') or '') == today
+    )
+    due_today_open = overdue_plan_open + today_plan_open
 
     # 7. 基层 · 我的工作台：按目标主管汇总周计划漏项 + 统一待办（复用 todo.collect）
     all_sups = sorted(set(matrix_supervisors) | {
@@ -657,6 +660,8 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
         'mid': {
             'alerts': {
                 'due_today_open': due_today_open,
+                'overdue_plan_open': overdue_plan_open,
+                'today_plan_open': today_plan_open,
                 'overdue_exc': len(overdue_excs),
                 'weekly_missing': weekly_audit.get('total_missing', 0),
                 'cutting_unreported': cutting['unreported_cuts'],

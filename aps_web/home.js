@@ -63,11 +63,12 @@
     if (pct >= 80) return 'var(--orange)';
     return 'var(--red)';
   }
-  function cellCls(pct, isFuture) {
-    if (pct == null) return isFuture ? 'future' : 'warn';
+  function cellCls(pct, isOngoing) {
+    if (pct == null) return isOngoing ? 'future' : 'warn';
+    if (isOngoing) return pct >= 90 ? 'ok' : 'future';
     if (pct >= 90) return 'ok';
     if (pct >= 80) return 'warn';
-    return isFuture ? 'future' : 'err';
+    return 'err';
   }
   function fmtNum(v, digits) {
     if (v == null || isNaN(v)) return '-';
@@ -245,17 +246,40 @@
     const projs = ex.project_health || [];
     const blockers = ex.overdue_blockers || [];
 
+    const meta = ST.data.meta || {};
+    const auditPhase = meta.weekly_audit_phase || 'info';
     const riskText = (k.risk_red || 0) + ' 红 · ' + (k.risk_amber || 0) + ' 黄';
     const excTopStr = (k.overdue_exc_top || []).map(x => x.cat1 + ' ' + x.count).join(' · ') || '当前无超期异常';
     const riskCls = (k.risk_red || 0) > 0 ? 'kpi-danger' : ((k.risk_amber || 0) > 0 ? 'kpi-warn' : 'kpi-ok');
     const excCls = (k.overdue_exc_total || 0) > 0 ? 'kpi-warn' : 'kpi-ok';
 
+    const dueTot = k.week_due_total || 0;
+    const dueDone = k.week_due_done || 0;
+    const dueRate = k.week_due_rate;
+    let planLabel = '序时计划达成（截至昨日）';
+    let planVal = '--';
+    let planSub = '本周暂无排产';
+    let planCls = 'accent';
+    if (dueTot > 0 && dueRate != null) {
+      const dr = Number(dueRate);
+      const missed = Math.max(0, dueTot - dueDone);
+      const rawCls = dr >= 90 ? 'kpi-ok' : (dr >= 80 ? 'kpi-warn' : 'kpi-danger');
+      planCls = (rawCls === 'kpi-danger' && dueTot < 5 && missed <= 1) ? 'kpi-warn' : rawCls;
+      planVal = fmtNum(dr, 1) + '%';
+      planSub = '已到期 ' + dueDone + '/' + dueTot + ' 根 · 全周 ' + (k.week_plan_done || 0) + '/' + (k.week_plan_total || 0);
+    } else if ((k.week_plan_total || 0) > 0) {
+      planLabel = '周期进度（待考核）';
+      planCls = 'accent';
+      planVal = fmtNum(k.week_plan_rate, 1) + '%';
+      planSub = '全周 ' + (k.week_plan_done || 0) + '/' + (k.week_plan_total || 0) + ' 根（计划均在今日及以后）';
+    }
+
     const kpiHtml =
       '<div class="kpis home-kpis-4">' +
-        '<div class="kpi accent plan-kpi-click" data-jump="plan" title="点击进入计划看板">' +
-          '<div class="kpi-label">本周期全厂计划达成</div>' +
-          '<div class="kpi-value">' + fmtNum(k.week_plan_rate, 1) + '%</div>' +
-          '<div class="kpi-sub">' + (k.week_plan_done || 0) + ' / ' + (k.week_plan_total || 0) + ' 根（周五~下周四）</div>' +
+        '<div class="kpi ' + planCls + ' plan-kpi-click" data-jump="plan" title="点击进入计划看板">' +
+          '<div class="kpi-label">' + planLabel + '</div>' +
+          '<div class="kpi-value">' + planVal + '</div>' +
+          '<div class="kpi-sub">' + planSub + '</div>' +
         '</div>' +
         '<div class="kpi ' + riskCls + ' plan-kpi-click" data-jump="mid" title="点击切换车间调度视角">' +
           '<div class="kpi-label">交付风险项目</div>' +
@@ -277,29 +301,52 @@
     const projCardsHtml = projs.length
       ? '<div class="home-proj-grid">' + projs.map(p => {
           const isShip = p.project_type === '商船';
-          const riskTag = p.risk_level === 'red'
-            ? '<span class="home-tag is-red">高风险</span>'
-            : (p.risk_level === 'amber' ? '<span class="home-tag is-amber">需关注</span>' : '<span class="home-tag is-green">受控</span>');
+          const hasWk = p.has_week_plan !== false;
+          const pDueTot = Number(p.due_total || 0);
+          let riskTag = '<span class="home-tag is-green">受控</span>';
+          if (p.risk_level === 'red') riskTag = '<span class="home-tag is-red">高风险</span>';
+          else if (p.risk_level === 'amber') riskTag = '<span class="home-tag is-amber">需关注</span>';
+          else if (p.risk_level === 'neutral') riskTag = '<span class="home-tag is-muted">无本周排产</span>';
+          else if (hasWk && pDueTot === 0) riskTag = '<span class="home-tag is-blue">进行中</span>';
+
           const typeTag = '<span class="home-tag ' + (isShip ? 'is-ship' : 'is-offshore') + '">' + esc(p.project_type) + '</span>';
-          const engLabel = isShip ? '重量' : '寸径';
+          const engLabel = isShip ? '重量（全周）' : '寸径（全周）';
           const engText = p.eng_total > 0 ? (fmtNum(p.eng_done, isShip ? 2 : 1) + '/' + fmtNum(p.eng_total, isShip ? 2 : 1) + ' ' + p.unit) : '待导入周计划';
           const engPct = p.eng_rate != null ? p.eng_rate + '%' : '-';
+
+          let qtyLabel = '数量（' + esc(p.scope) + '）';
+          let qtyFrac = p.qty_done + '/' + p.qty_total;
+          let qtyPctText = fmtNum(p.qty_rate, 0) + '%';
+          let qtyBarW = Math.min(100, p.qty_rate || 0);
+          let qtyCol = 'var(--ink-2)';
+          if (hasWk && pDueTot > 0 && p.due_rate != null) {
+            qtyLabel = '序时达成（截至昨日）';
+            qtyFrac = (p.due_done || 0) + '/' + pDueTot + ' · 周' + p.qty_total;
+            qtyPctText = fmtNum(p.due_rate, 0) + '%';
+            qtyBarW = Math.min(100, p.due_rate);
+            qtyCol = pctColor(p.due_rate);
+          }
+
+          const missCol = (p.missing_weekly > 0 && auditPhase !== 'info')
+            ? (auditPhase === 'enforce' && p.missing_weekly >= 5 ? 'var(--red)' : 'var(--orange)')
+            : 'var(--ink-2)';
+
           return '<div class="home-proj-card risk-' + p.risk_level + '" data-drill-proj="' + esc(p.project_no) + '" title="点击下钻至该项目的车间调度矩阵">' +
             '<div class="home-proj-head">' +
               '<div class="home-proj-title"><span>' + esc(p.project_no) + '</span>' + typeTag + '</div>' +
               riskTag +
             '</div>' +
             '<div class="home-metric-row">' +
-              '<div class="home-metric-line"><span class="k">数量（' + esc(p.scope) + '）</span><span class="v">' + p.qty_done + '/' + p.qty_total + '</span><span class="p" style="color:' + pctColor(p.qty_rate) + '">' + fmtNum(p.qty_rate, 0) + '%</span></div>' +
-              '<div class="home-bar"><i class="b-blue" style="width:' + Math.min(100, p.qty_rate) + '%"></i></div>' +
+              '<div class="home-metric-line"><span class="k">' + qtyLabel + '</span><span class="v">' + qtyFrac + '</span><span class="p" style="color:' + qtyCol + '">' + qtyPctText + '</span></div>' +
+              '<div class="home-bar"><i class="b-blue" style="width:' + qtyBarW + '%"></i></div>' +
             '</div>' +
             '<div class="home-metric-row">' +
-              '<div class="home-metric-line"><span class="k">' + engLabel + '</span><span class="v">' + esc(engText) + '</span><span class="p" style="color:' + pctColor(p.eng_rate) + '">' + esc(engPct) + '</span></div>' +
+              '<div class="home-metric-line"><span class="k">' + engLabel + '</span><span class="v">' + esc(engText) + '</span><span class="p" style="color:var(--ink-2)">' + esc(engPct) + '</span></div>' +
               '<div class="home-bar"><i class="' + (isShip ? 'b-violet' : 'b-cyan') + '" style="width:' + (p.eng_rate != null ? Math.min(100, p.eng_rate) : 0) + '%"></i></div>' +
             '</div>' +
             '<div class="home-proj-foot">' +
               '<span>超期异常 <strong style="color:' + (p.overdue_exc > 0 ? 'var(--red)' : 'var(--ink-2)') + '">' + p.overdue_exc + '</strong></span>' +
-              '<span>周计划漏项 <strong style="color:' + (p.missing_weekly > 0 ? 'var(--orange)' : 'var(--ink-2)') + '">' + p.missing_weekly + '</strong></span>' +
+              '<span>周计划待分解 <strong style="color:' + missCol + '">' + p.missing_weekly + '</strong></span>' +
             '</div>' +
           '</div>';
         }).join('') + '</div>'
@@ -356,16 +403,22 @@
     const meta = ST.data.meta || {};
     const projs = meta.projects || [];
 
-    const dueCls = (alerts.due_today_open || 0) > 0 ? 'kpi-danger' : 'kpi-ok';
+    const auditPhase = meta.weekly_audit_phase || 'info';
+    const ovPlan = alerts.overdue_plan_open != null ? alerts.overdue_plan_open : 0;
+    const tdPlan = alerts.today_plan_open != null ? alerts.today_plan_open : (alerts.due_today_open || 0);
+    const dueCls = ovPlan > 0 ? 'kpi-danger' : (tdPlan > 0 ? 'accent' : 'kpi-ok');
     const excCls = (alerts.overdue_exc || 0) > 0 ? 'kpi-danger' : 'kpi-ok';
-    const missCls = (alerts.weekly_missing || 0) > 0 ? 'kpi-warn' : 'kpi-ok';
+    const missCnt = alerts.weekly_missing || 0;
+    const missCls = missCnt === 0
+      ? 'kpi-ok'
+      : (auditPhase === 'enforce' ? (missCnt >= 5 ? 'kpi-danger' : 'kpi-warn') : (auditPhase === 'warn' ? 'kpi-warn' : 'accent'));
 
     const alertHtml =
       '<div class="kpis home-kpis-4">' +
         '<div class="kpi ' + dueCls + ' plan-kpi-click" data-jump="plan" title="点击进入计划管理">' +
-          '<div class="kpi-label">今日到期未完计划</div>' +
-          '<div class="kpi-value">' + (alerts.due_today_open || 0) + '</div>' +
-          '<div class="kpi-sub">含历史逾期未闭环日计划</div>' +
+          '<div class="kpi-label">逾期未完日计划</div>' +
+          '<div class="kpi-value">' + ovPlan + '</div>' +
+          '<div class="kpi-sub">今日进行中 ' + tdPlan + ' 根（不计入逾期）</div>' +
         '</div>' +
         '<div class="kpi ' + excCls + ' plan-kpi-click" data-jump="exception" title="点击跳转异常明细">' +
           '<div class="kpi-label">已延期异常需督办</div>' +
@@ -373,9 +426,9 @@
           '<div class="kpi-sub">点击跳转异常明细处理</div>' +
         '</div>' +
         '<div class="kpi ' + missCls + ' plan-kpi-click" data-jump="plan" title="点击进入计划管理">' +
-          '<div class="kpi-label">本周周计划漏分解</div>' +
-          '<div class="kpi-value">' + (alerts.weekly_missing || 0) + '</div>' +
-          '<div class="kpi-sub">每周四 07:00 自动校验</div>' +
+          '<div class="kpi-label">' + (auditPhase === 'enforce' ? '本周周计划漏分解' : '本周周计划待分解') + '</div>' +
+          '<div class="kpi-value">' + missCnt + '</div>' +
+          '<div class="kpi-sub">' + (auditPhase === 'info' ? '周三起提醒 · 周四 07:00 考核' : '每周四 07:00 自动考核') + '</div>' +
         '</div>' +
         '<div class="kpi accent plan-kpi-click" data-jump="cutting" title="点击进入下料作业">' +
           '<div class="kpi-label">下料待报工刀次</div>' +
@@ -402,7 +455,7 @@
         '<span><i class="dot-ok"></i>≥90% 达标</span>' +
         '<span><i class="dot-warn"></i>80%–89% 预警</span>' +
         '<span><i class="dot-bad"></i>&lt;80% 滞后</span>' +
-        '<span><i class="dot-prog"></i>未来日计划</span>' +
+        '<span><i class="dot-prog"></i>今日/未来日计划</span>' +
         (isSingle ? '<span style="margin-left:auto;color:var(--ink-2)">双指标模式：上行管段数量 · 下行' + esc(m.unit) + '工程量</span>' : '') +
       '</div>';
       const thead = '<thead><tr><th class="dm-sticky-l">工程师</th>' + dates.map(d => {
@@ -419,8 +472,8 @@
           if (!c || !c.qty_total) {
             return '<td><span class="dm-empty">—</span></td>';
           }
-          const isFuture = meta.today && d > meta.today;
-          const cls = cellCls(c.qty_rate, isFuture);
+          const isOngoing = Boolean(meta.today && d >= meta.today);
+          const cls = cellCls(c.qty_rate, isOngoing);
           if (isSingle) {
             const engStr = c.eng_total > 0
               ? (fmtNum(c.eng_done, isShip ? 2 : 1) + '/' + fmtNum(c.eng_total, isShip ? 2 : 1) + '<span class="dm-a-unit">' + esc(m.unit) + '</span>')
@@ -450,11 +503,22 @@
     const auditHtml = auditSups.length
       ? '<div class="plan-audit-cards">' + auditSups.map(s => {
           const hasMiss = (s.missing_count || 0) > 0;
-          const badge = hasMiss
-            ? '<span class="plan-status s-late">漏分解 ' + s.missing_count + '</span>'
-            : '<span class="plan-status s-done">全部覆盖</span>';
+          let badge = '<span class="plan-status s-done">全部覆盖</span>';
+          let barCol = 'var(--green)';
+          if (hasMiss) {
+            if (auditPhase === 'enforce') {
+              badge = '<span class="plan-status s-late">漏分解 ' + s.missing_count + '</span>';
+              barCol = 'var(--red)';
+            } else if (auditPhase === 'warn') {
+              badge = '<span class="plan-status s-warn">待分解 ' + s.missing_count + '</span>';
+              barCol = 'var(--orange)';
+            } else {
+              badge = '<span class="home-tag is-blue">待分解 ' + s.missing_count + '</span>';
+              barCol = 'var(--blue)';
+            }
+          }
           const rate = s.rate != null ? Math.min(100, Math.max(0, Number(s.rate))) : 0;
-          return '<div class="plan-audit-card ' + (hasMiss ? 'has-miss' : 'all-ok') + '" data-drill-weekly="1" data-owner="' + esc(s.supervisor) +
+          return '<div class="plan-audit-card ' + (hasMiss && auditPhase !== 'info' ? 'has-miss' : 'all-ok') + '" data-drill-weekly="1" data-owner="' + esc(s.supervisor) +
             '" data-miss="' + (s.missing_count || 0) + '" data-cycle="' + esc(auditCycKey) + '" title="点击下钻「周计划明细」">' +
             '<div class="plan-audit-top">' +
               '<span class="plan-audit-name"><span class="dm-avatar">' + esc(avatarChar(s.supervisor)) + '</span><span>' + esc(s.supervisor) + '</span></span>' +
@@ -464,7 +528,7 @@
               '<span>' + esc(s.task_label || '周计划分解') + '</span>' +
               '<span><b>' + s.decomposed_count + '/' + s.weekly_count + '</b>（' + fmtNum(s.rate, 1) + '%）</span>' +
             '</div>' +
-            '<div class="plan-audit-bar"><i style="width:' + rate + '%;background:' + (hasMiss ? 'var(--orange)' : 'var(--green)') + '"></i></div>' +
+            '<div class="plan-audit-bar"><i style="width:' + rate + '%;background:' + barCol + '"></i></div>' +
           '</div>';
         }).join('') + '</div>'
       : '<div class="home-empty">本周期暂无周计划数据，可在「计划管理 → 周计划明细」导入周计划 Excel。</div>';

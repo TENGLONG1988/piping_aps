@@ -120,6 +120,7 @@
 .home-proj-card.risk-red { border-left-color: var(--red); }
 .home-proj-card.risk-amber { border-left-color: var(--orange); }
 .home-proj-card.risk-green { border-left-color: var(--green); }
+.home-proj-card.risk-neutral { border-left-color: var(--line-strong); opacity: 0.85; }
 
 .home-proj-head {
   display: flex;
