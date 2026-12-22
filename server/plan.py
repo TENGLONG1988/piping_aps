@@ -917,20 +917,23 @@ def run_weekly_audit(c, ref_date=None, trigger_type='manual', who='', save=True)
     比对键：(管段号, 责任人 ↔ 主管)。
     周计划内同一 (管段号, 责任人) 若多条去重合并，与 plan_items 唯一键同口径。"""
     cycle_start, cycle_end = fri_thu_cycle(ref_date)
-    w_rows = c.execute(
+    w_rows = []
+    for r in c.execute(
         'SELECT project_no, pipe_no, task_item, owner, plan_date, prefab_inch, weight_kg '
-        'FROM weekly_plan_items WHERE plan_date>=? AND plan_date<=? '
-        'ORDER BY owner, plan_date, project_no, pipe_no',
-        (cycle_start, cycle_end),
-    ).fetchall()
+        'FROM weekly_plan_items ORDER BY owner, plan_date, project_no, pipe_no'
+    ).fetchall():
+        wp_d = exc.date10(r[4]) or norm(r[4])[:10]
+        if wp_d and cycle_start <= wp_d <= cycle_end:
+            w_rows.append((r[0], r[1], r[2], r[3], wp_d, r[5], r[6]))
     # 仅统计本周期（周五~下周四）内日计划已分解的 (管段号, 主管) 集合，跨周期历史日计划不计入本周期分解
-    day_keys = set(
-        (norm(r[0]), norm(r[1]))
-        for r in c.execute(
-            'SELECT pipe_no, supervisor FROM plan_items WHERE plan_date>=? AND plan_date<=?',
-            (cycle_start, cycle_end),
-        ).fetchall()
-    )
+    # 统一归一化 plan_date（兼容历史非标准日期或带时间后缀），避免字符串区间比较误判为未分解
+    day_keys = set()
+    for pipe_v, sup_v, pdate_v in c.execute(
+        'SELECT pipe_no, supervisor, plan_date FROM plan_items'
+    ).fetchall():
+        dp_d = exc.date10(pdate_v) or norm(pdate_v)[:10]
+        if dp_d and cycle_start <= dp_d <= cycle_end:
+            day_keys.add((norm(pipe_v), norm(sup_v)))
     by_owner = {}
     seen_key = set()
     for pno, pipe, task_item, owner, pdate, inch, wt in w_rows:
@@ -1060,7 +1063,9 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         'SELECT pipe_no, supervisor, plan_date, actual_date FROM plan_items '
         'ORDER BY plan_date ASC, id ASC'
     ).fetchall():
-        day_map.setdefault((norm(pipe_v), norm(sup_v)), []).append((norm(pdate_v), norm(adate_v)))
+        dp_d = exc.date10(pdate_v) or norm(pdate_v)[:10]
+        da_d = exc.date10(adate_v) or norm(adate_v)[:10] if norm(adate_v) else ''
+        day_map.setdefault((norm(pipe_v), norm(sup_v)), []).append((dp_d, da_d))
 
     owners_set = set()
     all_items = []
@@ -1068,7 +1073,8 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         pipe = norm(r[2])
         ow = norm(r[4]) or '未指派'
         owners_set.add(ow)
-        ws_item, we_item = norm(r[19]), norm(r[20])
+        ws_item = exc.date10(r[19]) or ''
+        we_item = exc.date10(r[20]) or ''
         if not (ws_item and we_item):
             ws_item, we_item = fri_thu_cycle(r[16])
         hits = [h for h in (day_map.get((pipe, ow)) or []) if ws_item <= h[0] <= we_item]
@@ -1331,8 +1337,8 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
     ).fetchall():
         day_map.setdefault((norm(pipe_v), norm(sup_v)), []).append({
             'id': pid,
-            'plan_date': norm(pdate_v),
-            'actual_date': norm(adate_v),
+            'plan_date': exc.date10(pdate_v) or norm(pdate_v)[:10],
+            'actual_date': (exc.date10(adate_v) or norm(adate_v)[:10]) if norm(adate_v) else '',
             'exc_id': exc_id,
             'cat1': norm(c1),
             'cat2': norm(c2),
@@ -1380,7 +1386,8 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
         ow = norm(ow) or '未指派'
         w_pdate = norm(w_pdate)
         field_need = norm(field_need)
-        ws_item, we_item = norm(ws), norm(we)
+        ws_item = exc.date10(ws) or ''
+        we_item = exc.date10(we) or ''
         if not (ws_item and we_item):
             ws_item, we_item = fri_thu_cycle(w_pdate)
         hits = [h for h in (day_map.get((pipe, ow)) or []) if ws_item <= h['plan_date'] <= we_item]
@@ -1580,6 +1587,8 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
             'owner': ow,
             'total': 0,
             'done': 0,
+            'scheduled_total': 0,
+            'scheduled_done': 0,
             'undecomposed': 0,
             'blocked': 0,
             'urgent': 0,
@@ -1605,9 +1614,11 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
                 continue
             cell = row_slot['cells'].setdefault(dt, {'total': 0, 'done': 0, 'blocked': 0, 'rate': 0.0})
             cell['total'] += 1
+            row_slot['scheduled_total'] += 1
             col_totals[dt]['total'] += 1
             if e['done']:
                 cell['done'] += 1
+                row_slot['scheduled_done'] += 1
                 col_totals[dt]['done'] += 1
             elif it['has_blocker']:
                 cell['blocked'] += 1
@@ -1627,6 +1638,8 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
     done_cnt = stage_counts['done']
     decomp_cnt = sum(1 for x in items if x['decomposed'])
     urgent_cnt = stage_counts['overdue'] + stage_counts['due_today']
+    sched_tot = sum(ct['total'] for ct in col_totals.values())
+    sched_done = sum(ct['done'] for ct in col_totals.values())
 
     return {
         'today': today,
@@ -1655,6 +1668,9 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
                 'total': total,
                 'done': done_cnt,
                 'rate': round(done_cnt / total * 100, 1) if total else 0.0,
+                'scheduled_total': sched_tot,
+                'scheduled_done': sched_done,
+                'scheduled_rate': round(sched_done / sched_tot * 100, 1) if sched_tot else 0.0,
                 'undecomposed': stage_counts['undecomposed'],
                 'blocked': stage_counts['blocked'],
             },
