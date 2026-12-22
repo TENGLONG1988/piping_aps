@@ -180,18 +180,56 @@ def _cutting_summary(c, batch=None, workshop_id='', workshop_name=''):
     }
 
 
-def _risk_level(qty_rate, overdue_exc, missing_weekly, qty_total):
-    if qty_total == 0 and overdue_exc == 0 and missing_weekly == 0:
-        return 'green'
-    if (qty_total > 0 and qty_rate < 80.0) or overdue_exc >= 3 or missing_weekly >= 5:
+def _weekly_audit_phase(today_dt, now_dt=None):
+    """周计划漏分解考核阶段（周五~周二仅中性提示，周三及周四07:00前黄灯提醒，周四07:00后正式红灯考核）。"""
+    wd = today_dt.weekday()  # 0=Mon .. 2=Wed, 3=Thu, 4=Fri .. 6=Sun
+    if wd == 2:
+        return 'warn'
+    if wd == 3:
+        cur = now_dt or datetime.datetime.now()
+        if today_dt == cur.date() and cur.hour < 7:
+            return 'warn'
+        return 'enforce'
+    return 'info'
+
+
+def _risk_level(due_rate, overdue_exc, missing_weekly, due_total, due_done=0,
+                has_week_plan=True, audit_phase='enforce'):
+    """严谨项目健康判灯：仅对已到期序时计划、生效考核节点后的漏分解及真实超期异常亮灯。"""
+    if not has_week_plan:
+        if overdue_exc >= 3:
+            return 'red'
+        if overdue_exc >= 1:
+            return 'amber'
+        return 'neutral'
+
+    # 1. 严重超期异常或周四07:00后严重漏分解直接红灯
+    if overdue_exc >= 3:
         return 'red'
-    if (qty_total > 0 and qty_rate < 90.0) or overdue_exc >= 1 or missing_weekly >= 1:
+    if audit_phase == 'enforce' and missing_weekly >= 5:
+        return 'red'
+
+    # 2. 序时已到期达成率（小样本保护：已到期<5根、最多差1根且无超期异常时最高给黄灯）
+    if due_total > 0 and due_rate is not None:
+        missed = max(0, due_total - due_done)
+        small_sample_guard = (due_total < 5 and missed <= 1 and overdue_exc == 0)
+        if due_rate < 80.0:
+            if not small_sample_guard:
+                return 'red'
+            return 'amber'
+        if due_rate < 90.0:
+            return 'amber'
+
+    # 3. 关注级黄灯：存在超期异常，或进入周三/周四考核窗口仍有漏分解
+    if overdue_exc >= 1:
+        return 'amber'
+    if audit_phase in ('warn', 'enforce') and missing_weekly >= 1:
         return 'amber'
     return 'green'
 
 
 def _risk_rank(level):
-    return {'red': 0, 'amber': 1, 'green': 2}.get(level, 3)
+    return {'red': 0, 'amber': 1, 'green': 2, 'neutral': 3}.get(level, 4)
 
 
 def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filter='',
@@ -200,6 +238,7 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
     today = _today_str(ref_date)
     today_dt = _parse_date(today) or datetime.date.today()
     cycle_start, cycle_end = plan_mod.fri_thu_cycle(today)
+    audit_phase = _weekly_audit_phase(today_dt)
 
     # 1. 基础业务读取（分车间时对计划、异常、周计划漏项、项目健康与下料批次全部做车间隔离）
     proj_types = exc_mod.get_project_types(c)
@@ -336,7 +375,7 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
         key=lambda x: (-x['overdue'], -x['open'], x['solver']),
     )
 
-    # 4. 本周（周五~下周四）计划统计 & 项目健康度卡片
+    # 4. 本周（周五~下周四）计划统计 & 项目健康度卡片（拆分「序时已到期(plan_date < today)」与「全周累计」）
     week_rows = [
         r for r in plan_rows
         if cycle_start <= (r.get('plan_date') or '') <= cycle_end
@@ -345,7 +384,12 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
     week_done = sum(1 for r in week_rows if (r.get('actual_date') or '').strip())
     week_rate = round(week_done / week_total * 100, 1) if week_total else 0.0
 
-    # 按项目聚合本周（若本周无数据则回退到该项目全部计划）
+    week_due_rows = [r for r in week_rows if (r.get('plan_date') or '') < today]
+    week_due_total = len(week_due_rows)
+    week_due_done = sum(1 for r in week_due_rows if (r.get('actual_date') or '').strip())
+    week_due_rate = round(week_due_done / week_due_total * 100, 1) if week_due_total else None
+
+    # 按项目聚合本周（若本周无数据，仅展示历史累计但不参与本周达成率判红）
     proj_week_map = {}
     proj_all_map = {}
     for r in plan_rows:
@@ -361,11 +405,18 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
         ptype = proj_types.get(pno, '海工')
         is_ship = (ptype == '商船')
         unit = 't' if is_ship else 'DI'
-        rows_for_proj = proj_week_map.get(pno) or proj_all_map.get(pno) or []
-        scope_label = '本周' if proj_week_map.get(pno) else '累计'
+        week_proj_rows = proj_week_map.get(pno) or []
+        has_week_plan = bool(week_proj_rows)
+        rows_for_proj = week_proj_rows if has_week_plan else (proj_all_map.get(pno) or [])
+        scope_label = '本周' if has_week_plan else '累计'
         qt = len(rows_for_proj)
         qd = sum(1 for r in rows_for_proj if (r.get('actual_date') or '').strip())
         qr = round(qd / qt * 100, 1) if qt else 0.0
+
+        due_proj_rows = [r for r in week_proj_rows if (r.get('plan_date') or '') < today]
+        due_t = len(due_proj_rows)
+        due_d = sum(1 for r in due_proj_rows if (r.get('actual_date') or '').strip())
+        due_r = round(due_d / due_t * 100, 1) if due_t else None
 
         eng_t = 0.0
         eng_d = 0.0
@@ -382,16 +433,23 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
 
         p_exc = exc_by_proj.get(pno) or {'open': 0, 'overdue': 0}
         miss_cnt = missing_by_proj.get(pno, 0)
-        risk = _risk_level(qr, p_exc['overdue'], miss_cnt, qt)
+        risk = _risk_level(
+            due_r, p_exc['overdue'], miss_cnt, due_t, due_done=due_d,
+            has_week_plan=has_week_plan, audit_phase=audit_phase,
+        )
 
         project_health.append({
             'project_no': pno,
             'project_type': ptype,
             'unit': unit,
             'scope': scope_label,
+            'has_week_plan': has_week_plan,
             'qty_done': qd,
             'qty_total': qt,
             'qty_rate': qr,
+            'due_done': due_d,
+            'due_total': due_t,
+            'due_rate': due_r,
             'eng_done': eng_d,
             'eng_total': eng_t,
             'eng_rate': eng_r,
@@ -401,7 +459,13 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
             'risk_level': risk,
         })
 
-    project_health.sort(key=lambda x: (_risk_rank(x['risk_level']), x['qty_rate'], -x['overdue_exc'], x['project_no']))
+    project_health.sort(key=lambda x: (
+        _risk_rank(x['risk_level']),
+        0 if x['has_week_plan'] else 1,
+        x['due_rate'] if x['due_rate'] is not None else 101.0,
+        -x['overdue_exc'],
+        x['project_no'],
+    ))
 
     red_cnt = sum(1 for p in project_health if p['risk_level'] == 'red')
     amber_cnt = sum(1 for p in project_health if p['risk_level'] == 'amber')
@@ -409,7 +473,10 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
     top_risk_note = ''
     if project_health and project_health[0]['risk_level'] in ('red', 'amber'):
         p0 = project_health[0]
-        top_risk_note = '%s 达成 %.1f%% · 超期异常 %d 条' % (p0['project_no'], p0['qty_rate'], p0['overdue_exc'])
+        if p0['due_total'] > 0 and p0['due_rate'] is not None:
+            top_risk_note = '%s 序时 %.1f%% · 超期异常 %d 条' % (p0['project_no'], p0['due_rate'], p0['overdue_exc'])
+        else:
+            top_risk_note = '%s 超期异常 %d 条 · 待分解 %d 项' % (p0['project_no'], p0['overdue_exc'], p0['missing_weekly'])
 
     # 5. 近 14 天趋势（数量 + 预制寸径 DI）
     trend_dates = [
@@ -547,6 +614,7 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
             'cycle_start': cycle_start,
             'cycle_end': cycle_end,
             'audit_schedule': '每周四 07:00',
+            'weekly_audit_phase': audit_phase,
             'default_tier': infer_default_tier(user),
             'is_admin': is_admin,
             'user': {
@@ -564,6 +632,9 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
                 'week_plan_total': week_total,
                 'week_plan_done': week_done,
                 'week_plan_rate': week_rate,
+                'week_due_total': week_due_total,
+                'week_due_done': week_due_done,
+                'week_due_rate': week_due_rate,
                 'risk_red': red_cnt,
                 'risk_amber': amber_cnt,
                 'risk_green': green_cnt,

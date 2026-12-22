@@ -417,6 +417,7 @@ body.kiosk-mode .tv-float-dock {
 .kpi-state.is-ok { background: var(--ok-bg); color: var(--ok-text); border: 1px solid var(--ok-border); }
 .kpi-state.is-warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border); }
 .kpi-state.is-danger { background: var(--danger-bg); color: var(--danger-text); border: 1px solid var(--danger-border); }
+.kpi-state.is-info { background: var(--info-bg); color: #7DD3FC; border: 1px solid var(--info-border); }
 
 .kpi-row {
   display: flex;
@@ -433,6 +434,7 @@ body.kiosk-mode .tv-float-dock {
 .kpi-num.is-ok { color: var(--ok-text); }
 .kpi-num.is-warn { color: var(--warn-text); }
 .kpi-num.is-danger { color: var(--danger-text); }
+.kpi-num.is-info { color: #7DD3FC; }
 
 .kpi-sub {
   font-size: 13.5px;
@@ -569,6 +571,7 @@ body.kiosk-mode .tv-float-dock {
 .proj-card.red { border-left: 3px solid var(--danger); }
 .proj-card.amber { border-left: 3px solid var(--warn); }
 .proj-card.green { border-left: 3px solid var(--ok); }
+.proj-card.neutral { border-left: 3px solid var(--border-strong); opacity: 0.82; }
 
 .proj-top {
   display: flex;
@@ -602,6 +605,8 @@ body.kiosk-mode .tv-float-dock {
 .risk-txt.red { background: var(--danger-bg); color: var(--danger-text); }
 .risk-txt.amber { background: var(--warn-bg); color: var(--warn-text); }
 .risk-txt.green { background: var(--ok-bg); color: var(--ok-text); }
+.risk-txt.info { background: var(--info-bg); color: #7DD3FC; }
+.risk-txt.neutral { background: rgba(148, 163, 184, 0.14); color: var(--ink-2); }
 
 .proj-line {
   display: flex;
@@ -704,6 +709,12 @@ body.kiosk-mode .tv-float-dock {
   border: 1px dashed rgba(56, 189, 248, 0.32);
   color: #7DD3FC;
 }
+.m-cell.is-progress {
+  background: rgba(56, 189, 248, 0.10);
+  border-color: rgba(56, 189, 248, 0.36);
+}
+.m-cell.is-progress .m-pct { color: #7DD3FC; }
+.m-cell.is-progress .m-bar-fill { background: var(--info); }
 
 .m-top {
   display: flex;
@@ -900,6 +911,7 @@ body.kiosk-mode .tv-float-dock {
 }
 
 .dev-bar-fill { height: 100%; border-radius: 999px; background: var(--info); }
+.dev-bar-fill.is-ok { background: var(--ok); }
 .dev-bar-fill.is-warn { background: var(--warn); }
 .dev-bar-fill.is-danger { background: var(--danger); }
 
