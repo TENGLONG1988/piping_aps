@@ -466,7 +466,16 @@
           </div>
         </div>
         <div class="panel">
-          <div class="panel-head"><h2>各工程师履约负荷排行</h2><span class="panel-note" id="planSupSum"></span></div>
+          <div class="panel-head" style="flex-wrap:wrap;gap:8px">
+            <h2>各工程师履约排行</h2>
+            <div class="panel-head-actions" style="margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <select class="board-select" id="planSupScope" title="选择排行统计口径（周复盘 / 月度考核 / 全量）"></select>
+              <div class="seg-tabs" id="planSupSort" role="tablist" aria-label="排序方式">
+                <button type="button" class="seg-tab active" data-sup-sort="rate">按完成率</button>
+                <button type="button" class="seg-tab" data-sup-sort="risk">按逾期风险</button>
+              </div>
+            </div>
+          </div>
           <div class="panel-body">
             <div class="rank-list" id="planChartSup"></div>
             <div class="exc-legend" id="planLegendSup"></div>
