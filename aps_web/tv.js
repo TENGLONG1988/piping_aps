@@ -405,20 +405,31 @@
       const map = {};
       if (cfg.engineers.length) {
         cfg.engineers.forEach(name => {
-          map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
+          map[name] = { name, role: '工程师', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0, hasPending: false };
         });
       }
       let prioDone = 0, prioUnd = 0, prioBlk = 0;
       shown.forEach(it => {
         const ow = (it.owner || it.supervisor || '').trim() || '未指派';
         if (!map[ow]) {
-          map[ow] = { name: ow, role: ow === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
+          map[ow] = { name: ow, role: ow === cfg.supervisor ? '主管' : '', byDate: {}, done: 0, total: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0, hasPending: false };
         }
-        if (it.stage === 'done') prioDone++;
-        else if (it.stage === 'undecomposed') { map[ow].undecomposed++; prioUnd++; }
-        else if (it.stage === 'blocked') { map[ow].blocked++; prioBlk++; }
-
         const eng = isShip ? Number(it.weight_kg || 0) : Number(it.prefab_inch || 0);
+        map[ow].total += 1;
+        map[ow].eTot += eng;
+        if (it.stage === 'done') {
+          map[ow].done += 1;
+          map[ow].eDone += eng;
+          prioDone++;
+        } else if (it.stage === 'undecomposed') {
+          map[ow].undecomposed++; prioUnd++;
+        } else if (it.stage === 'blocked') {
+          map[ow].blocked++; prioBlk++;
+        }
+        if (it.stage !== 'done' && !it.is_overdue) {
+          map[ow].hasPending = true;
+        }
+
         (it.day_entries || []).forEach(e => {
           const d = e.plan_date;
           if (!d || (dates.length && !dates.includes(d))) return;
@@ -430,16 +441,9 @@
         });
       });
 
-      const rows = Object.values(map).map(r => {
-        dates.forEach(d => {
-          const c = r.byDate[d];
-          if (c) {
-            r.done += c.done; r.total += c.total;
-            r.eDone += c.eDone; r.eTot += c.eTot;
-          }
-        });
-        return r;
-      }).filter(r => cfg.members ? true : (r.total > 0 || r.undecomposed > 0 || r.blocked > 0));
+      const rows = Object.values(map)
+        .filter(r => cfg.members ? true : (r.total > 0 || r.undecomposed > 0 || r.blocked > 0))
+        .sort((a, b) => (b.undecomposed + b.blocked) - (a.undecomposed + a.blocked) || b.total - a.total || a.name.localeCompare(b.name, 'zh'));
 
       return {
         title: '高优先级重点推进矩阵',
@@ -668,22 +672,35 @@
 
     const showEng = !m.showRiskCols && m.rows.some(r => r.eTot > 0);
     const colTotals = m.dates.map(() => ({ done: 0, total: 0, eDone: 0, eTot: 0 }));
-    const grand = { done: 0, total: 0, dueDone: 0, dueTotal: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0 };
+    const grand = { done: 0, total: 0, dueDone: 0, dueTotal: 0, eDone: 0, eTot: 0, undecomposed: 0, blocked: 0, hasPending: false };
+    const visibleRows = m.rows.slice(0, 8);
+    const isTruncated = m.rows.length > visibleRows.length;
 
-    const tbody = m.rows.slice(0, 8).map(r => {
+    const tbody = visibleRows.map(r => {
       grand.undecomposed += (r.undecomposed || 0);
       grand.blocked += (r.blocked || 0);
+      if (m.showRiskCols) {
+        grand.done += (r.done || 0);
+        grand.total += (r.total || 0);
+        grand.eDone += (r.eDone || 0);
+        grand.eTot += (r.eTot || 0);
+        if (r.hasPending) grand.hasPending = true;
+      }
       let rDueDone = 0, rDueTot = 0;
       const tds = m.dates.map((d, idx) => {
         const c = r.byDate[d];
         if (!c || c.total === 0) return '<td class="m-cell is-empty num">—</td>';
         colTotals[idx].done += c.done; colTotals[idx].total += c.total;
         colTotals[idx].eDone += c.eDone; colTotals[idx].eTot += c.eTot;
-        grand.done += c.done; grand.total += c.total;
-        grand.eDone += c.eDone; grand.eTot += c.eTot;
+        if (!m.showRiskCols) {
+          grand.done += c.done; grand.total += c.total;
+          grand.eDone += c.eDone; grand.eTot += c.eTot;
+        }
         if (!m.today || d < m.today) {
           rDueDone += c.done; rDueTot += c.total;
-          grand.dueDone += c.done; grand.dueTotal += c.total;
+          if (!m.showRiskCols) {
+            grand.dueDone += c.done; grand.dueTotal += c.total;
+          }
         }
 
         const pct = Math.round((c.done / c.total) * 100);
@@ -697,11 +714,11 @@
         // 今日与未来日期绝不标红：提前达标(>=90%)变绿，其余呈进行中中性蓝
         const st = (isToday || isFuture) ? (pct >= 90 ? 'is-ok' : 'is-progress') : stateOf(pct);
         const ep = fmtEng(c.eDone, c.eTot, m.unit);
-        const barW = (showEng && c.eTot > 0) ? Math.round((c.eDone / c.eTot) * 100) : pct;
+        const ePct = (showEng && c.eTot > 0) ? Math.round((c.eDone / c.eTot) * 100) : null;
         return '<td class="m-cell ' + st + '">' +
           '<div class="m-top num"><span class="m-qty">' + c.done + '/' + c.total + '</span><span class="m-pct">' + pct + '%</span></div>' +
-          (showEng ? '<div class="m-eng num"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') +
-          '<div class="m-bar"><div class="m-bar-fill" style="width:' + Math.min(100, barW) + '%"></div></div>' +
+          (showEng ? '<div class="m-eng num"><span>' + ep.d + '/' + ep.t + ep.u + '</span><span>' + (ePct != null ? ePct + '%' : '—') + '</span></div>' : '') +
+          '<div class="m-bar"><div class="m-bar-fill" style="width:' + Math.min(100, pct) + '%"></div></div>' +
         '</td>';
       }).join('');
 
@@ -711,7 +728,7 @@
         : '';
 
       const rPct = r.total ? Math.round((r.done / r.total) * 100) : null;
-      const rHasPendingDays = r.total > rDueTot;
+      const rHasPendingDays = m.showRiskCols ? Boolean(r.hasPending) : (r.total > rDueTot);
       let rCol = 'var(--ok-text)';
       if (rPct != null) {
         if (rHasPendingDays) {
@@ -734,7 +751,7 @@
         '<td class="m-sum">' +
           (r.total > 0
             ? '<div class="sum-stack num"><span class="m-pct" style="color:' + rCol + '">' + rPct + '%</span><span class="m-qty">' + r.done + '/' + r.total + '</span></div>' +
-              (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + rEp.d + '/' + rEp.t + '</span><span>' + rEp.u + '</span></div>' : '')
+              (showEng && r.eTot > 0 ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + rEp.d + '/' + rEp.t + rEp.u + '</span><span>' + Math.round((r.eDone / r.eTot) * 100) + '%</span></div>' : '')
             : '<div class="num" style="text-align:center;color:var(--ink-3);">—</div>') +
         '</td>' +
       '</tr>';
@@ -753,7 +770,7 @@
       }
       const ep = fmtEng(ct.eDone, ct.eTot, m.unit);
       return '<td><div class="sum-stack num"><span class="m-pct" style="color:' + col + '">' + pct + '%</span><span class="m-qty">' + ct.done + '/' + ct.total + '</span></div>' +
-        (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + ep.d + '/' + ep.t + '</span><span>' + ep.u + '</span></div>' : '') + '</td>';
+        (showEng && ct.eTot > 0 ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + ep.d + '/' + ep.t + ep.u + '</span><span>' + Math.round((ct.eDone / ct.eTot) * 100) + '%</span></div>' : '') + '</td>';
     }).join('');
 
     const footRiskTds = m.showRiskCols
@@ -762,7 +779,7 @@
       : '';
 
     const gPct = grand.total ? Math.round((grand.done / grand.total) * 100) : 0;
-    const gHasPending = grand.total > grand.dueTotal;
+    const gHasPending = m.showRiskCols ? Boolean(grand.hasPending) : (grand.total > grand.dueTotal);
     let gCol = 'var(--ok-text)';
     if (grand.total) {
       if (gHasPending) {
@@ -817,11 +834,11 @@
           '</tr></thead>' +
           '<tbody>' + tbody + '</tbody>' +
           '<tfoot><tr>' +
-            '<td style="font-weight:700;padding-left:9px;">合计</td>' +
+            '<td style="font-weight:700;padding-left:9px;">' + (isTruncated ? '合计(前8)' : '合计') + '</td>' +
             footTds +
             footRiskTds +
             '<td><div class="sum-stack num"><span class="m-pct" style="color:' + gCol + '">' + gPct + '%</span><span class="m-qty">' + grand.done + '/' + grand.total + '</span></div>' +
-              (showEng ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + gEp.d + '/' + gEp.t + '</span><span>' + gEp.u + '</span></div>' : '') + '</td>' +
+              (showEng && grand.eTot > 0 ? '<div class="m-eng num" style="justify-content:center;gap:3px"><span>' + gEp.d + '/' + gEp.t + gEp.u + '</span><span>' + Math.round((grand.eDone / grand.eTot) * 100) + '%</span></div>' : '') + '</td>' +
           '</tr></tfoot>' +
         '</table>' +
       '</div>' +
