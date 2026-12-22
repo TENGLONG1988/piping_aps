@@ -303,22 +303,33 @@ def sync_to_exception(c, plan_row, who, touched=None):
 
 
 DUP_KEY_MSG = '管段号「%s」+工程师「%s」+计划完成日期「%s」组合已存在，不能重复录入'
+DUP_CYCLE_MSG = '管段号「%s」+工程师「%s」在本周期（%s ~ %s）已排在「%s」，同一周期仅允许排一个日期，如需改期请直接编辑原记录'
 
 
 def dup_key_errs(c, pipe_no, sup, plan_date='', exclude_id=None):
-    """单条新建/编辑的唯一键查重，口径同导入 (管段号, 工程师, 计划完成日期)；
-    计划完成日期不同时允许管段号重复；编辑时传 exclude_id=自身 id，避免把自己当成重复。"""
+    """单条新建/编辑的同周期唯一性查重：
+    同一「周五~下周四」周期内，同一 (管段号, 工程师) 仅允许排一个日期；
+    跨周期滚入允许新增；编辑时传 exclude_id=自身 id，允许本记录在周期内改期。"""
     pipe_no, sup = norm(pipe_no), norm(sup)
     pdate = exc.date10(plan_date) or norm(plan_date)
     if not (pipe_no and sup and pdate):
         return []
-    sql = 'SELECT COUNT(*) FROM plan_items WHERE pipe_no=? AND supervisor=? AND plan_date=?'
-    args = [pipe_no, sup, pdate]
+    ws, we = fri_thu_cycle(pdate)
+    sql = (
+        'SELECT plan_date FROM plan_items '
+        'WHERE pipe_no=? AND supervisor=? AND plan_date>=? AND plan_date<=?'
+    )
+    args = [pipe_no, sup, ws, we]
     if exclude_id not in (None, ''):
         sql += ' AND id<>?'
         args.append(exclude_id)
-    if c.execute(sql, args).fetchone()[0]:
-        return [DUP_KEY_MSG % (pipe_no, sup, pdate)]
+    sql += ' ORDER BY plan_date ASC, id ASC LIMIT 1'
+    hit = c.execute(sql, args).fetchone()
+    if hit:
+        exist_d = norm(hit[0])
+        if exist_d == pdate:
+            return [DUP_KEY_MSG % (pipe_no, sup, pdate)]
+        return [DUP_CYCLE_MSG % (pipe_no, sup, ws, we, exist_d)]
     return []
 
 
@@ -496,13 +507,14 @@ def _plan_patch_has_diff(base, patch):
 
 
 def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
-    """批量导入日计划（唯一键：管段号 + 工程师 + 计划完成日期；计划完成日期不同时管段号可重复）。
-    - 库中已存在同键 → 更新该行「其余列」（非空才覆盖，空单元格保留原值），不重复插入；
+    """批量导入日计划（同周期内「管段号 + 工程师」仅允许排一个日期，跨周期滚入允许新增）。
+    - 库中已存在同「管段号 + 工程师 + 计划完成日期」→ 更新该行「其余列」（非空才覆盖，空单元格保留原值）；
+    - 库中同「周五~下周四」周期已存在同「管段号 + 工程师」但日期不同 → 报错拒绝（不静默改期）；
     - 非管理员仅允许新增/更新工程师为本人的计划；导出全表重导时未改动的他人行智能跳过；
-    - 同批次内 (管段号, 工程师, 计划完成日期) 重复 → 报错，不允许重复导入；
+    - 同批次内同周期出现重复的 (管段号, 工程师)（同日期或不同日期）→ 报错，不允许重复导入；
     - 异常三项齐全且合规时自动转入 / 同步同站异常明细。"""
     ok, updated, synced, fail, upd_rows = 0, 0, 0, [], []
-    seen = {}  # (pipe_no, supervisor, plan_date) -> 本批次首次出现行号
+    seen_cycle = {}  # (pipe_no, supervisor, week_start, week_end) -> (首次出现行号, 计划完成日期)
     for i, rec in enumerate(recs, start=1):
         pipe_no = norm(rec.get('管段号'))
         sup = norm(rec.get('主管'))
@@ -531,12 +543,18 @@ def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
         if errs:
             fail.append({'row': i, 'pipe_no': pipe_no, 'errs': errs})
             continue
-        if key in seen:
-            fail.append({'row': i, 'pipe_no': pipe_no,
-                         'errs': ['管段号「%s」+工程师「%s」+计划完成日期「%s」与本次导入第 %d 行重复，不能重复导入'
-                                  % (pipe_no, sup, pdate, seen[key])]})
+        ws, we = fri_thu_cycle(pdate)
+        ckey = (pipe_no, sup, ws, we)
+        if ckey in seen_cycle:
+            prev_row, prev_date = seen_cycle[ckey]
+            if prev_date == pdate:
+                msg = '管段号「%s」+工程师「%s」+计划完成日期「%s」与本次导入第 %d 行重复，不能重复导入' % (
+                    pipe_no, sup, pdate, prev_row)
+            else:
+                msg = '管段号「%s」+工程师「%s」在本周期（%s ~ %s）与本次导入第 %d 行（%s）重复排期，同一周期仅允许排一个日期' % (
+                    pipe_no, sup, ws, we, prev_row, prev_date)
+            fail.append({'row': i, 'pipe_no': pipe_no, 'errs': [msg]})
             continue
-        seen[key] = i
         if hit:
             # 非空才覆盖：空单元格保留库中原值（与异常明细 upsert 同口径）
             patch = {k: norm(rec.get(k)) for k in FIELDS if norm(rec.get(k))}
@@ -544,6 +562,7 @@ def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
             if uerrs:
                 fail.append({'row': i, 'pipe_no': pipe_no, 'errs': uerrs})
             else:
+                seen_cycle[ckey] = (i, pdate)
                 updated += 1
                 upd_rows.append(i)
                 if act in ('created', 'updated'):
@@ -553,6 +572,7 @@ def bulk_insert(c, recs, who, actor=None, skipped_rows=None):
             if cerrs:
                 fail.append({'row': i, 'pipe_no': pipe_no, 'errs': cerrs})
             else:
+                seen_cycle[ckey] = (i, pdate)
                 ok += 1
                 if act in ('created', 'updated'):
                     synced += 1
@@ -621,7 +641,7 @@ def build_template_xlsx(c=None):
         ['必填列', ' / '.join(REQUIRED)],
         ['异常联动', '异常大类、异常小类、异常描述三项填齐后，导入/保存时自动转入同站「异常明细」管理'],
         ['异常大类', '限 ' + ' / '.join(exc.CAT1) + '（与异常管理口径一致）'],
-        ['唯一键', '同一「管段号 + 工程师 + 计划完成日期」只允许一行；计划完成日期不同时管段号可重复；同键重复导入自动更新该行其他列，空单元格保留原值'],
+        ['唯一键', '同一周期（周五~下周四）内同一「管段号 + 工程师」仅允许排一个日期；同日期重复导入自动更新该行其他列（空单元格保留原值），同周期改期请直接编辑原记录；跨周期滚入允许新增'],
     ]
     if c is not None:
         proj_rules, proj_on = exc.get_project_rules(c)
@@ -894,10 +914,13 @@ def run_weekly_audit(c, ref_date=None, trigger_type='manual', who='', save=True)
         'ORDER BY owner, plan_date, project_no, pipe_no',
         (cycle_start, cycle_end),
     ).fetchall()
-    # 日计划已分解的 (管段号, 主管) 集合
+    # 仅统计本周期（周五~下周四）内日计划已分解的 (管段号, 主管) 集合，跨周期历史日计划不计入本周期分解
     day_keys = set(
         (norm(r[0]), norm(r[1]))
-        for r in c.execute('SELECT pipe_no, supervisor FROM plan_items').fetchall()
+        for r in c.execute(
+            'SELECT pipe_no, supervisor FROM plan_items WHERE plan_date>=? AND plan_date<=?',
+            (cycle_start, cycle_end),
+        ).fetchall()
     )
     by_owner = {}
     seen_key = set()
@@ -1036,7 +1059,10 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
         pipe = norm(r[2])
         ow = norm(r[4]) or '未指派'
         owners_set.add(ow)
-        hits = day_map.get((pipe, ow)) or []
+        ws_item, we_item = norm(r[19]), norm(r[20])
+        if not (ws_item and we_item):
+            ws_item, we_item = fri_thu_cycle(r[16])
+        hits = [h for h in (day_map.get((pipe, ow)) or []) if ws_item <= h[0] <= we_item]
         decomposed = bool(hits)
         day_plan_dates = list(dict.fromkeys(p for p, _ in hits if p))
         day_actual_dates = list(dict.fromkeys(a for _, a in hits if a))
@@ -1344,7 +1370,10 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
         ow = norm(ow) or '未指派'
         w_pdate = norm(w_pdate)
         field_need = norm(field_need)
-        hits = day_map.get((pipe, ow)) or []
+        ws_item, we_item = norm(ws), norm(we)
+        if not (ws_item and we_item):
+            ws_item, we_item = fri_thu_cycle(w_pdate)
+        hits = [h for h in (day_map.get((pipe, ow)) or []) if ws_item <= h['plan_date'] <= we_item]
         decomposed = bool(hits)
         day_plan_dates = list(dict.fromkeys(h['plan_date'] for h in hits if h['plan_date']))
         day_actual_dates = list(dict.fromkeys(h['actual_date'] for h in hits if h['actual_date']))

@@ -111,8 +111,71 @@ def test_weekly_import_serial_date_audit_and_qty_match():
     assert snap['total_missing'] == 1
 
 
+
+
+def test_cross_cycle_decomposition_isolated():
+    """跨周期隔离回归：上周日计划已分解的同一管段，不得计入本周期周计划的已分解状态。"""
+    c = make_db()
+    # 本周期 2026-12-18 ~ 2026-12-24 的高优先级周计划
+    plan.import_weekly_items(c, [{
+        'project_no': 'F502HULL',
+        'pipe_no': 'ROLL-01-SP1',
+        'task_item': '下料-组对',
+        'owner': '示例主管A',
+        'plan_date': '2026-12-22',
+        'priority': '高',
+    }], who='测试员')
+    # 仅存在上一周期（2026-12-11 ~ 2026-12-17）的同管段+同主管日计划
+    row_prev, errs, _ = plan.create_item(c, {
+        '项目号': 'F502HULL',
+        '管段号': 'ROLL-01-SP1',
+        '计划完成日期': '2026-12-14',
+        '主管': '示例主管A',
+    }, '测试员')
+    assert row_prev and not errs
+
+    # 1) run_weekly_audit: 本周期必须判为未分解
+    audit = plan.run_weekly_audit(c, ref_date=date(2026, 12, 22), save=False)
+    assert audit['total_weekly'] == 1
+    assert audit['total_decomposed'] == 0
+    assert audit['total_missing'] == 1
+
+    # 2) list_weekly_items: 本周期明细必须标注未分解且不带上周日期
+    lst = plan.list_weekly_items(c, cycle='current', ref_date=date(2026, 12, 22))
+    assert len(lst['rows']) == 1
+    assert lst['rows'][0]['decomposed'] is False
+    assert lst['rows'][0]['day_plan_date'] == ''
+
+    # 3) get_weekly_priority_board: 高优先级看板必须判为未分解（stage=undecomposed）
+    board = plan.get_weekly_priority_board(c, cycle='current', ref_date=date(2026, 12, 22))
+    assert len(board['items']) == 1
+    assert board['items'][0]['decomposed'] is False
+    assert board['items'][0]['stage'] == 'undecomposed'
+
+    # 补录本周期（2026-12-21）日计划后，三处均应变为已分解
+    row_cur, errs2, _ = plan.create_item(c, {
+        '项目号': 'F502HULL',
+        '管段号': 'ROLL-01-SP1',
+        '计划完成日期': '2026-12-21',
+        '主管': '示例主管A',
+    }, '测试员')
+    assert row_cur and not errs2
+
+    audit2 = plan.run_weekly_audit(c, ref_date=date(2026, 12, 22), save=False)
+    assert audit2['total_decomposed'] == 1 and audit2['total_missing'] == 0
+
+    lst2 = plan.list_weekly_items(c, cycle='current', ref_date=date(2026, 12, 22))
+    assert lst2['rows'][0]['decomposed'] is True
+    assert lst2['rows'][0]['day_plan_date'] == '2026-12-21'
+
+    board2 = plan.get_weekly_priority_board(c, cycle='current', ref_date=date(2026, 12, 22))
+    assert board2['items'][0]['decomposed'] is True
+    assert board2['items'][0]['day_plan_date'] == '2026-12-21'
+
+
 if __name__ == '__main__':
     test_fri_thu_cycle()
     test_project_types_offshore_and_merchant()
     test_weekly_import_serial_date_audit_and_qty_match()
+    test_cross_cycle_decomposition_isolated()
     print('ALL WEEKLY PLAN & MATRIX TESTS PASSED')

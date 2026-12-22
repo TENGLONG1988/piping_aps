@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""计划明细导入语义测试：唯一键=(管段号, 工程师, 计划完成日期)。
-覆盖：首导入新增 / 同键再导入更新其余列 / 空单元格保留原值 /
-同管段号+同工程师+不同计划完成日期允许共存 / 同批次同键重复报错 / 不同工程师不同行。
+"""计划明细导入语义测试：同周期（周五~下周四）内 (管段号, 工程师) 仅允许排一个日期。
+覆盖：首导入新增 / 同日期再导入更新其余列 / 空单元格保留原值 /
+同周期不同日期被拒（单条/批量/同批次）/ 跨周期不同日期允许共存 / 自身同周期改期放行 / 不同工程师不同行。
 直接调用 plan.bulk_insert，不依赖 HTTP。RESULT OK = 全通过。
 """
 import os
@@ -62,18 +62,26 @@ def main():
     check('其余列已更新(项目号/描述)', got[0] == 'P9' and got[1] == '2026-12-20' and got[3] == '改后描述', got)
     check('空单元格保留原值(实际完成日期)', got[2] == '2026-12-18', got)
 
-    # 3) 管段号+工程师相同，但计划完成日期不同 → 允许新增（保留历史排产轨迹）
+    # 3) 管段号+工程师相同：同周期不同日期被拒；跨周期不同日期允许新增（保留历史排产轨迹）
+    # 2026-12-20 属于 12-18~12-24；2026-12-22 同周期被拒；2026-12-25 属于 12-25~12-31 跨周期放行
+    r1_same_cyc = rec('A-001', '张三', proj='P9', pdate='2026-12-22', adate='')
+    ok, upd, syn, fail, urows = plan.bulk_insert(c, [r1_same_cyc], 'tester')
+    check('同周期不同日期批量导入被拒',
+          (ok, upd, len(fail), count()) == (0, 0, 1, 2) and '同一周期仅允许排一个日期' in ''.join(fail[0]['errs']),
+          (ok, upd, fail, count()))
     r1c = rec('A-001', '张三', proj='P9', pdate='2026-12-25', adate='')
     ok, upd, syn, fail, urows = plan.bulk_insert(c, [r1c], 'tester')
-    check('同管段同工程师不同日期→新增不覆盖', (ok, upd, len(fail), count()) == (1, 0, 0, 3), (ok, upd, fail, count()))
+    check('跨周期不同日期→新增不覆盖', (ok, upd, len(fail), count()) == (1, 0, 0, 3), (ok, upd, fail, count()))
 
-    # 4) 同批次内同键（同日期）重复 → 第二条报错；同批次不同日期 → 全部入库
+    # 4) 同批次内同周期重复（同日期或不同日期）→ 后行报错；跨周期不同日期 → 全部入库
     d1 = rec('B-001', '王五', pdate='2026-12-20')
     d2 = rec('B-001', '王五', pdate='2026-12-20', proj='P2')
-    d3 = rec('B-001', '王五', pdate='2026-12-28')
-    ok, upd, syn, fail, urows = plan.bulk_insert(c, [d1, d2, d3], 'tester')
-    check('同批次同日期重复报错', len(fail) == 1 and '重复' in ''.join(fail[0]['errs']), fail)
-    check('同批次不同日期放行(入2条)', ok + upd == 2 and count() == 5, (ok, upd, count()))
+    d2b = rec('B-001', '王五', pdate='2026-12-23', proj='P2')  # 与 d1 同周期 12-18~12-24
+    d3 = rec('B-001', '王五', pdate='2026-12-28')  # 下一周期 12-25~12-31
+    ok, upd, syn, fail, urows = plan.bulk_insert(c, [d1, d2, d2b, d3], 'tester')
+    check('同批次同周期重复(同日+异日)均报错',
+          len(fail) == 2 and all('重复' in ''.join(f['errs']) for f in fail), fail)
+    check('同批次跨周期放行(入2条)', ok + upd == 2 and count() == 5, (ok, upd, count()))
 
     # 5) 同管段号不同工程师 → 各自成行
     ok, upd, syn, fail, urows = plan.bulk_insert(c, [rec('C-001', '赵六'), rec('C-001', '孙七')], 'tester')
@@ -83,12 +91,18 @@ def main():
     rep = exc.build_report(['项目号', '管段号', '主管'], [['P9', 'A-001', '张三']], [], [1])
     check('报告标记导入更新', rep['rows'][0][-1] == '导入更新', rep['rows'])
 
-    # 7) 单条新建同样查重：同键（同日期）再建必须报错；不同日期或不同工程师放行
+    # 7) 单条新建查重：同周期同日期/不同日期均被拒；跨周期或不同工程师放行
     before = count()
     _, errs, act = plan.create_item(c, rec('A-001', '张三', pdate='2026-12-20'), 'tester')
     check('单条新建同键同日期被拒', bool(errs) and '已存在' in ''.join(errs) and count() == before, errs)
-    _, errs_diff_date, _ = plan.create_item(c, rec('A-001', '张三', pdate='2026-12-29'), 'tester')
-    check('单条新建同管段同工程师不同日期放行', not errs_diff_date and count() == before + 1, errs_diff_date)
+    # 2026-12-29 与已有的 2026-12-25 同属 12-25~12-31 周期，必须被拒
+    _, errs_same_cyc, _ = plan.create_item(c, rec('A-001', '张三', pdate='2026-12-29'), 'tester')
+    check('单条新建同周期不同日期被拒',
+          bool(errs_same_cyc) and '同一周期仅允许排一个日期' in ''.join(errs_same_cyc) and count() == before,
+          errs_same_cyc)
+    # 2027-01-02 属于新周期 2027-01-01~2027-01-07，放行
+    _, errs_diff_cyc, _ = plan.create_item(c, rec('A-001', '张三', pdate='2027-01-02'), 'tester')
+    check('单条新建跨周期放行', not errs_diff_cyc and count() == before + 1, errs_diff_cyc)
     # 同管段号不同工程师仍可新建
     _, errs2, _ = plan.create_item(c, rec('A-001', '新主管'), 'tester')
     check('单条新建不同工程师放行', not errs2 and count() == before + 2, errs2)
@@ -98,16 +112,18 @@ def main():
                     ('A-002', '李四')).fetchone()[0]
     _, errs3, _ = plan.update_item(c, pid, {'管段号': 'A-001', '主管': '张三', '计划完成日期': '2026-12-20'}, 'tester')
     check('编辑改成他人键被拒', bool(errs3) and '已存在' in ''.join(errs3), errs3)
+    _, errs3b, _ = plan.update_item(c, pid, {'管段号': 'A-001', '主管': '张三', '计划完成日期': '2026-12-21'}, 'tester')
+    check('编辑改成他人同周期不同日期被拒', bool(errs3b) and '同一周期仅允许排一个日期' in ''.join(errs3b), errs3b)
     _, errs4, _ = plan.update_item(c, pid, {'管段号': 'A-002', '主管': '李四',
-                                            '项目号': 'P1'}, 'tester')
-    check('编辑保持自身键不误报', not errs4, errs4)
+                                            '项目号': 'P1', '计划完成日期': '2026-12-22'}, 'tester')
+    check('编辑自身同周期改期不误报', not errs4, errs4)
     check('被拒的编辑未落库', c.execute('SELECT supervisor FROM plan_items WHERE id=?',
                                        (pid,)).fetchone()[0] == '李四')
 
     # 9) 分类校验的边界：只改其他列不该被存量异常组合拦；改到分类时按合并后的组合判规范
     pid2 = c.execute("SELECT id FROM plan_items WHERE pipe_no='A-001' AND supervisor='张三'"
                      ).fetchone()[0]
-    _, e9, _ = plan.update_item(c, pid2, {'计划完成日期': '2027-01-05'}, 'tester')
+    _, e9, _ = plan.update_item(c, pid2, {'计划完成日期': '2027-01-10'}, 'tester')
     check('只改日期不触发「异常三项齐全」', not e9, e9)
     exc.set_rules(c, [('料', '缺管材'), ('人', '待图纸升版')])
     _, e9b, _ = plan.update_item(c, pid2, {'异常大类': '料', '异常小类': '缺管材',
