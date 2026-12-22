@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS weekly_plan_items(
  importer TEXT DEFAULT '',
  imported_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_wp_key ON weekly_plan_items(project_no, pipe_no, task_item, owner);
+CREATE INDEX IF NOT EXISTS idx_wp_key_cyc ON weekly_plan_items(project_no, pipe_no, task_item, owner, week_start);
 CREATE INDEX IF NOT EXISTS idx_wp_pipe ON weekly_plan_items(project_no, pipe_no);
 CREATE INDEX IF NOT EXISTS idx_wp_cycle ON weekly_plan_items(plan_date, owner);
 CREATE TABLE IF NOT EXISTS weekly_audit_logs(
@@ -234,10 +235,17 @@ def sync_to_exception(c, plan_row, who, touched=None):
     rules, rule_on = exc.get_rules(c)
     ts = now()
 
-    # 按定位键 (管段号, 主管) 匹配同站异常记录
+    # 优先匹配本计划行已绑定的异常；未绑定时仅匹配未关闭的同 (管段号, 主管) 异常，避免跨周期撞到历史已关闭异常
+    bound_eid = plan_row.get('exc_id')
     hit = c.execute(
-        'SELECT id, cat1, cat2, descr, done_date FROM exceptions WHERE pipe_no=? AND solver=?',
-        (pipe_no, solver)).fetchone()
+        'SELECT id, cat1, cat2, descr, done_date FROM exceptions WHERE id=? AND pipe_no=? AND solver=?',
+        (bound_eid, pipe_no, solver)).fetchone() if bound_eid else None
+    if not hit:
+        hit = c.execute(
+            "SELECT id, cat1, cat2, descr, done_date FROM exceptions "
+            "WHERE pipe_no=? AND solver=? AND COALESCE(done_date, '') = '' "
+            "ORDER BY id DESC LIMIT 1",
+            (pipe_no, solver)).fetchone()
     if hit:
         eid, cur_c1, cur_c2, cur_ds, cur_done = hit[0], norm(hit[1]), norm(hit[2]), norm(hit[3]), norm(hit[4])
         patch = {}
@@ -708,7 +716,7 @@ def build_weekly_template_xlsx(c=None):
         ['日期格式', '开料日期、外场需求日期、计划完成时间支持 YYYY-MM-DD 或 Excel 日期格式'],
         ['优先级', '位于「备注」列之后：仅需对重点推进管段填写「高」，普通管段留空即可'],
         ['重点看板', '标记为「高」优先级的管段会自动进入计划看板「高优先级重点推进看板」，实时跟踪分解、异常阻塞与完工状态'],
-        ['去重更新', '同一「项目号 + 管段号 + 任务项 + 责任人」重复导入会自动更新该行字段（含优先级变更）'],
+        ['去重更新', '同一周期（周五~下周四）内同一「项目号 + 管段号 + 任务项 + 责任人」重复导入会自动更新该行字段（含优先级变更）；跨周期滚入自动保留各自周期记录'],
     ]
     if c is not None:
         proj_rules, proj_on = exc.get_project_rules(c)
@@ -814,7 +822,7 @@ def parse_weekly_xlsx(data):
 
 
 def import_weekly_items(c, recs, who='', actor=None):
-    """幂等导入周计划（按 project_no + pipe_no + task_item + owner 更新或新增）。
+    """幂等导入周计划（按 project_no + pipe_no + task_item + owner + week_start 同周期更新或跨周期新增）。
     上一周期过了周五 24:00 后锁定，非管理员不可新增或覆盖锁定周期内的数据。"""
     restricted, _ = exc._actor_info(actor)
     added, updated, fail = 0, 0, []
@@ -849,8 +857,9 @@ def import_weekly_items(c, recs, who='', actor=None):
         if wt is None:
             missing_weight += 1
         hit = c.execute(
-            'SELECT id, plan_date FROM weekly_plan_items WHERE project_no=? AND pipe_no=? AND task_item=? AND owner=?',
-            (pno, pipe, task_item, owner),
+            'SELECT id, plan_date FROM weekly_plan_items '
+            'WHERE project_no=? AND pipe_no=? AND task_item=? AND owner=? AND week_start=?',
+            (pno, pipe, task_item, owner, ws),
         ).fetchone()
         if restricted:
             if is_date_locked(pdate):
@@ -1330,16 +1339,17 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
             'descr': norm(dsc),
         })
 
-    # 未关闭异常映射：by id & by (pipe_no, solver) & by pipe_no
+    # 未关闭异常映射：by id & by (pipe_no, solver) & by (project_no, pipe_no)
     exc_by_id = {}
     exc_by_pipe_owner = {}
-    exc_by_pipe = {}
-    for eid, epipe, esolver, ecat1, ecat2, edescr, edue, estatus in c.execute(
-        "SELECT id, pipe_no, solver, cat1, cat2, descr, due_date, status "
+    exc_by_proj_pipe = {}
+    for eid, eproj, epipe, esolver, ecat1, ecat2, edescr, edue, estatus in c.execute(
+        "SELECT id, project, pipe_no, solver, cat1, cat2, descr, due_date, status "
         "FROM exceptions WHERE COALESCE(status,'') != '已关闭' ORDER BY id DESC"
     ).fetchall():
         info = {
             'id': eid,
+            'project': norm(eproj),
             'pipe_no': norm(epipe),
             'solver': norm(esolver),
             'cat1': norm(ecat1),
@@ -1350,7 +1360,7 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
         }
         exc_by_id[eid] = info
         exc_by_pipe_owner.setdefault((info['pipe_no'], info['solver']), []).append(info)
-        exc_by_pipe.setdefault(info['pipe_no'], []).append(info)
+        exc_by_proj_pipe.setdefault((info['project'], info['pipe_no']), []).append(info)
 
     items = []
     by_owner = {}
@@ -1387,7 +1397,7 @@ def get_weekly_priority_board(c, cycle='current', project='', owner='', ref_date
         for e in exc_by_pipe_owner.get((pipe, ow), []):
             open_excs[e['id']] = e
         if not open_excs:
-            for e in exc_by_pipe.get(pipe, []):
+            for e in exc_by_proj_pipe.get((norm(pno), pipe), []):
                 open_excs[e['id']] = e
         exc_list = list(open_excs.values())
         has_blocker = bool(exc_list) and not completed

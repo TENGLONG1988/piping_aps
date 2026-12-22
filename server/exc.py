@@ -430,7 +430,7 @@ def make_xlsx(sheets):
         wb.append('<sheet name="%s" sheetId="%d" r:id="rId%d"/>' % (escape(name), i + 1, i + 1))
     wb.append('</sheets></workbook>')
     rels = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">']
+            '<Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">']
     for i in range(len(sheets)):
         rels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>' % (i + 1, i + 1))
     rels.append('<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' % (len(sheets) + 1))
@@ -453,7 +453,7 @@ def make_xlsx(sheets):
               '<xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1"/></cellXfs>'
               '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
     root_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                 '<Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
                  '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
                  '</Relationships>')
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
@@ -580,15 +580,27 @@ def sync_to_plan(c, exc_row, touched=None):
     eid = exc_row.get('id')
     if not (pipe_no and solver):
         return 0
+    # 仅回写最新/未完工的一条绑定计划，避免历史周期同 exc_id 记录被连带污染
     hits = c.execute(
-        'SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items WHERE exc_id=? ORDER BY plan_date DESC, id DESC',
+        "SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items "
+        "WHERE exc_id=? "
+        "ORDER BY CASE WHEN COALESCE(actual_date, '') = '' THEN 0 ELSE 1 END, plan_date DESC, id DESC LIMIT 1",
         (eid,)).fetchall() if eid is not None else []
     if not hits:
-        hits = c.execute(
-            "SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items "
-            "WHERE pipe_no=? AND supervisor=? "
-            "ORDER BY CASE WHEN COALESCE(actual_date, '') = '' THEN 0 ELSE 1 END, plan_date DESC, id DESC LIMIT 1",
-            (pipe_no, solver)).fetchall()
+        if touched is None:
+            # 新建异常首次绑定时，只挂接尚未完工且未绑定其他异常的最新计划行，不污染历史已完工记录
+            hits = c.execute(
+                "SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items "
+                "WHERE pipe_no=? AND supervisor=? AND COALESCE(actual_date, '') = '' "
+                "AND (exc_id IS NULL OR exc_id=?) "
+                "ORDER BY plan_date DESC, id DESC LIMIT 1",
+                (pipe_no, solver, eid)).fetchall()
+        else:
+            hits = c.execute(
+                "SELECT id, actual_date, cat1, cat2, descr, exc_id FROM plan_items "
+                "WHERE pipe_no=? AND supervisor=? AND (exc_id IS NULL OR exc_id=?) "
+                "ORDER BY CASE WHEN COALESCE(actual_date, '') = '' THEN 0 ELSE 1 END, plan_date DESC, id DESC LIMIT 1",
+                (pipe_no, solver, eid)).fetchall()
     if not hits:
         return 0
     done_date = date10(exc_row.get('done_date')) if norm(exc_row.get('done_date')) else ''
