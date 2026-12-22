@@ -711,7 +711,6 @@ const PLAN = (function () {
     $('planFocusList').querySelectorAll('[data-quick-done]').forEach(b => b.addEventListener('click', () => quickComplete([Number(b.dataset.quickDone)])));
     $('planFocusList').querySelectorAll('[data-jump-exc]').forEach(b => b.addEventListener('click', () => jumpToExc(b.dataset.jumpExc)));
     renderPriorityBoard();
-    renderWeeklyAudit();
   }
 
   function renderPriorityBoard() {
@@ -1100,55 +1099,6 @@ const PLAN = (function () {
     }));
   }
 
-  function renderWeeklyAudit() {
-    const cardsEl = $('planAuditCards');
-    const subEl = $('planAuditCycleSub');
-    const metaEl = $('planAuditMeta');
-    if (!cardsEl) return;
-    const a = ST.audit;
-    if (!a || !a.has_weekly_data) {
-      if (subEl) subEl.textContent = '周期：上周五 ~ 本周四 · 每周四 07:00 自动校验工程师日计划是否遗漏 · 点击卡片下钻周计划明细';
-      if (metaEl) metaEl.textContent = '尚未导入周计划';
-      cardsEl.innerHTML = '<div class="empty">暂未导入周滚动计划，请前往「<a href="javascript:void(0)" id="planGotoWeeklyEmpty" style="color:var(--blue);font-weight:600">周计划明细</a>」导入 Excel 后自动校验分解覆盖率。</div>';
-      const lnk = $('planGotoWeeklyEmpty');
-      if (lnk) lnk.addEventListener('click', () => switchView('weekly'));
-      return;
-    }
-    const trigLabel = a.trigger_type === 'scheduled' ? '周四07:00自动留痕' : (a.trigger_type === 'import' ? '导入留痕' : (a.trigger_type === 'manual' ? '手动留痕' : '实时比对'));
-    const cycKey = (a.cycle_start && a.cycle_end) ? (a.cycle_start + '~' + a.cycle_end) : 'current';
-    if (subEl) subEl.textContent = '周期：' + a.cycle_start + '（上周五）~ ' + a.cycle_end + '（本周四）· 每周四 07:00 自动校验 · 点击工程师卡片下钻周计划明细（遗漏筛选）';
-    if (metaEl) {
-      const missCnt = a.total_missing || 0;
-      metaEl.innerHTML = '实时口径：' + esc((a.checked_at || '').slice(5, 16)) + '（' + esc(trigLabel) + '）· 总漏分解 ' +
-        (missCnt > 0
-          ? '<a href="javascript:void(0)" id="planAuditAllMissLink" style="color:var(--red);font-weight:600;text-decoration:underline">' + missCnt + ' / ' + (a.total_weekly || 0) + '</a>'
-          : (missCnt + ' / ' + (a.total_weekly || 0)));
-      const allLink = $('planAuditAllMissLink');
-      if (allLink) allLink.addEventListener('click', () => openWeekly({ owner: '', status: 'missing', cycle: cycKey }));
-    }
-    const sups = a.supervisors || [];
-    if (!sups.length) {
-      cardsEl.innerHTML = '<div class="empty">本周期（' + esc(a.cycle_start) + ' ~ ' + esc(a.cycle_end) + '）周计划暂无任务项（库中已导入周计划共 ' + (a.weekly_total_all || 0) + ' 条）。</div>';
-      return;
-    }
-    cardsEl.innerHTML = sups.map(s =>
-      '<div class="plan-audit-card ' + (s.missing_count > 0 ? 'has-miss' : 'all-ok') + '" data-audit-sup="' + esc(s.supervisor) + '" data-audit-miss="' + (s.missing_count || 0) + '" title="点击下钻「周计划明细」查看' + (s.missing_count > 0 ? '遗漏项' : '全部任务') + '">' +
-        '<div class="plan-audit-top">' +
-          '<span class="plan-audit-name"><span class="dm-avatar">' + esc(s.supervisor.slice(0, 1)) + '</span>' + esc(s.supervisor) + '</span>' +
-          (s.missing_count > 0
-            ? '<span class="plan-status err">漏分解 ' + s.missing_count + '</span>'
-            : '<span class="plan-status ok">全部分解</span>') +
-        '</div>' +
-        '<div class="plan-audit-nums"><span>周计划 ' + s.weekly_count + '</span><span>已分解 ' + s.decomposed_count + '</span><span>' + s.rate + '%</span></div>' +
-      '</div>'
-    ).join('');
-    cardsEl.querySelectorAll('[data-audit-sup]').forEach(el => el.addEventListener('click', () => {
-      const ow = el.dataset.auditSup;
-      const mc = Number(el.dataset.auditMiss) || 0;
-      openWeekly({ owner: ow, status: mc > 0 ? 'missing' : 'all', cycle: cycKey });
-    }));
-  }
-
   /* ---------- 周计划明细（导入入口 + 周期/工程师/遗漏筛选） ---------- */
   function openWeekly(opts) {
     const o = opts || {};
@@ -1437,7 +1387,6 @@ const PLAN = (function () {
         EXC.closeModal();
         await Promise.all([loadWeeklyRows(), loadWeeklyAudit(), loadPriorityBoard()]);
         renderWeeklyGrid();
-        renderWeeklyAudit();
         renderPriorityBoard();
         toast('已删除 ' + (res.deleted || 0) + ' 条周计划明细');
       } catch (e) {
@@ -1446,20 +1395,6 @@ const PLAN = (function () {
       }
     };
     $('excMask').classList.add('active');
-  }
-
-  async function runWeeklyAuditNow() {
-    if (!ST.cloud) { toast('本地演示模式不支持校验', true); return; }
-    try {
-      ST.audit = await api('weekly_audit/run', {});
-      ST.audit.has_weekly_data = (ST.audit.total_weekly || 0) > 0 || (ST.audit.weekly_total_all || 0) > 0;
-      renderWeeklyAudit();
-      if (ST.view === 'weekly') {
-        await loadWeeklyRows();
-        renderWeeklyGrid();
-      }
-      toast('校验完成（' + ST.audit.cycle_start + ' ~ ' + ST.audit.cycle_end + '）：共遗漏 ' + (ST.audit.total_missing || 0) + ' 条');
-    } catch (e) { toast('校验失败：' + e.message, true); }
   }
 
   /* ---------- 日计划明细（类 Excel 高效交互 + 异常规范级联 + 自动转异常明细） ---------- */
