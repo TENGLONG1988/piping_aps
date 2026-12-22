@@ -212,6 +212,43 @@ def test_weekly_rollover_preserves_history_and_project_scoped_exc():
     assert len(board['items']) == 1
     assert board['items'][0]['has_blocker'] is False, board['items'][0]
     assert board['items'][0]['open_exc_count'] == 0
+    dm = board['daily_matrix']
+    assert dm['grand']['total'] == 1 and dm['grand']['scheduled_total'] == 1
+    assert dm['rows'][0]['scheduled_total'] == sum(ct['total'] for ct in dm['col_totals'].values())
+
+
+
+
+def test_non_iso_date_format_decomposition_match():
+    """历史存量或外部导入若存在 YYYY/M/D 或带时间戳的 plan_date，周期内分解校验仍应正确识别。"""
+    c = make_db()
+    admin = {'role': 'admin', 'name': '管理员'}
+    # 本周期 2026-12-18 ~ 2026-12-24
+    plan.import_weekly_items(c, [
+        {'project_no': 'F502HULL', 'pipe_no': 'FMT-01', 'task_item': '下料-组对',
+         'owner': '示例主管A', 'plan_date': '2026-12-22', 'priority': '高'},
+        {'project_no': 'F502HULL', 'pipe_no': 'FMT-02', 'task_item': '下料-组对',
+         'owner': '示例主管A', 'plan_date': '2026-12-24', 'priority': '高'},
+    ], who='管理员', actor=admin)
+    # 模拟历史非标准格式写入 plan_items：斜杠格式 & 带时间后缀（且落在周期最后一天）
+    c.execute(
+        "INSERT INTO plan_items(project_no, pipe_no, plan_date, actual_date, supervisor, creator, created_at, updated_at) "
+        "VALUES('F502HULL', 'FMT-01', '2026/12/21', '', '示例主管A', '测试', '2026-12-20 08:00:00', '2026-12-20 08:00:00')"
+    )
+    c.execute(
+        "INSERT INTO plan_items(project_no, pipe_no, plan_date, actual_date, supervisor, creator, created_at, updated_at) "
+        "VALUES('F502HULL', 'FMT-02', '2026-12-24 00:00:00', '', '示例主管A', '测试', '2026-12-20 08:00:00', '2026-12-20 08:00:00')"
+    )
+    c.commit()
+
+    aud = plan.get_weekly_audit(c, ref_date=date(2026, 12, 22))
+    assert aud['total_weekly'] == 2 and aud['total_decomposed'] == 2 and aud['total_missing'] == 0, aud
+
+    wl = plan.list_weekly_items(c, cycle='current', ref_date=date(2026, 12, 22))
+    assert wl['total'] == 2 and wl['decomposed_count'] == 2 and wl['missing_count'] == 0, wl
+
+    pb = plan.get_weekly_priority_board(c, cycle='current', ref_date=date(2026, 12, 22))
+    assert pb['summary']['total'] == 2 and pb['summary']['undecomposed'] == 0, pb['summary']
 
 
 if __name__ == '__main__':
@@ -220,4 +257,5 @@ if __name__ == '__main__':
     test_weekly_import_serial_date_audit_and_qty_match()
     test_cross_cycle_decomposition_isolated()
     test_weekly_rollover_preserves_history_and_project_scoped_exc()
+    test_non_iso_date_format_decomposition_match()
     print('ALL WEEKLY PLAN & MATRIX TESTS PASSED')
