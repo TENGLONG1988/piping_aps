@@ -196,6 +196,21 @@ def main():
         assert len(d2['front']['missing_weekly']) == 0
         assert d2['exec']['kpi']['week_plan_total'] == 4 and d2['exec']['kpi']['week_plan_done'] == 3, d2['exec']['kpi']
         print('PASS 4. 基层漏项一键补入与待办闭环实时同步')
+
+        # 7. 校验分车间视图下 weekly_audit 的 total_weekly / total_decomposed / overall_rate 同步按车间重算
+        import server.home as srv_home
+        c_ws = srv_app.db()
+        try:
+            ov_ws = srv_home.build_overview(
+                c_ws, ref_date='2026-12-16',
+                workshop_id='ws_test', workshop_name='测试车间',
+                workshop_members=['示例主管A'],
+            )
+            wa = ov_ws['mid']['weekly_audit']
+            assert wa['total_weekly'] == 2 and wa['total_decomposed'] == 2 and wa['total_missing'] == 0 and wa['overall_rate'] == 100.0, wa
+            print('PASS 5. 分车间视图 weekly_audit 总数/已分解/分解率同步隔离准确')
+        finally:
+            c_ws.close()
         print('ALL HOME DASHBOARD TESTS PASSED!')
     finally:
         if httpd:

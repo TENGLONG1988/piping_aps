@@ -254,9 +254,15 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
             s for s in (weekly_audit.get('supervisors') or [])
             if (s.get('supervisor') or '').strip() in ws_set
         ]
+        ws_tot_w = sum(int(s.get('weekly_count') or 0) for s in ws_sups)
+        ws_tot_d = sum(int(s.get('decomposed_count') or 0) for s in ws_sups)
+        ws_tot_m = sum(int(s.get('missing_count') or 0) for s in ws_sups)
         weekly_audit = dict(weekly_audit)
         weekly_audit['supervisors'] = ws_sups
-        weekly_audit['total_missing'] = sum(len(s.get('missing_items') or []) for s in ws_sups)
+        weekly_audit['total_weekly'] = ws_tot_w
+        weekly_audit['total_decomposed'] = ws_tot_d
+        weekly_audit['total_missing'] = ws_tot_m
+        weekly_audit['overall_rate'] = round(ws_tot_d / ws_tot_w * 100, 1) if ws_tot_w else 100.0
 
     cutting = _cutting_summary(c, batch=batch, workshop_id=workshop_id, workshop_name=workshop_name)
 

@@ -155,5 +155,24 @@ check('异常关闭仅回写绑定/最新日计划，不污染历史日期行',
       rows_multi[p_new['id']]['actual_date'] == '2026-12-11' and rows_multi[p_old['id']]['actual_date'] == '',
       rows_multi)
 
+# 12. 跨周期新异常不撞历史已关闭异常：上周异常已关闭后，本周滚入新日计划填异常应新建异常，且不污染上周日计划
+p_w1, e_w1, act_w1 = plan.create_item(c, {
+    '项目号': 'F504', '管段号': 'ROLL-EXC-01', '计划完成日期': '2026-12-12', '主管': '周工',
+    '异常大类': '料', '异常小类': '缺料', '异常描述': '上周缺料'
+}, '测试员')
+exc.close_rows(c, [p_w1['exc_id']], '周工', done_date='2026-12-13')
+c.commit()
+p_w2, e_w2, act_w2 = plan.create_item(c, {
+    '项目号': 'F504', '管段号': 'ROLL-EXC-01', '计划完成日期': '2026-12-20', '主管': '周工',
+    '异常大类': '人', '异常小类': '焊工不足', '异常描述': '本周缺焊工'
+}, '测试员')
+old_exc = [r for r in exc.all_rows(c) if r['id'] == p_w1['exc_id']][0]
+new_exc = [r for r in exc.all_rows(c) if r['id'] == p_w2['exc_id']][0]
+check('跨周期新日计划填异常不覆写上周已关闭异常，自动新建本周异常',
+      p_w2 and not e_w2 and act_w2 == 'created' and p_w2['exc_id'] != p_w1['exc_id']
+      and old_exc['descr'] == '上周缺料' and old_exc['done_date'] == '2026-12-13'
+      and new_exc['descr'] == '本周缺焊工' and new_exc['done_date'] == '',
+      (p_w1, p_w2, old_exc, new_exc))
+
 print(f'RESULT {"OK" if fail == 0 else "FAIL"} {ok}/{ok + fail}')
 sys.exit(1 if fail else 0)

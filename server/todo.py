@@ -286,12 +286,26 @@ def batch(c, user, action, items, value, today=None):
                            'error': '只能处理自己的待办（%s是「%s」）'
                                         % ('工程师', own or '空')})
             continue
+        plan_base = None
+        if kind == 'plan':
+            r_pb = c.execute('SELECT ' + plan.SEL + ' FROM plan_items WHERE id=?', (rid,)).fetchone()
+            plan_base = plan.row_to_dict(r_pb) if r_pb else None
         try:
             if action == 'complete':
+                if kind == 'plan' and plan_base:
+                    deny = plan.plan_update_guard(user, plan_base, {'实际完成日期': value}, ref_date=today)
+                    if deny:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': deny})
+                        continue
                 (closed_exc if kind == 'exc' else closed_plan).append(rid)
                 ok += 1
                 continue
             if action == 'delete':
+                if kind == 'plan' and plan_base:
+                    deny = plan.plan_delete_lock_guard(user, [plan_base.get('plan_date')], ref_date=today)
+                    if deny:
+                        failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': deny})
+                        continue
                 (del_exc if kind == 'exc' else del_plan).append(rid)
                 ok += 1
                 continue
@@ -314,6 +328,11 @@ def batch(c, user, action, items, value, today=None):
                         continue
                     exc.update_row(c, rid, {col: new_d}, me or '待办批量', batch_tag)
                 else:
+                    if plan_base:
+                        deny = plan.plan_update_guard(user, plan_base, {col: new_d}, ref_date=today)
+                        if deny:
+                            failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': deny})
+                            continue
                     row, perrs, _ = plan.update_item(c, rid, {col: new_d}, me or '待办批量',
                                                      allow_partial_exc=True)
                     if perrs:
@@ -334,6 +353,11 @@ def batch(c, user, action, items, value, today=None):
                         continue
                     exc.update_row(c, rid, patch, me or '待办批量', batch_tag)
                 else:
+                    if plan_base:
+                        deny = plan.plan_update_guard(user, plan_base, patch, ref_date=today)
+                        if deny:
+                            failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': deny})
+                            continue
                     row, perrs, _ = plan.update_item(c, rid, patch, me or '待办批量',
                                                      allow_partial_exc=True)
                     if perrs:
@@ -372,6 +396,11 @@ def batch(c, user, action, items, value, today=None):
                         continue
                     exc.update_row(c, rid, {col: value}, me or '待办批量', batch_tag)
                 else:
+                    if plan_base:
+                        deny = plan.plan_update_guard(user, plan_base, {col: value}, ref_date=today)
+                        if deny:
+                            failed.append({'kind': kind, 'id': rid, 'owner': own, 'error': deny})
+                            continue
                     row, perrs, _ = plan.update_item(c, rid, {col: value}, me or '待办批量',
                                                      allow_partial_exc=True)
                     if perrs:

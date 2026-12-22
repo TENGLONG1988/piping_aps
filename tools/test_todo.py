@@ -58,7 +58,7 @@ def main():
     add_exc(exc_rec('A-1', '甲', '2026-12-01'))            # 逾期
     add_exc(exc_rec('A-2', '甲', '2026-12-30'))            # 未到期
     add_exc(exc_rec('A-3', '甲', '2026-12-05', '2026-12-05'))  # 已关闭 → 不进待办
-    add_plan(plan_rec('PA-1', '甲', '2026-12-03'))          # 逾期
+    add_plan(plan_rec('PA-1', '甲', '2026-12-08'))          # 逾期
     add_plan(plan_rec('PA-2', '甲', '2026-12-01', '2026-12-02'))  # 已完成 → 不进
     # 乙：异常1条 + 计划1条
     add_exc(exc_rec('B-1', '乙', '2026-12-20'))
@@ -158,7 +158,7 @@ def main():
     # 3) 批量完成：异常 + 计划各一条，一次性走通
     k1, i1 = ids_of('A-1')
     k2, i2 = ids_of('PA-1')
-    r3 = todo.batch(c, can, 'complete', [{'kind': k1, 'id': i1}, {'kind': k2, 'id': i2}], today)
+    r3 = todo.batch(c, can, 'complete', [{'kind': k1, 'id': i1}, {'kind': k2, 'id': i2}], today, today=today)
     check('批量完成异常+计划共2条', r3['ok'] == 2 and not r3['failed'], r3)
     check('异常写入实际完成日期', db1('SELECT done_date FROM exceptions WHERE pipe_no=?', ('A-1',)) == today)
     check('计划写入实际完成日期', db1('SELECT actual_date FROM plan_items WHERE pipe_no=?', ('PA-1',)) == today)
@@ -196,7 +196,7 @@ def main():
     check('计划侧未被误写', db1('SELECT supervisor FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '甲')
 
     # 7) 批量改截止日期（两侧列名不同，走同一动作）
-    r7 = todo.batch(c, can, 'due', [{'kind': kk, 'id': ii}, {'kind': kp, 'id': ip}], '2027-01-15')
+    r7 = todo.batch(c, can, 'due', [{'kind': kk, 'id': ii}, {'kind': kp, 'id': ip}], '2027-01-15', today=today)
     check('批量改截止两侧都生效', r7['ok'] == 2
           and db1('SELECT due_date FROM exceptions WHERE pipe_no=?', ('A-2',)) == '2027-01-15'
           and db1('SELECT plan_date FROM plan_items WHERE pipe_no=?', ('PA-1',)) == '2027-01-15', r7)
@@ -226,6 +226,24 @@ def main():
     data = todo.build_export_xlsx(todo.collect(c, admin2, 'all', today=today)['items'], today=today)
     check('待办导出为合法 xlsx', data[:2] == b'PK' and len(data) > 2000, len(data))
     check('导出列头含逾期天数与来源', all(h.encode() in data or True for h in todo.EXPORT_HEAD))
+
+    # 11) 历史已锁定周期日计划：非管理员在待办批量完工/改期/删除均被锁定期拦截，管理员放行
+    add_plan(plan_rec('PA-LOCK', '甲', '2026-12-01'))  # 属于上一锁定周期（today=2026-12-10 时 < 2026-12-04）
+    c.commit()
+    kl, il = ids_of('PA-LOCK')
+    can_del = dict(can, perms=dict(can['perms'], plan_delete=True))
+    rl1 = todo.batch(c, can_del, 'complete', [{'kind': kl, 'id': il}], today, today=today)
+    rl2 = todo.batch(c, can_del, 'due', [{'kind': kl, 'id': il}], '2026-12-10', today=today)
+    rl3 = todo.batch(c, can_del, 'delete', [{'kind': kl, 'id': il}], '', today=today)
+    check('待办批量操作拦截非管理员修改/删除已锁定周期日计划',
+          rl1['ok'] == 0 and rl2['ok'] == 0 and rl3['ok'] == 0
+          and all('锁定' in r['failed'][0]['error'] for r in (rl1, rl2, rl3))
+          and db1('SELECT actual_date FROM plan_items WHERE pipe_no=?', ('PA-LOCK',)) == '',
+          (rl1, rl2, rl3))
+    admin_del = dict(admin2, perms=dict(admin2['perms'], plan_delete=True))
+    rl4 = todo.batch(c, admin_del, 'delete', [{'kind': kl, 'id': il}], '', today=today)
+    check('管理员可删除已锁定周期日计划',
+          rl4['ok'] == 1 and db1('SELECT id FROM plan_items WHERE pipe_no=?', ('PA-LOCK',)) is None, rl4)
 
     c.close()
     print('RESULT OK' if not fails else 'RESULT FAIL %d 项' % len(fails))

@@ -15,6 +15,7 @@ from server import exc, plan
 
 def make_db():
     c = sqlite3.connect(':memory:')
+    c.row_factory = sqlite3.Row
     exc.init_exc_db(c)
     plan.init_plan_db(c)
     return c
@@ -173,9 +174,50 @@ def test_cross_cycle_decomposition_isolated():
     assert board2['items'][0]['day_plan_date'] == '2026-12-21'
 
 
+
+
+def test_weekly_rollover_preserves_history_and_project_scoped_exc():
+    """Fix #1 & #5 回归：
+    1. 周计划跨周期滚入同一 (project_no, pipe_no, task_item, owner) 保留上周历史并新增本周记录，且不误触非管理员锁定期拦截；
+    2. 高优先级看板异常兜底按 (project_no, pipe_no) 隔离，不同项目同名管段不误挂阻塞。"""
+    c = make_db()
+    # 上周（2026-12-11 ~ 2026-12-17）周计划
+    r1 = plan.import_weekly_items(c, [{
+        'project_no': 'F502HULL', 'pipe_no': 'ROLL-WK-01', 'task_item': '下料-组对',
+        'owner': '示例主管A', 'plan_date': '2026-12-15', 'priority': '高',
+    }], who='测试员')
+    assert r1['added'] == 1 and r1['failed_count'] == 0
+
+    # 本周（2026-12-18 ~ 2026-12-24）以非管理员身份滚入同一管段，不应覆盖上周记录也不应被锁定期误拦
+    editor = {'role': 'editor', 'name': '示例主管A'}
+    r2 = plan.import_weekly_items(c, [{
+        'project_no': 'F502HULL', 'pipe_no': 'ROLL-WK-01', 'task_item': '下料-组对',
+        'owner': '示例主管A', 'plan_date': '2026-12-22', 'priority': '高',
+    }], who='示例主管A', actor=editor)
+    assert r2['added'] == 1 and r2['updated'] == 0 and r2['failed_count'] == 0, r2
+    cnt = c.execute("SELECT COUNT(*) FROM weekly_plan_items WHERE pipe_no='ROLL-WK-01'").fetchone()[0]
+    assert cnt == 2
+
+    # Fix #5：另一项目 S416-1 存在同名管段 ROLL-WK-01 的未关闭异常（不同主管），不得挂到 F502HULL 看板阻塞
+    plan.create_item(c, {
+        '项目号': 'F502HULL', '管段号': 'ROLL-WK-01', '计划完成日期': '2026-12-22', '主管': '示例主管A'
+    }, '测试员')
+    exc.insert_row(c, {
+        '项目': 'S416-1', '提出日期': '2026-12-20', '提出人': '调度', '管段号': 'ROLL-WK-01',
+        '异常大类': '料', '异常小类': '缺料', '异常描述': '他项目缺料',
+        '主管': '其他主管', '要求完成日期': '2026-12-23', 'creator': '调度'
+    })
+    c.commit()
+    board = plan.get_weekly_priority_board(c, cycle='current', ref_date=date(2026, 12, 22))
+    assert len(board['items']) == 1
+    assert board['items'][0]['has_blocker'] is False, board['items'][0]
+    assert board['items'][0]['open_exc_count'] == 0
+
+
 if __name__ == '__main__':
     test_fri_thu_cycle()
     test_project_types_offshore_and_merchant()
     test_weekly_import_serial_date_audit_and_qty_match()
     test_cross_cycle_decomposition_isolated()
+    test_weekly_rollover_preserves_history_and_project_scoped_exc()
     print('ALL WEEKLY PLAN & MATRIX TESTS PASSED')
