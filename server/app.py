@@ -1907,8 +1907,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_xlsx(plan.build_weekly_export_xlsx(data['rows']), fname)
         if p == '/api/plan/weekly_audit':
             ref_d = (q.get('date') or [''])[0] or None
-            ck = ('/api/plan/weekly_audit', ref_d, _db_cache_token(c))
-            return self.send_cached_json(ck, lambda: {'ok': True, **plan.get_weekly_audit(c, ref_date=ref_d)})
+            cyc = (q.get('cycle') or [''])[0].strip() or None
+            ck = ('/api/plan/weekly_audit', ref_d, cyc, _db_cache_token(c))
+            return self.send_cached_json(ck, lambda: {'ok': True, **plan.get_weekly_audit(c, ref_date=ref_d, cycle=cyc)})
         if p == '/api/plan/list':
             kw = (q.get('q') or [''])[0]
             pg = (q.get('page') or [''])[0].strip()
