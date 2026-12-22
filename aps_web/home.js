@@ -458,6 +458,13 @@
         '<span><i class="dot-prog"></i>今日/未来日计划</span>' +
         (isSingle ? '<span style="margin-left:auto;color:var(--ink-2)">双指标模式：上行管段数量 · 下行' + esc(m.unit) + '工程量</span>' : '') +
       '</div>';
+      const sumToneCol = (pct, hasPending) => hasPending
+        ? (pct >= 90 ? 'var(--green)' : 'var(--blue)')
+        : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
+      const colTot = {};
+      dates.forEach(d => { colTot[d] = { done: 0, total: 0, eDone: 0, eTot: 0 }; });
+      let gDone = 0, gTot = 0, gDueDone = 0, gDueTot = 0, gEDone = 0, gETot = 0;
+
       const thead = '<thead><tr><th class="dm-sticky-l">工程师</th>' + dates.map(d => {
         const isToday = d === meta.today;
         const wd = dayWeekday(d, meta.today);
@@ -465,14 +472,27 @@
           '<span class="dm-day-main">' + esc(d.slice(5)) + '</span>' +
           '<span class="dm-day-sub">' + esc(wd) + '</span>' +
         '</th>';
-      }).join('') + '</tr></thead>';
+      }).join('') + '<th class="dm-sticky-r">周期合计</th></tr></thead>';
       const tbody = '<tbody>' + sups.map(sup => {
+        let rDone = 0, rTot = 0, rDueDone = 0, rDueTot = 0, rEDone = 0, rETot = 0;
         const tds = dates.map(d => {
           const c = (cells[sup] && cells[sup][d]) || null;
           if (!c || !c.qty_total) {
             return '<td><span class="dm-empty">—</span></td>';
           }
           const isOngoing = Boolean(meta.today && d >= meta.today);
+          rDone += c.qty_done; rTot += c.qty_total;
+          colTot[d].done += c.qty_done; colTot[d].total += c.qty_total;
+          gDone += c.qty_done; gTot += c.qty_total;
+          if (!isOngoing) {
+            rDueDone += c.qty_done; rDueTot += c.qty_total;
+            gDueDone += c.qty_done; gDueTot += c.qty_total;
+          }
+          if (isSingle && c.eng_total > 0) {
+            rEDone += c.eng_done; rETot += c.eng_total;
+            colTot[d].eDone += c.eng_done; colTot[d].eTot += c.eng_total;
+            gEDone += c.eng_done; gETot += c.eng_total;
+          }
           const cls = cellCls(c.qty_rate, isOngoing);
           if (isSingle) {
             const engStr = c.eng_total > 0
@@ -493,9 +513,38 @@
             '<div class="dm-cell-bar"><i style="width:' + Math.min(100, c.qty_rate) + '%"></i></div>' +
           '</div></td>';
         }).join('');
-        return '<tr><td class="dm-sticky-l"><span class="dm-sup-btn" style="cursor:default"><span class="dm-avatar">' + esc(avatarChar(sup)) + '</span><span>' + esc(sup) + '</span></span></td>' + tds + '</tr>';
+        const rPct = rTot ? Math.round(rDone / rTot * 100) : null;
+        const rCol = rPct != null ? sumToneCol(rPct, rTot > rDueTot) : 'var(--ink-3)';
+        const rEngHtml = isSingle
+          ? ('<div class="dm-sum-eng">' + (rETot > 0 ? (fmtNum(rEDone, isShip ? 2 : 1) + '/' + fmtNum(rETot, isShip ? 2 : 1) + ' ' + esc(m.unit) + ' (' + Math.round(rEDone / rETot * 100) + '%)') : '—') + '</div>')
+          : '';
+        const sumTd = '<td class="dm-sticky-r">' + (rTot
+          ? ('<div class="dm-sum-main">' + rDone + ' / ' + rTot + ' <span style="color:' + rCol + '">(' + rPct + '%)</span></div>' + rEngHtml)
+          : '<span class="dm-empty">—</span>') + '</td>';
+        return '<tr><td class="dm-sticky-l"><span class="dm-sup-btn" style="cursor:default"><span class="dm-avatar">' + esc(avatarChar(sup)) + '</span><span>' + esc(sup) + '</span></span></td>' + tds + sumTd + '</tr>';
       }).join('') + '</tbody>';
-      matrixHtml = legendHtml + '<div class="dm-wrap"><table class="dm-table">' + thead + tbody + '</table></div>';
+      const gPct = gTot ? Math.round(gDone / gTot * 100) : null;
+      const gHasPending = gTot > gDueTot;
+      const gCol = gPct != null ? sumToneCol(gPct, gHasPending) : 'var(--ink-3)';
+      const gDuePct = gDueTot ? Math.round(gDueDone / gDueTot * 100) : null;
+      const tfoot = '<tfoot><tr><td class="dm-sticky-l">' + (isSingle ? esc(m.selected_project) + ' 合计' : '车间日合计') + '</td>' +
+        dates.map(d => {
+          const ct = colTot[d];
+          if (!ct || !ct.total) return '<td><span class="dm-empty">—</span></td>';
+          const pct = Math.round(ct.done / ct.total * 100);
+          const isOngoing = Boolean(meta.today && d >= meta.today);
+          const col = sumToneCol(pct, isOngoing);
+          const engHtml = isSingle
+            ? ('<div class="dm-sum-eng">' + (ct.eTot > 0 ? (fmtNum(ct.eDone, isShip ? 2 : 1) + '/' + fmtNum(ct.eTot, isShip ? 2 : 1) + esc(m.unit) + ' ' + Math.round(ct.eDone / ct.eTot * 100) + '%') : '—') + '</div>')
+            : '';
+          return '<td><div class="dm-sum-main">' + ct.done + '/' + ct.total + ' <span style="color:' + col + '">' + pct + '%</span></div>' + engHtml + '</td>';
+        }).join('') +
+        '<td class="dm-sticky-r"><div class="dm-sum-main">' + gDone + ' / ' + gTot +
+        (gPct != null ? ' <span style="color:' + gCol + '">(' + gPct + '%)</span>' : '') + '</div>' +
+        (isSingle && gETot > 0 ? ('<div class="dm-sum-eng">' + fmtNum(gEDone, isShip ? 2 : 1) + '/' + fmtNum(gETot, isShip ? 2 : 1) + ' ' + esc(m.unit) + ' (' + Math.round(gEDone / gETot * 100) + '%)</div>') : '') +
+        '<div class="dm-sum-sub">' + (gTot ? (gDueTot > 0 && gHasPending ? ('截至昨日 ' + gDueDone + '/' + gDueTot + ' (' + gDuePct + '%)') : ('周期达成 ' + gPct + '%')) : '周期无计划') + '</div></td>' +
+      '</tr></tfoot>';
+      matrixHtml = legendHtml + '<div class="dm-wrap"><table class="dm-table">' + thead + tbody + tfoot + '</table></div>';
     }
 
     const auditSups = audit.supervisors || [];
