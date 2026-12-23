@@ -327,9 +327,15 @@
             qtyCol = pctColor(p.due_rate);
           }
 
+          const wkDecR = p.weekly_decomp_rate;
           const missCol = (p.missing_weekly > 0 && auditPhase !== 'info')
-            ? (auditPhase === 'enforce' && p.missing_weekly >= 5 ? 'var(--red)' : 'var(--orange)')
+            ? (auditPhase === 'enforce' && wkDecR != null && wkDecR < 85 ? 'var(--red)' : ((wkDecR == null || wkDecR < 95) ? 'var(--orange)' : 'var(--ink-2)'))
             : 'var(--ink-2)';
+          const ovRate = Number(p.overdue_rate || 0);
+          const ovCol = p.overdue_exc > 0
+            ? (ovRate > 15 ? 'var(--red)' : (ovRate > 5 ? 'var(--orange)' : 'var(--ink-2)'))
+            : 'var(--ink-2)';
+          const ovText = p.overdue_exc > 0 ? (p.overdue_exc + ' (' + fmtNum(ovRate, 1) + '%)') : '0';
 
           return '<div class="home-proj-card risk-' + p.risk_level + '" data-drill-proj="' + esc(p.project_no) + '" title="点击下钻至该项目的车间调度矩阵">' +
             '<div class="home-proj-head">' +
@@ -345,7 +351,7 @@
               '<div class="home-bar"><i class="' + (isShip ? 'b-violet' : 'b-cyan') + '" style="width:' + (p.eng_rate != null ? Math.min(100, p.eng_rate) : 0) + '%"></i></div>' +
             '</div>' +
             '<div class="home-proj-foot">' +
-              '<span>超期异常 <strong style="color:' + (p.overdue_exc > 0 ? 'var(--red)' : 'var(--ink-2)') + '">' + p.overdue_exc + '</strong></span>' +
+              '<span>超期异常 <strong style="color:' + ovCol + '">' + ovText + '</strong></span>' +
               '<span>周计划待分解 <strong style="color:' + missCol + '">' + p.missing_weekly + '</strong></span>' +
             '</div>' +
           '</div>';
