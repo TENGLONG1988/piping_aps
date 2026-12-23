@@ -512,12 +512,299 @@ window.UI_PRO = (function () {
     }
   }
 
+
+  /* ---------- 5. Global Drill-Back Stack (Top-Right Prominent Back Button + Scroll Restore) ---------- */
+  function initDrillBack() {
+    const stack = [];
+    let pending = null;
+    let restoring = false;
+    let restoreTimers = [];
+
+    function cancelRestoreTimers() {
+      while (restoreTimers.length) clearTimeout(restoreTimers.pop());
+    }
+
+    function injectStyle() {
+      if ($id('apsDrillBackStyle')) return;
+      const st = document.createElement('style');
+      st.id = 'apsDrillBackStyle';
+      st.textContent = `
+@keyframes apsDrillBackIn {
+  from { opacity: 0; transform: translateX(8px) scale(0.96); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+.drill-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.35);
+  background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 3px 12px rgba(37, 99, 235, 0.36);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.14s ease;
+  animation: apsDrillBackIn 0.18s ease-out;
+}
+.drill-back-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.drill-back-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 5px 16px rgba(37, 99, 235, 0.48);
+  filter: brightness(1.06);
+}
+.drill-back-btn:active {
+  transform: translateY(0);
+}
+.drill-back-depth {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+}
+[data-theme="dark"] .drill-back-btn {
+  background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
+  border-color: rgba(56, 189, 248, 0.45);
+  box-shadow: 0 3px 14px rgba(14, 165, 233, 0.38);
+}
+[data-theme="dark"] .drill-back-btn:hover {
+  box-shadow: 0 5px 18px rgba(14, 165, 233, 0.52);
+}`;
+      document.head.appendChild(st);
+    }
+
+    function ensureBtn() {
+      let btn = $id('drillBackBtn');
+      if (btn) return btn;
+      const host = document.querySelector('.pagebar-right');
+      if (!host) return null;
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'drillBackBtn';
+      btn.className = 'drill-back-btn';
+      btn.style.display = 'none';
+      btn.title = '返回上次浏览位置 (Alt+←)';
+      btn.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>' +
+        '<span id="drillBackLabel">返回上级</span>' +
+        '<span id="drillBackDepth" class="drill-back-depth" style="display:none"></span>';
+      btn.addEventListener('click', () => back());
+      host.appendChild(btn);
+      return btn;
+    }
+
+    function currentPage() {
+      const el = document.querySelector('.app.active');
+      return el ? el.id.replace(/^app-/, '') : 'home';
+    }
+
+    function currentSubView(page) {
+      if (page === 'home') {
+        const b = document.querySelector('#homeTierSeg .home-tier-btn.active');
+        return (b && b.dataset.tier) || 'exec';
+      }
+      if (page === 'plan') {
+        const v = document.querySelector('#app-plan .view.active');
+        return v ? v.id.replace(/^plan-view-/, '') : 'board';
+      }
+      if (page === 'exception') {
+        const v = document.querySelector('#app-exception .view.active');
+        return v ? v.id.replace(/^exc-view-/, '') : 'overview';
+      }
+      if (page === 'cutting') {
+        const v = document.querySelector('#app-cutting .view.active');
+        return v ? v.id.replace(/^view-/, '') : 'dashboard';
+      }
+      return '';
+    }
+
+    function labelFor(page, subView) {
+      if (page === 'home') {
+        return ({ exec: '经营总览', mid: '车间调度', front: '我的工作台' })[subView] || '首页看板';
+      }
+      if (page === 'plan') {
+        return ({ board: '计划看板', detail: '日计划明细', weekly: '周计划明细' })[subView] || '计划管理';
+      }
+      if (page === 'exception') {
+        return ({ overview: '异常看板', detail: '异常明细' })[subView] || '异常管理';
+      }
+      if (page === 'cutting') {
+        return ({ dashboard: '下料看板', import: '原始表导入', output: '交付表输出', report: '工人报工', history: '历史记录', pipeline: '工序管道' })[subView] || '下料作业';
+      }
+      if (page === 'todo') return '我的待办';
+      if (page === 'rules') return '系统设置';
+      return '上级页面';
+    }
+
+    function captureState() {
+      const page = currentPage();
+      const subView = currentSubView(page);
+      const scrollY = Math.max(0, Math.round(window.scrollY || document.documentElement.scrollTop || 0));
+      return { page, subView, scrollY, label: labelFor(page, subView), ts: Date.now() };
+    }
+
+    function syncBtn() {
+      const btn = ensureBtn();
+      if (!btn) return;
+      if (!stack.length) {
+        btn.style.display = 'none';
+        return;
+      }
+      const top = stack[stack.length - 1];
+      const lbl = $id('drillBackLabel');
+      const dep = $id('drillBackDepth');
+      if (lbl) lbl.textContent = '返回' + top.label;
+      if (dep) {
+        if (stack.length > 1) {
+          dep.textContent = stack.length + '层';
+          dep.style.display = 'inline-flex';
+        } else {
+          dep.style.display = 'none';
+        }
+      }
+      btn.title = '返回「' + top.label + '」上次浏览位置 (Alt+←)';
+      btn.style.display = 'inline-flex';
+    }
+
+    function clear() {
+      if (restoring) return;
+      pending = null;
+      cancelRestoreTimers();
+      if (stack.length) {
+        stack.length = 0;
+        syncBtn();
+      }
+    }
+
+    function checkTransition() {
+      if (restoring || !pending) return;
+      if (Date.now() - pending.ts > 1600) {
+        pending = null;
+        return;
+      }
+      const now = captureState();
+      if (now.page !== pending.page || now.subView !== pending.subView) {
+        const entry = pending;
+        pending = null;
+        const prev = stack[stack.length - 1];
+        if (prev && prev.page === entry.page && prev.subView === entry.subView && (entry.ts - prev.ts) < 300) {
+          prev.scrollY = entry.scrollY;
+        } else {
+          stack.push(entry);
+          if (stack.length > 10) stack.shift();
+        }
+        syncBtn();
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    }
+
+    function restoreScroll(y) {
+      cancelRestoreTimers();
+      const targetY = Math.max(0, Number(y) || 0);
+      const apply = () => window.scrollTo({ top: targetY, behavior: 'auto' });
+      requestAnimationFrame(() => requestAnimationFrame(apply));
+      restoreTimers.push(setTimeout(apply, 140));
+      restoreTimers.push(setTimeout(apply, 380));
+    }
+
+    function back() {
+      if (!stack.length) return false;
+      const entry = stack.pop();
+      restoring = true;
+      pending = null;
+      try {
+        if (entry.page === 'home') {
+          if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('home');
+          if (window.HOME && typeof window.HOME.setTier === 'function' && entry.subView) {
+            window.HOME.setTier(entry.subView);
+          }
+        } else if (entry.page === 'plan') {
+          if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('plan');
+          if (window.PLAN && typeof window.PLAN.switchView === 'function' && entry.subView) {
+            window.PLAN.switchView(entry.subView);
+          }
+        } else if (entry.page === 'exception') {
+          if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('exception');
+          if (window.EXC && typeof window.EXC.switchExcView === 'function' && entry.subView) {
+            window.EXC.switchExcView(entry.subView);
+          }
+        } else if (entry.page === 'cutting') {
+          if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('cutting');
+          if (typeof window.switchView === 'function' && entry.subView) {
+            window.switchView(entry.subView);
+          }
+        } else if (window.EXC && window.EXC.switchPage) {
+          window.EXC.switchPage(entry.page);
+        }
+        restoreScroll(entry.scrollY);
+      } finally {
+        restoring = false;
+        syncBtn();
+      }
+      return true;
+    }
+
+    injectStyle();
+    ensureBtn();
+
+    document.addEventListener('click', (e) => {
+      if (restoring) return;
+      const t = e.target;
+      if (!t || !t.closest) return;
+      if (t.closest('#drillBackBtn')) return;
+      if (t.closest('.tree-l1, .nav-item, .home-tier-btn, .cmdk-item')) {
+        clear();
+        return;
+      }
+      pending = captureState();
+      Promise.resolve().then(checkTransition);
+      setTimeout(checkTransition, 60);
+    }, true);
+
+    window.addEventListener('keydown', (e) => {
+      if (e.altKey && e.key === 'ArrowLeft' && stack.length) {
+        e.preventDefault();
+        back();
+      }
+    });
+
+    ['wheel', 'touchstart', 'pointerdown'].forEach(ev => {
+      window.addEventListener(ev, () => {
+        if (restoreTimers.length) cancelRestoreTimers();
+      }, { passive: true });
+    });
+
+    if (typeof MutationObserver !== 'undefined') {
+      const obs = new MutationObserver(() => {
+        if (pending && !restoring) checkTransition();
+      });
+      document.querySelectorAll('.app, .view, #homeTierSeg').forEach(el => {
+        obs.observe(el, { attributes: true, attributeFilter: ['class'], subtree: el.id === 'homeTierSeg' });
+      });
+    }
+
+    window.APS_DRILL = { back, clear, depth: () => stack.length };
+  }
+
   /* ---------- Boot & Reactive Hook ---------- */
   function boot() {
     initTheme();
     initCmdK();
     renderGantt();
     initPermFreeze();
+    initDrillBack();
     // Observe KPI container updates (triggered by workshop switch or dashboard re-render)
     const kpis = $id('kpis');
     if (kpis && typeof MutationObserver !== 'undefined') {
