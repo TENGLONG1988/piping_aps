@@ -192,38 +192,56 @@ def _weekly_audit_phase(today_dt, now_dt=None):
 
 
 def _risk_level(due_rate, overdue_exc, missing_weekly, due_total, due_done=0,
-                has_week_plan=True, audit_phase='enforce'):
-    """严谨项目健康判灯：仅对已到期序时计划、生效考核节点后的漏分解及真实超期异常亮灯。"""
-    if not has_week_plan:
-        if overdue_exc >= 3:
+                has_week_plan=True, audit_phase='enforce',
+                due_eng_rate=None, weekly_total=0, overdue_rate=0.0):
+    """全比例项目健康判灯（95% 绿 / 85%~94.9% 黄 / <85% 红；超期异常按占比 <=5% 绿 / 5%~15% 黄 / >15% 红）。"""
+    has_active_plan = bool(has_week_plan) or (weekly_total > 0)
+    if not has_active_plan:
+        if overdue_exc <= 0 or overdue_rate <= 5.0:
+            return 'neutral'
+        if overdue_rate > 15.0:
             return 'red'
-        if overdue_exc >= 1:
-            return 'amber'
-        return 'neutral'
+        return 'amber'
 
-    # 1. 严重超期异常或周四07:00后严重漏分解直接红灯
-    if overdue_exc >= 3:
-        return 'red'
-    if audit_phase == 'enforce' and missing_weekly >= 5:
-        return 'red'
+    worst = 'green'
 
-    # 2. 序时已到期达成率（小样本保护：已到期<5根、最多差1根且无超期异常时最高给黄灯）
-    if due_total > 0 and due_rate is not None:
+    def _escalate(lvl):
+        nonlocal worst
+        if _risk_rank(lvl) < _risk_rank(worst):
+            worst = lvl
+
+    # 1. 序时已到期达成率（取根数与 DI/t 工程量较低值；保留小样本保护）
+    eff_due_rate = due_rate
+    if due_rate is not None and due_eng_rate is not None:
+        eff_due_rate = min(due_rate, due_eng_rate)
+    if due_total > 0 and eff_due_rate is not None:
         missed = max(0, due_total - due_done)
         small_sample_guard = (due_total < 5 and missed <= 1 and overdue_exc == 0)
-        if due_rate < 80.0:
-            if not small_sample_guard:
-                return 'red'
-            return 'amber'
-        if due_rate < 90.0:
-            return 'amber'
+        if eff_due_rate < 85.0:
+            _escalate('amber' if small_sample_guard else 'red')
+        elif eff_due_rate < 95.0:
+            _escalate('amber')
 
-    # 3. 关注级黄灯：存在超期异常，或进入周三/周四考核窗口仍有漏分解
-    if overdue_exc >= 1:
-        return 'amber'
-    if audit_phase in ('warn', 'enforce') and missing_weekly >= 1:
-        return 'amber'
-    return 'green'
+    # 2. 周计划分解率（周五~周二不考核；周三~周四07:00前最高黄灯；周四07:00后 <85% 红 / <95% 黄）
+    if audit_phase in ('warn', 'enforce') and weekly_total > 0:
+        wk_decomp_rate = round((weekly_total - missing_weekly) / weekly_total * 100, 1)
+        if audit_phase == 'enforce':
+            if wk_decomp_rate < 85.0:
+                _escalate('red')
+            elif wk_decomp_rate < 95.0:
+                _escalate('amber')
+        else:
+            if wk_decomp_rate < 95.0:
+                _escalate('amber')
+
+    # 3. 超期异常占比（纯按比例：<=5% 绿 / 5%~15% 黄 / >15% 红）
+    if overdue_exc > 0:
+        if overdue_rate > 15.0:
+            _escalate('red')
+        elif overdue_rate > 5.0:
+            _escalate('amber')
+
+    return worst
 
 
 def _risk_rank(level):
@@ -315,6 +333,28 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
             enriched = dict(it)
             enriched.setdefault('supervisor', sup_name)
             all_missing_items.append(enriched)
+
+    weekly_total_by_proj = {}
+    wk_cyc_s = weekly_audit.get('cycle_start') or cycle_start
+    wk_cyc_e = weekly_audit.get('cycle_end') or cycle_end
+    if ws_scoped:
+        if ws_set:
+            ph_ws = ','.join(['?'] * len(ws_set))
+            for r in c.execute(
+                "SELECT TRIM(project_no), COUNT(*) FROM weekly_plan_items "
+                "WHERE project_no != '' AND week_start = ? AND week_end = ? AND TRIM(owner) IN (" + ph_ws + ") "
+                "GROUP BY TRIM(project_no)",
+                (wk_cyc_s, wk_cyc_e) + tuple(sorted(ws_set)),
+            ).fetchall():
+                weekly_total_by_proj[r[0]] = int(r[1] or 0)
+    else:
+        for r in c.execute(
+            "SELECT TRIM(project_no), COUNT(*) FROM weekly_plan_items "
+            "WHERE project_no != '' AND week_start = ? AND week_end = ? "
+            "GROUP BY TRIM(project_no)",
+            (wk_cyc_s, wk_cyc_e),
+        ).fetchall():
+            weekly_total_by_proj[r[0]] = int(r[1] or 0)
 
     # 3. 异常统计（超期 / 未关闭 / 跨部门阻塞 / 主管积压）
     open_excs = [r for r in exc_rows if r.get('status') != '已关闭']
@@ -422,6 +462,17 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
         due_d = sum(1 for r in due_proj_rows if (r.get('actual_date') or '').strip())
         due_r = round(due_d / due_t * 100, 1) if due_t else None
 
+        due_eng_t = 0.0
+        due_eng_d = 0.0
+        for r in due_proj_rows:
+            v = r.get('weight_kg') if is_ship else r.get('prefab_inch')
+            if v is not None:
+                fv = float(v) / 1000.0 if is_ship else float(v)
+                due_eng_t += fv
+                if (r.get('actual_date') or '').strip():
+                    due_eng_d += fv
+        due_eng_r = round(due_eng_d / due_eng_t * 100, 1) if due_eng_t > 0 else None
+
         eng_t = 0.0
         eng_d = 0.0
         for r in rows_for_proj:
@@ -437,9 +488,18 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
 
         p_exc = exc_by_proj.get(pno) or {'open': 0, 'overdue': 0}
         miss_cnt = missing_by_proj.get(pno, 0)
+        wk_tot = max(weekly_total_by_proj.get(pno, 0), miss_cnt)
+        wk_decomp_r = round((wk_tot - miss_cnt) / wk_tot * 100, 1) if wk_tot > 0 else None
+        exc_denom = len(week_proj_rows) or wk_tot or len(proj_all_map.get(pno) or [])
+        if exc_denom > 0:
+            ov_rate = round(p_exc['overdue'] / exc_denom * 100, 1)
+        else:
+            ov_rate = 100.0 if p_exc['overdue'] > 0 else 0.0
+
         risk = _risk_level(
             due_r, p_exc['overdue'], miss_cnt, due_t, due_done=due_d,
             has_week_plan=has_week_plan, audit_phase=audit_phase,
+            due_eng_rate=due_eng_r, weekly_total=wk_tot, overdue_rate=ov_rate,
         )
 
         project_health.append({
@@ -454,11 +514,15 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
             'due_done': due_d,
             'due_total': due_t,
             'due_rate': due_r,
+            'due_eng_rate': due_eng_r,
             'eng_done': eng_d,
             'eng_total': eng_t,
             'eng_rate': eng_r,
             'open_exc': p_exc['open'],
             'overdue_exc': p_exc['overdue'],
+            'overdue_rate': ov_rate,
+            'weekly_total': wk_tot,
+            'weekly_decomp_rate': wk_decomp_r,
             'missing_weekly': miss_cnt,
             'risk_level': risk,
         })
