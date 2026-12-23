@@ -363,7 +363,6 @@
     $('tvCycle').textContent = (meta.cycle_start && meta.cycle_end)
       ? (shortDate(meta.cycle_start) + ' ~ ' + shortDate(meta.cycle_end))
       : '--';
-    $('tvBatch').textContent = meta.active_batch_name || meta.active_batch || '无批次';
 
     const pill = $('tvStatusPill');
     const txt = $('tvStatusText');

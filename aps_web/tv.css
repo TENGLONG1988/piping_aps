@@ -186,12 +186,6 @@ body.kiosk-mode .tv-float-dock {
   font-weight: 600;
 }
 
-.tele-sep {
-  width: 1px;
-  height: 12px;
-  background: var(--border-strong);
-}
-
 .hd-status-pill {
   display: inline-flex;
   align-items: center;
