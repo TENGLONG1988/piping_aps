@@ -1547,6 +1547,8 @@ const EXC = (function () {
   return {bind, switchPage, openSettingsTab, switchExcView, jumpToPipe, jumpToFilter, closeModal, init, bootAuth, toast, api, perm,
           me: () => ST.user, isCloud: () => ST.cloud};
 })();
+// 顶层 const 不挂 window；全站 window.EXC 守卫（下钻返回、权限、⌘K 跳转等）依赖此绑定
+window.EXC = EXC;
 
 document.addEventListener('DOMContentLoaded', function () {
   EXC.bind();
