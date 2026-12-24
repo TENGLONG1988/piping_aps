@@ -633,7 +633,8 @@
       const dRate = Number(dueRate);
       const missed = Math.max(0, dueTot - dueDone);
       const rawSt = stateOf(dRate);
-      planSt = (rawSt === 'is-danger' && dueTot < 5 && missed <= 1) ? 'is-warn' : rawSt;
+      const wsOverdueLen = getFilteredOverdue().length;
+      planSt = (rawSt === 'is-danger' && dueTot < 5 && missed <= 1 && wsOverdueLen === 0) ? 'is-warn' : rawSt;
       planBadge = planSt === 'is-ok' ? '达标' : planSt === 'is-warn' ? '关注' : '滞后';
       planNumText = dRate.toFixed(1) + '%';
       planSubText = dueDone + '/' + dueTot + ' 根';
@@ -657,7 +658,10 @@
     const wsOverdue = getFilteredOverdue();
     const overdueCnt = ST.fixedProject ? wsOverdue.length : (kpi.overdue_exc_total || 0);
     const openCnt = activeProj ? (activeProj.open_exc || 0) : (kpi.open_exc_total || 0);
-    const excSt = overdueCnt >= 3 ? 'is-danger' : (overdueCnt >= 1 ? 'is-warn' : 'is-ok');
+    const ovRate = activeProj && activeProj.overdue_rate != null
+      ? Number(activeProj.overdue_rate)
+      : (wkTot > 0 ? (overdueCnt / wkTot * 100) : (overdueCnt > 0 ? 100 : 0));
+    const excSt = overdueCnt <= 0 ? 'is-ok' : (ovRate > 15 ? 'is-danger' : (ovRate > 5 ? 'is-warn' : 'is-ok'));
     const topBlk = wsOverdue.length ? wsOverdue[0].cat : ((kpi.overdue_exc_top && kpi.overdue_exc_top[0]) ? kpi.overdue_exc_top[0].cat1 : '无');
 
     // 下料进度为批次累计完工比，使用中性进度蓝（完工 100% 变绿），不套用达成率红黄灯
@@ -666,7 +670,7 @@
     const cutTot = kpi.cutting_total_cuts || 0;
     const cutSt = (cutTot > 0 && cutPct >= 100) ? 'is-ok' : 'is-info';
 
-    $('tvRoot').classList.toggle('alert-critical', rRed >= 2 || overdueCnt >= 5);
+    $('tvRoot').classList.toggle('alert-critical', rRed >= 2 || (overdueCnt > 0 && ovRate > 15));
 
     el.innerHTML =
       '<div class="kpi-card ' + planSt + '">' +
@@ -972,7 +976,7 @@
               else if (r === 'amber') rLbl = '逾期关注';
               line1 = '<div class="proj-line"><span>历史累计 <strong class="num">' + Number(p.qty_rate || 0).toFixed(0) + '%</strong></span><span class="num">' + (p.qty_done || 0) + '/' + (p.qty_total || 0) + ' 根</span></div>';
             } else if (dueTot > 0 && p.due_rate != null) {
-              line1 = '<div class="proj-line"><span>序时 <strong class="num">' + Number(p.due_rate).toFixed(0) + '%</strong></span><span class="num">' + (p.due_done || 0) + '/' + dueTot + ' 根 · 周' + (p.qty_total || 0) + '</span></div>';
+              line1 = '<div class="proj-line"><span>序时 <strong class="num">' + Number(p.due_rate).toFixed(1) + '%</strong></span><span class="num">' + (p.due_done || 0) + '/' + dueTot + ' 根 · 周' + (p.qty_total || 0) + '</span></div>';
             } else {
               if (r === 'green') { rLbl = '进行中'; rCls = 'info'; }
               line1 = '<div class="proj-line"><span>本周进度 <strong class="num">' + Number(p.qty_rate || 0).toFixed(0) + '%</strong></span><span class="num">' + (p.qty_done || 0) + '/' + (p.qty_total || 0) + ' 根</span></div>';
@@ -1072,7 +1076,7 @@
 
     health.filter(p => p.risk_level === 'red').forEach(p => {
       const rateTxt = (p.due_total > 0 && p.due_rate != null)
-        ? ('序时 ' + Number(p.due_rate).toFixed(0) + '%')
+        ? ('序时 ' + Number(p.due_rate).toFixed(1) + '%')
         : ('待分解 ' + (p.missing_weekly || 0) + ' 项');
       msgs.push(p.project_no + ' 红灯 · ' + rateTxt + ' · 逾期 ' + (p.overdue_exc || 0) + ' 项');
     });
