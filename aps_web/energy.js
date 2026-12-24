@@ -664,7 +664,163 @@ window.ENERGY = (function () {
   }
 
   /* ---------- 初始化与事件绑定 ---------- */
+
+  /* ---------- 自挂载侧边栏、主容器与页面切换钩子 ---------- */
+  function mountDom() {
+    if ($('app-energy')) return;
+
+    const navHtml =
+      '<div class="tree-l1" data-page="energy">' +
+        '<span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>' +
+        '<span>能源管理</span><span class="tree-caret">⌄</span>' +
+      '</div>' +
+      '<div class="tree-l2" data-owner="energy">' +
+        '<a class="nav-item" data-energy-view="board"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v-4"/><path d="M12 15V7"/><path d="M17 15v-2"/></svg></span><span>能源看板</span></a>' +
+        '<a class="nav-item" data-energy-view="ledger"><span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg></span><span>能源台账</span></a>' +
+      '</div>';
+
+    // 1. 在所有现有侧边栏的“设置”之前插入“能源管理”菜单
+    document.querySelectorAll('.side-tree .tree-l1[data-page="rules"]').forEach(ruleEl => {
+      if (ruleEl.parentElement && !ruleEl.parentElement.querySelector('.tree-l1[data-page="energy"]')) {
+        ruleEl.insertAdjacentHTML('beforebegin', navHtml);
+      }
+    });
+
+    // 2. 克隆首页侧边栏并构建 #app-energy 工作区
+    const homeSidebar = document.querySelector('#app-home .sidebar');
+    if (!homeSidebar) return;
+    const sbClone = homeSidebar.cloneNode(true);
+    const navEl = sbClone.querySelector('.side-tree');
+    if (navEl) navEl.id = 'energyNav';
+    const footEl = sbClone.querySelector('#homeFootBatch');
+    if (footEl) footEl.id = 'energyFootBatch';
+    sbClone.querySelectorAll('.tree-l1').forEach(x => x.classList.toggle('active', x.dataset.page === 'energy'));
+    sbClone.querySelectorAll('.tree-l2').forEach(x => x.classList.toggle('active', x.dataset.owner === 'energy'));
+    sbClone.querySelectorAll('.tree-l2[data-owner="energy"] .nav-item').forEach(x => {
+      x.classList.toggle('active', x.dataset.energyView === 'board');
+    });
+
+    const appDiv = document.createElement('div');
+    appDiv.className = 'app';
+    appDiv.id = 'app-energy';
+    appDiv.appendChild(sbClone);
+
+    const mainEl = document.createElement('main');
+    mainEl.className = 'main';
+    mainEl.innerHTML =
+      '<div class="topbar">' +
+        '<div>' +
+          '<h1 id="energyViewTitle">能源管理看板</h1>' +
+          '<div class="sub">机管部管车间 · 不锈钢 / 碳钢车间电耗与氩气月度单耗监测</div>' +
+        '</div>' +
+        '<div class="top-actions">' +
+          '<input type="file" id="enFileInput" accept=".xlsx,.xlsm" style="display:none">' +
+        '</div>' +
+      '</div>' +
+      '<section class="view active" id="energy-view-board">' +
+        '<div class="en-toolbar">' +
+          '<div class="en-toolbar-left">' +
+            '<select id="enYearSel" class="en-select" title="选择年度"></select>' +
+            '<div class="en-seg" id="enWsSeg">' +
+              '<button type="button" class="en-seg-btn active" data-ws="all">全部车间</button>' +
+              '<button type="button" class="en-seg-btn" data-ws="不锈钢车间">不锈钢车间</button>' +
+              '<button type="button" class="en-seg-btn" data-ws="碳钢车间">碳钢车间</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="en-toolbar-right">' +
+            '<button type="button" class="btn primary" id="enBtnImport">导入Excel台账</button>' +
+            '<button type="button" class="btn" id="enBtnTemplate">下载导入模板</button>' +
+            '<button type="button" class="btn" id="enBtnExport">导出台账</button>' +
+            '<button type="button" class="btn" id="enBtnRefresh">刷新</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="en-warn-banner" id="enWarnBanner" style="display:none"></div>' +
+        '<div class="en-kpi-grid" id="enKpiGrid"></div>' +
+        '<div class="en-charts-grid" id="enChartsGrid"></div>' +
+        '<div class="en-panel">' +
+          '<div class="en-panel-head">' +
+            '<div class="en-panel-title">月度单耗达标矩阵（点击单元格可直接编辑）</div>' +
+            '<div class="en-legend">' +
+              '<span class="en-legend-item"><span class="en-leg-swatch" style="background:var(--green-soft);border:1px solid var(--green)"></span>达标</span>' +
+              '<span class="en-legend-item"><span class="en-leg-swatch" style="background:var(--orange-soft);border:1px solid var(--orange)"></span>超部门目标</span>' +
+              '<span class="en-legend-item"><span class="en-leg-swatch" style="background:var(--red-soft);border:1px solid var(--red)"></span>超公司目标 / 超标</span>' +
+              '<span class="en-legend-item"><span class="en-leg-swatch" style="background:var(--surface-2);border:1px solid var(--line)"></span>待填报</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="en-matrix-wrap" id="enMatrixWrap"></div>' +
+        '</div>' +
+      '</section>' +
+      '<section class="view" id="energy-view-ledger">' +
+        '<div class="en-toolbar">' +
+          '<div class="en-toolbar-left">' +
+            '<select id="enYearSelLedger" class="en-select" title="选择年度"></select>' +
+            '<div class="en-tabs" id="enSheetTabs" style="margin-bottom:0"></div>' +
+          '</div>' +
+          '<div class="en-toolbar-right">' +
+            '<button type="button" class="btn primary" id="enBtnNew">+ 新增记录</button>' +
+            '<button type="button" class="btn" id="enBtnImportLedger">导入Excel台账</button>' +
+            '<button type="button" class="btn" id="enBtnTemplateLedger">下载导入模板</button>' +
+            '<button type="button" class="btn" id="enBtnExportLedger">导出Excel</button>' +
+            '<button type="button" class="btn" id="enBtnRefreshLedger">刷新</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="en-table-wrap" id="enLedgerWrap"></div>' +
+      '</section>';
+
+    appDiv.appendChild(mainEl);
+    const mask = $('excMask');
+    if (mask && mask.parentNode) mask.parentNode.insertBefore(appDiv, mask);
+    else document.body.appendChild(appDiv);
+
+    // 3. 绑定新克隆侧边栏内的一级/二级菜单点击
+    sbClone.querySelectorAll('.tree-l1').forEach(a => {
+      a.addEventListener('click', () => {
+        if (window.EXC && window.EXC.switchPage) window.EXC.switchPage(a.dataset.page);
+      });
+    });
+    sbClone.querySelectorAll('.tree-l2[data-owner="plan"] .nav-item').forEach(a => {
+      a.addEventListener('click', () => {
+        if (window.EXC) window.EXC.switchPage('plan');
+        if (window.PLAN) window.PLAN.switchView(a.dataset.planView);
+      });
+    });
+    sbClone.querySelectorAll('.tree-l2[data-owner="exception"] .nav-item').forEach(a => {
+      a.addEventListener('click', () => {
+        if (window.EXC) { window.EXC.switchPage('exception'); window.EXC.switchExcView(a.dataset.excView); }
+      });
+    });
+    sbClone.querySelectorAll('.tree-l2[data-owner="cutting"] .nav-item').forEach(a => {
+      a.addEventListener('click', () => {
+        if (window.EXC) window.EXC.switchPage('cutting');
+        if (typeof window.switchView === 'function') window.switchView(a.dataset.view);
+      });
+    });
+    // 为已有侧边栏新增的“能源管理”一级菜单绑定点击
+    document.querySelectorAll('.tree-l1[data-page="energy"]').forEach(a => {
+      if (!a._enBound) {
+        a._enBound = true;
+        a.addEventListener('click', () => {
+          if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('energy');
+        });
+      }
+    });
+  }
+
+  function wireSwitchPage() {
+    if (!window.EXC || typeof window.EXC.switchPage !== 'function' || window.EXC._energyWired) return;
+    window.EXC._energyWired = true;
+    const orig = window.EXC.switchPage;
+    window.EXC.switchPage = function (page) {
+      orig(page);
+      const el = $('app-energy');
+      if (el) el.classList.toggle('active', page === 'energy');
+      if (page === 'energy') init();
+    };
+  }
+
   function bindOnce() {
+    mountDom();
+    wireSwitchPage();
     if (ST.inited) return;
     ST.inited = true;
 
@@ -718,7 +874,12 @@ window.ENERGY = (function () {
     reload();
   }
 
-  document.addEventListener('DOMContentLoaded', bindOnce);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bindOnce);
+  } else {
+    bindOnce();
+  }
+  window.addEventListener('load', () => { bindOnce(); applyPerm(); });
 
   return { init, switchView, applyPerm, reload, openEditModal };
 })();

@@ -188,3 +188,17 @@ function addEventCloud(type, text) {
   if (!cloudAvailable()) return Promise.resolve();
   return api('POST', '/events', { batch: CLOUD.batch, type: type, text: text }).catch(() => {});
 }
+
+/* 能源管理模块按需挂载（energy.css + energy.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsEnergyCss')) return;
+  var lnk = document.createElement('link');
+  lnk.id = 'apsEnergyCss';
+  lnk.rel = 'stylesheet';
+  lnk.href = 'energy.css';
+  document.head.appendChild(lnk);
+  var sc = document.createElement('script');
+  sc.defer = true;
+  sc.src = 'energy.js';
+  document.head.appendChild(sc);
+})();
