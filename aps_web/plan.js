@@ -329,7 +329,7 @@ const PLAN = (function () {
     const otdPct = otdNum == null ? '—' : otdNum.toFixed(1) + '%';
     const excCount = rows.filter(r => !!r.exc_id).length;
 
-    const otdTone = otdNum == null ? '' : (otdNum >= 90 ? ' ok' : (otdNum >= 80 ? ' warn' : ' danger'));
+    const otdTone = otdNum == null ? '' : (otdNum >= 95 ? ' ok' : (otdNum >= 85 ? ' warn' : ' danger'));
     const cards = [
       { l: '今日计划达成', v: dueTodayDone + ' / ' + dueTodayRows.length, sub: today + ' · 达成 ' + todayPct, tone: ' accent', act: '今日到期' },
       { l: '按期完成率 (OTD)', v: otdPct, sub: '按期 ' + ontime + ' / 应完成 ' + evalBase, tone: otdTone, act: '按期完成' },
@@ -415,8 +415,8 @@ const PLAN = (function () {
     };
     const toneColor = cls => cls === 'ok' ? 'var(--green)' : (cls === 'warn' ? 'var(--orange)' : (cls === 'err' ? 'var(--red)' : 'var(--blue)'));
     const rateTone = (pct, iso) => (iso >= today)
-      ? (pct >= 90 ? 'ok' : 'future')
-      : (pct >= 90 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
+      ? (pct >= 95 ? 'ok' : 'future')
+      : (pct >= 95 ? 'ok' : (pct >= 85 ? 'warn' : 'err'));
 
     const badgeEl = $('planMatrixTypeBadge');
     if (badgeEl) {
@@ -483,8 +483,8 @@ const PLAN = (function () {
       if (r.exc_id) { c.exc++; w.exc++; }
     });
     const sumToneCol = (pct, hasPending) => hasPending
-      ? (pct >= 90 ? 'var(--green)' : 'var(--blue)')
-      : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
+      ? (pct >= 95 ? 'var(--green)' : 'var(--blue)')
+      : (pct >= 95 ? 'var(--green)' : (pct >= 85 ? 'var(--orange)' : 'var(--red)'));
     const matrixSups = [...supSet].sort((a, b) => {
       const wa = supWin[a] || { overdue: 0, plan: 0 }, wb = supWin[b] || { overdue: 0, plan: 0 };
       const ra = (undMap[a] || 0) + (blkPipesMap[a] ? blkPipesMap[a].size : 0);
@@ -582,7 +582,7 @@ const PLAN = (function () {
           if (t.hasEng) { allEP += t.ep; allED += t.ed; anyEng = true; }
           if (!t.plan) return '<td class="' + colCls(d) + '"><span class="dm-empty">—</span></td>';
           const pct = Math.round(t.done / t.plan * 100);
-          const col = d.iso >= today ? (pct >= 90 ? 'var(--green)' : 'var(--blue)') : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
+          const col = d.iso >= today ? (pct >= 95 ? 'var(--green)' : 'var(--blue)') : (pct >= 95 ? 'var(--green)' : (pct >= 85 ? 'var(--orange)' : 'var(--red)'));
           let engFoot = '';
           if (isSingleProj) {
             if (t.hasEng && t.ep > 0) {
@@ -1151,10 +1151,10 @@ const PLAN = (function () {
     });
 
     const matrixRows = Object.values(rowMap).sort((a, b) => b.risk - a.risk || b.total - a.total || a.owner.localeCompare(b.owner, 'zh'));
-    // 与日计划完成矩阵及大屏保持同一完成率着色规则（≥90% 绿 / 80–89% 橙 / <80% 红，当日及未来未达标呈蓝）
+    // 与日计划完成矩阵及大屏保持同一完成率着色规则（≥95% 绿 / 85–94% 橙 / <85% 红，当日及未来未达标呈蓝）
     const rateTone = (pct, d) => (todayStr && d >= todayStr)
-      ? (pct >= 90 ? 'ok' : 'future')
-      : (pct >= 90 ? 'ok' : (pct >= 80 ? 'warn' : 'err'));
+      ? (pct >= 95 ? 'ok' : 'future')
+      : (pct >= 95 ? 'ok' : (pct >= 85 ? 'warn' : 'err'));
 
     const modeHint = (dmMeta.mode === 'recent')
       ? '全部周期模式 · 仅展示最近有高优日计划的 ' + dates.length + ' 天'
@@ -1252,7 +1252,7 @@ const PLAN = (function () {
             '<td>' + undCell + '</td>' +
             '<td>' + blkCell + '</td>' +
             '<td class="dm-sticky-r" title="' + esc(row.owner + ' 合计：总计 ' + row.done + '/' + row.total + '（' + rate + '%） · 日期列已排 ' + row.schedDone + '/' + row.schedTotal + (row.undecomposed ? (' · 未分解 ' + row.undecomposed) : '')) + '">' +
-              '<div class="dm-sum-main">' + row.done + ' / ' + row.total + ' <span style="color:' + toneColor(row.hasPending ? (rate >= 90 ? 'ok' : 'future') : (rate >= 90 ? 'ok' : (rate >= 80 ? 'warn' : 'err'))) + '">(' + rate + '%)</span></div>' +
+              '<div class="dm-sum-main">' + row.done + ' / ' + row.total + ' <span style="color:' + toneColor(row.hasPending ? (rate >= 95 ? 'ok' : 'future') : (rate >= 95 ? 'ok' : (rate >= 85 ? 'warn' : 'err'))) + '">(' + rate + '%)</span></div>' +
               (isSingleProj ? ('<div class="dm-sum-eng">' + (rEng ? (rEng.d + '/' + rEng.p + ' ' + rEng.u + ' (' + rEPct + '%)') : (engLabel + '：未填写')) + '</div>') : '') +
               '<div class="dm-sum-sub">' + (row.urgent ? '<b style="color:var(--orange)">急' + row.urgent + '</b>' : (row.undecomposed ? ('含未分解 ' + row.undecomposed) : '已全分解')) + '</div>' +
             '</td>' +
@@ -1282,7 +1282,7 @@ const PLAN = (function () {
           '<td>' + (grandBlk ? '<b style="color:var(--red)">' + grandBlk + '</b>' : '<span class="dm-empty">0</span>') + '</td>' +
           (function () {
             const gPct = grandTotal ? Math.round(grandDone / grandTotal * 100) : 0;
-            const gCol = grandTotal ? toneColor(grandHasPending ? (gPct >= 90 ? 'ok' : 'future') : (gPct >= 90 ? 'ok' : (gPct >= 80 ? 'warn' : 'err'))) : 'var(--ink-3)';
+            const gCol = grandTotal ? toneColor(grandHasPending ? (gPct >= 95 ? 'ok' : 'future') : (gPct >= 95 ? 'ok' : (gPct >= 85 ? 'warn' : 'err'))) : 'var(--ink-3)';
             const gTip = '合计完成：总计 ' + grandDone + '/' + grandTotal + '（' + (grandTotal ? (grandDone / grandTotal * 100).toFixed(1) : '0.0') + '%） · 日期列已排 ' + grandSchedDone + '/' + grandSchedTotal + (grandUnd ? (' · 未分解 ' + grandUnd) : '');
             return '<td class="dm-sticky-r" title="' + esc(gTip) + '">' +
               '<div class="dm-sum-main">' + grandDone + ' / ' + grandTotal + ' <span style="color:' + gCol + '">(' + gPct + '%)</span></div>' +
