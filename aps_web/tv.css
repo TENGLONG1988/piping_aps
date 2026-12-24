@@ -157,64 +157,87 @@ body.kiosk-mode .tv-float-dock {
   flex-wrap: wrap;
 }
 
-.hd-telemetry {
+.hd-bar {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
-  padding: 6px 14px;
+  gap: 14px;
+  padding: 7px 18px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.72);
-  border: 1px solid var(--border);
-  font-size: 12.5px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid var(--border-strong);
+  font-size: 14px;
   color: var(--ink-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.hd-bar.is-warn {
+  border-color: var(--warn-border);
+}
+.hd-bar.is-danger {
+  border-color: var(--danger-border);
 }
 
-.tele-item {
+.hd-bar-seg {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   white-space: nowrap;
+}
+
+.hd-bar-seg strong {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.hd-bar-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--border-strong);
+  flex-shrink: 0;
 }
 
 .tele-k {
   color: var(--ink-3);
-  font-size: 11.5px;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
-.tele-item strong {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.hd-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--ok-bg);
-  border: 1px solid var(--ok-border);
-  color: var(--ok-text);
+.hd-cycle-day {
   font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
+  font-weight: 600;
+  color: #7DD3FC;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 999px;
+  padding: 1px 8px;
 }
-.hd-status-pill.is-warn {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
+.hd-cycle-day:empty {
+  display: none;
+}
+
+.hd-open-pending {
+  color: #7DD3FC !important;
+}
+.hd-open-clear {
+  color: var(--ok-text) !important;
+}
+
+.hd-bar-state {
+  color: var(--ok-text);
+  font-weight: 700;
+}
+.hd-bar-state.is-warn {
   color: var(--warn-text);
 }
-.hd-status-pill.is-danger {
-  background: var(--danger-bg);
-  border-color: var(--danger-border);
+.hd-bar-state.is-danger {
   color: var(--danger-text);
 }
 
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: currentColor;
+  box-shadow: 0 0 6px currentColor;
 }
 
 .hd-right {

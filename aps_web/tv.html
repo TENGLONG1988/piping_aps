@@ -22,12 +22,22 @@
       </div>
 
       <div class="hd-center">
-        <div class="hd-status-pill" id="tvStatusPill">
-          <span class="status-dot" id="tvStatusDot"></span>
-          <span id="tvStatusText">运行监测中</span>
-        </div>
-        <div class="hd-telemetry">
-          <span class="tele-item"><span class="tele-k">周期</span><strong id="tvCycle" class="num">--</strong></span>
+        <div class="hd-bar" id="tvHeaderBar">
+          <span class="hd-bar-seg hd-bar-state" id="tvStatusPill">
+            <span class="status-dot" id="tvStatusDot"></span>
+            <span id="tvStatusText">运行监测中</span>
+          </span>
+          <span class="hd-bar-sep"></span>
+          <span class="hd-bar-seg">
+            <span class="tele-k">周期</span>
+            <strong id="tvCycle" class="num">--</strong>
+            <span id="tvCycleDay" class="hd-cycle-day num"></span>
+          </span>
+          <span class="hd-bar-sep"></span>
+          <span class="hd-bar-seg">
+            <span class="tele-k">今日待完</span>
+            <strong id="tvTodayOpen" class="num">--</strong>
+          </span>
         </div>
       </div>
 

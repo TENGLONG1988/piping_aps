@@ -360,25 +360,59 @@
     if (!ST.overview) return;
     const meta = ST.overview.meta || {};
     const kpi = (ST.overview.exec && ST.overview.exec.kpi) || {};
+    const alerts = (ST.overview.mid && ST.overview.mid.alerts) || {};
     $('tvCycle').textContent = (meta.cycle_start && meta.cycle_end)
       ? (shortDate(meta.cycle_start) + ' ~ ' + shortDate(meta.cycle_end))
       : '--';
 
+    const cycDayEl = $('tvCycleDay');
+    if (cycDayEl) {
+      if (meta.cycle_start && meta.today) {
+        const d0 = new Date(meta.cycle_start + 'T00:00:00');
+        const d1 = new Date(meta.today + 'T00:00:00');
+        const dayIdx = Math.floor((d1 - d0) / 86400000) + 1;
+        cycDayEl.textContent = (dayIdx >= 1 && dayIdx <= 7) ? ('第 ' + dayIdx + '/7 天') : '';
+      } else {
+        cycDayEl.textContent = '';
+      }
+    }
+
+    const todayOpenEl = $('tvTodayOpen');
+    if (todayOpenEl) {
+      let openCnt = Number(alerts.today_plan_open || 0);
+      if (ST.fixedProject && meta.today) {
+        const mm = (ST.overview.mid && ST.overview.mid.matrix) || {};
+        const cells = mm.cells || {};
+        let pOpen = 0;
+        Object.keys(cells).forEach(sup => {
+          if (!inWorkshop(sup)) return;
+          const c = cells[sup] && cells[sup][meta.today];
+          if (c) pOpen += Math.max(0, Number(c.qty_total || 0) - Number(c.qty_done || 0));
+        });
+        openCnt = pOpen;
+      }
+      todayOpenEl.textContent = openCnt > 0 ? (openCnt + ' 根') : '已清零';
+      todayOpenEl.className = 'num' + (openCnt > 0 ? ' hd-open-pending' : ' hd-open-clear');
+    }
+
+    const bar = $('tvHeaderBar');
     const pill = $('tvStatusPill');
     const txt = $('tvStatusText');
     if (pill && txt) {
       const rRed = kpi.risk_red || 0;
       const ov = kpi.overdue_exc_total || 0;
+      let stateCls = '';
       if (rRed > 0 || ov >= 3) {
-        pill.className = 'hd-status-pill is-danger';
+        stateCls = 'is-danger';
         txt.textContent = rRed > 0 ? (rRed + ' 项红灯') : ('逾期 ' + ov + ' 项');
       } else if ((kpi.risk_amber || 0) > 0 || ov > 0) {
-        pill.className = 'hd-status-pill is-warn';
+        stateCls = 'is-warn';
         txt.textContent = '关注预警';
       } else {
-        pill.className = 'hd-status-pill';
         txt.textContent = '全线受控';
       }
+      pill.className = 'hd-bar-seg hd-bar-state' + (stateCls ? (' ' + stateCls) : '');
+      if (bar) bar.className = 'hd-bar' + (stateCls ? (' ' + stateCls) : '');
     }
   }
 
