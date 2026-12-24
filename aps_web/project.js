@@ -269,6 +269,10 @@ window.PROJECT = (function () {
       '</div>' +
     '</div>';
 
+    // 1.5 全链路各工序进度柱状图（发图 → 材料配齐 → 开料 → 下料 → 组对 → 焊接 → 放行 → 交接集配 [→ 涂装]）
+    const pBars = d.process_bars || [];
+    const pBarPanel = pBars.length ? renderProcessBarPanel(pBars, k, isWt) : '';
+
     // 2. 全盘工序状态全景条（100% 堆叠，点击直达对应阶段台账）
     const STAGE_COLORS = {
       handover: '#10b981',
@@ -450,7 +454,7 @@ window.PROJECT = (function () {
       '</tr></thead><tbody>' + (tailRows || '<tr><td colspan="6" class="ctr">当前筛选无尾项托盘</td></tr>') + '</tbody></table></div>' +
     '</div>';
 
-    wrap.innerHTML = batchBar + kpiHtml + stageBarPanel + teamHtml +
+    wrap.innerHTML = batchBar + kpiHtml + pBarPanel + stageBarPanel + teamHtml +
       '<div class="pj-grid-60-40">' + funnelHtml + chartPanel + '</div>' +
       '<div class="pj-grid-2">' + areaPanel + tailPanel + '</div>';
 
@@ -468,7 +472,10 @@ window.PROJECT = (function () {
       btn.addEventListener('click', () => { ST.ovTailFilter = btn.dataset.ovTail; renderOverview(ST.ovData); });
     });
     wrap.querySelectorAll('[data-drill-stage]').forEach(el => {
-      el.addEventListener('click', () => drillToSpools({ stage: el.dataset.drillStage }));
+      el.addEventListener('click', () => {
+        const st = el.dataset.drillStage;
+        drillToSpools(st === 'issued' ? {} : { stage: st });
+      });
     });
     wrap.querySelectorAll('[data-drill-team]').forEach(el => {
       el.addEventListener('click', () => drillToSpools({ team: el.dataset.drillTeam }));
@@ -490,6 +497,69 @@ window.PROJECT = (function () {
     wrap.querySelectorAll('[data-drill-pallet]').forEach(tr => {
       tr.addEventListener('click', () => drillToSpools({ pallet: tr.dataset.drillPallet, stage: 'unfinished' }));
     });
+  }
+
+  function renderProcessBarPanel(bars, k, isWt) {
+    const eff = k.effective_cnt || 0;
+    const colsHtml = bars.map(b => {
+      const pct = isWt ? (b.wt_pct || 0) : (b.cnt_pct || 0);
+      const valText = isWt ? (fmt(b.wt_t, 1) + 't') : (fmt(b.cnt, 0) + '根');
+      const isPending = b.group === 'prep' && b.key !== 'issued' && !b.filled;
+      const fillCls = b.is_bottleneck ? 'bottleneck' : (b.group || 'fab');
+      const hPct = isPending ? 18 : (pct > 0 ? Math.max(3, Math.min(100, pct)) : 0);
+      const gapCnt = Math.max(0, eff - (b.cnt || 0));
+      let subHtml = '';
+      if (b.key === 'issued') {
+        subHtml = '有效盘子' + (k.excluded_cnt > 0 ? ' (剔' + k.excluded_cnt + ')' : '');
+      } else if (isPending) {
+        subHtml = '<span class="pj-pbar-tag pending">待补录</span>';
+      } else if (b.group === 'prep') {
+        subHtml = gapCnt > 0 ? ('待补 ' + fmt(gapCnt, 0) + ' 根') : '<span style="color:var(--green)">已齐套</span>';
+      } else if (b.key === 'handover') {
+        subHtml = '<span style="color:var(--green)">最终交付</span>';
+      } else if (b.key === 'paint_in' || b.key === 'paint_out') {
+        subHtml = '涂装节点';
+      } else {
+        subHtml = (b.is_bottleneck ? '<span class="pj-pbar-tag bad">瓶颈</span> ' : '') +
+          '在制 <b>' + fmt(b.wip_cnt || 0, 0) + '</b>';
+      }
+      const tip = b.label + '：' + fmt(b.cnt, 0) + ' 根 (' + b.cnt_pct + '%) · ' + fmt(b.wt_t, 2) + 't (' + b.wt_pct + '%)' +
+        (isPending ? '（表头已对接，待后续补录数据）' : '') +
+        (b.wip_cnt > 0 ? (' · 本道在制 ' + b.wip_cnt + ' 根，中位滞留 ' + b.median_dwell + ' 天') : '') +
+        ' · 点击查看管段明细';
+      return '<div class="pj-pbar-col clickable' + (b.is_bottleneck ? ' is-bottleneck' : '') + (isPending ? ' is-pending' : '') + '" data-drill-stage="' + esc(b.key) + '" title="' + esc(tip) + '">' +
+        '<div class="pj-pbar-top">' +
+          '<div class="pj-pbar-pct">' + (isPending ? '—' : (fmt(pct, 1) + '%')) + '</div>' +
+          '<div class="pj-pbar-val">' + (isPending ? '待填报' : valText) + '</div>' +
+        '</div>' +
+        '<div class="pj-pbar-well">' +
+          '<div class="pj-pbar-fill ' + fillCls + (isPending ? ' pending' : '') + '" style="height:' + hPct + '%"></div>' +
+        '</div>' +
+        '<div class="pj-pbar-lbl">' + esc(b.label) + '</div>' +
+        '<div class="pj-pbar-sub">' + subHtml + '</div>' +
+      '</div>';
+    }).join('');
+    return '<div class="pj-panel pj-pbar-panel">' +
+      '<div class="pj-panel-head" style="margin-bottom:10px">' +
+        '<div class="pj-panel-title">全链路各工序进度柱状图（' + (isWt ? '按吨位' : '按根数') + ' · 发图→备料→制造→交接）</div>' +
+        '<div class="pj-pbar-legend">' +
+          '<span><i style="background:#6366f1"></i>上游准备</span>' +
+          '<span><i style="background:#2563eb"></i>车间制造</span>' +
+          '<span><i style="background:#10b981"></i>交接/涂装</span>' +
+          '<span><i style="background:#ef4444"></i>最大积压瓶颈</span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="pj-pbar-plot">' +
+        '<div class="pj-pbar-gridlines" aria-hidden="true">' +
+          '<span style="bottom:100%">100%</span>' +
+          '<span style="bottom:75%">75%</span>' +
+          '<span style="bottom:50%">50%</span>' +
+          '<span style="bottom:25%">25%</span>' +
+          '<span style="bottom:0%">0%</span>' +
+        '</div>' +
+        '<div class="pj-pbar-cols" style="--pb-cols:' + bars.length + '">' + colsHtml + '</div>' +
+      '</div>' +
+    '</div>';
   }
 
   function renderDailyChartSvg(rows) {
@@ -1511,7 +1581,7 @@ window.PROJECT = (function () {
                 '<button type="button" class="pj-seg-btn" data-sp-mode="pallet">托盘聚合</button>' +
               '</div>' +
               '<select id="pjSpArea1" class="pj-select"><option value="all">全部区域</option><option value="H000">H000</option><option value="E000">E000</option><option value="A000">A000</option><option value="F000">F000</option></select>' +
-              '<select id="pjSpStage" class="pj-select"><option value="all">全部阶段</option><option value="not_started">未开始</option><option value="wip">全部在制(WIP)</option><option value="cut">已下料待组对</option><option value="fit">已组对待焊接</option><option value="weld">已焊接待放行</option><option value="release">已放行待交接</option><option value="handover">已交接集配</option><option value="unfinished">全部未交接</option></select>' +
+              '<select id="pjSpStage" class="pj-select"><option value="all">全部阶段</option><option value="mat_ready">已材料配齐</option><option value="open">已开料</option><option value="not_started">未开始</option><option value="wip">全部在制(WIP)</option><option value="cut">已下料待组对</option><option value="fit">已组对待焊接</option><option value="weld">已焊接待放行</option><option value="release">已放行待交接</option><option value="handover">已交接集配</option><option value="unfinished">全部未交接</option></select>' +
               '<select id="pjSpTeam" class="pj-select"><option value="all">全部班组</option><option value="集萃班组">集萃班组</option><option value="惠森班组">惠森班组</option></select>' +
               '<select id="pjSpMat" class="pj-select"><option value="all">全部材质</option><option value="C.S">C.S</option><option value="SS_ALL">SS/DSS</option></select>' +
               '<select id="pjSpDn" class="pj-select"><option value="all">全部管径</option><option value="small">小管(≤DN50)</option><option value="medium">中管(DN65-150)</option><option value="large">大管(DN200-300)</option><option value="xlarge">超大管(&gt;DN300)</option></select>' +
