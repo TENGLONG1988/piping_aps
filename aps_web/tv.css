@@ -342,7 +342,7 @@ body.kiosk-mode .tv-float-dock {
 
 .tv-banner {
   margin: 10px 20px 0;
-  padding: 9px 14px;
+  padding: 8px 14px;
   border-radius: var(--radius);
   background: var(--danger-bg);
   border: 1px solid var(--danger-border);
@@ -351,6 +351,9 @@ body.kiosk-mode .tv-float-dock {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.tv-banner[hidden] {
+  display: none !important;
 }
 .tv-banner a { color: #fff; font-weight: 700; }
 
