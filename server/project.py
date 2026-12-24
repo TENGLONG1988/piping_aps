@@ -162,6 +162,8 @@ CREATE TABLE IF NOT EXISTS project_spools(
  issue_person TEXT DEFAULT '',
  remark TEXT DEFAULT '',
  is_valid TEXT DEFAULT 'Y',
+ mat_ready_date TEXT DEFAULT '',
+ open_date TEXT DEFAULT '',
  cut_date TEXT DEFAULT '',
  fit_date TEXT DEFAULT '',
  fit_team TEXT DEFAULT '',
@@ -289,6 +291,10 @@ CREATE TABLE IF NOT EXISTS project_anomaly_snapshots(
  UNIQUE(project_no, snapshot_date)
 );
 """)
+    existing_cols = {r[1] for r in c.execute('PRAGMA table_info(project_spools)').fetchall()}
+    for col_name, col_def in (('mat_ready_date', "TEXT DEFAULT ''"), ('open_date', "TEXT DEFAULT ''")):
+        if col_name not in existing_cols:
+            c.execute(f'ALTER TABLE project_spools ADD COLUMN {col_name} {col_def}')
     c.commit()
 
 
@@ -344,6 +350,21 @@ def _to_date_str(v):
     if m:
         return f'{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}'
     return ''
+
+
+def _to_milestone_str(v):
+    d = _to_date_str(v)
+    if d:
+        return d
+    s = _to_str(v)
+    if not s:
+        return ''
+    low = s.lower()
+    if low in ('-', '--', '/', 'n', 'no', '0', 'false', '未配齐', '未齐套', '未开料', '否', '无', '未完成'):
+        return ''
+    if low in ('y', 'yes', '1', 'true', 'ok', '是', '已配齐', '配齐', '已齐套', '齐套', '已开料', '完成', '已完成'):
+        return 'Y'
+    return s
 
 
 def _days_between(d1, d2):
@@ -493,6 +514,12 @@ HEADER_ALIASES = {
     '工作温度': 'operate_temp', 'RT(%)': 'rt_pct', 'UT(%)': 'ut_pct', 'MT(%)': 'mt_pct',
     'PT(%)': 'pt_pct', '车间试压压力': 'shop_test_pressure', '更新时间': 'update_date',
     '提交人': 'issue_person', '备注': 'remark', '是否有效': 'is_valid',
+    '材料配齐': 'mat_ready_date', '材料配齐日期': 'mat_ready_date', '材料配齐时间': 'mat_ready_date',
+    '材料齐套': 'mat_ready_date', '材料齐套日期': 'mat_ready_date', '材料齐套时间': 'mat_ready_date',
+    '配齐日期': 'mat_ready_date', '配齐时间': 'mat_ready_date', '齐套日期': 'mat_ready_date',
+    '齐套状态': 'mat_ready_date', '配料日期': 'mat_ready_date', '领料日期': 'mat_ready_date',
+    '开料': 'open_date', '开料日期': 'open_date', '开料时间': 'open_date',
+    '套料日期': 'open_date', '套料时间': 'open_date', '开料单日期': 'open_date', '开料下发日期': 'open_date',
     '下料日期': 'cut_date', '组对日期': 'fit_date', '组对班组': 'fit_team',
     '组对主管确认时间': 'fit_sup_date', '组对质检确认时间': 'fit_qc_date',
     '焊接日期': 'weld_date', '焊接班组': 'weld_team', '焊接主管确认时间': 'weld_sup_date',
@@ -513,6 +540,7 @@ FLOAT_FIELDS = {
     'length_mm', 'weight_kg', 'in_area_m2', 'out_area_m2', 'dn_mm',
     'insulation_thick', 'rt_pct', 'ut_pct', 'mt_pct', 'pt_pct',
 }
+MILESTONE_FIELDS = {'mat_ready_date', 'open_date'}
 
 
 def parse_spools_xlsx(data, team_rule=None):
@@ -564,7 +592,9 @@ def parse_spools_xlsx(data, team_rule=None):
         rec = {}
         for field, ci in col_map.items():
             raw = row[ci] if ci < len(row) else None
-            if field in DATE_FIELDS:
+            if field in MILESTONE_FIELDS:
+                val = _to_milestone_str(raw)
+            elif field in DATE_FIELDS:
                 val = _to_date_str(raw)
             elif field in FLOAT_FIELDS:
                 val = _to_float(raw, 0.0)
@@ -894,6 +924,7 @@ VALUES(?,?,?,?,?,?)
         'insulation_thick', 'design_pressure', 'design_temp', 'operate_pressure', 'operate_temp',
         'rt_pct', 'ut_pct', 'mt_pct', 'pt_pct', 'shop_test_pressure',
         'update_date', 'issue_person', 'remark', 'is_valid',
+        'mat_ready_date', 'open_date',
         'cut_date', 'fit_date', 'fit_team', 'fit_sup_date', 'fit_qc_date',
         'weld_date', 'weld_team', 'weld_sup_date', 'weld_qc_date',
         'ndt_date', 'ndt_result', 'test_date',
@@ -1223,6 +1254,7 @@ def build_overview(c, project_no, team='all', material='all', working_stage='all
     sql = f"""
 SELECT spool_no, area1, area2, grand_block, block_no, fab_pallet, material, dn_mm, weight_kg,
        working_stage, assigned_team, current_stage, is_excluded,
+       mat_ready_date, open_date,
        cut_date, fit_date, weld_date, release_date, release_sup_date, release_qc_date, handover_date,
        paint_in_date, paint_out_date, paint_handover_date
 FROM project_spools WHERE {' AND '.join(where)}
@@ -1232,7 +1264,7 @@ FROM project_spools WHERE {' AND '.join(where)}
     total_all = len(rows)
     excluded_cnt = eff_cnt = 0
     total_wt = 0.0
-    funnel = {k: {'cnt': 0, 'wt': 0.0} for k in ('cut', 'fit', 'weld', 'release', 'handover', 'paint_in', 'paint_out')}
+    funnel = {k: {'cnt': 0, 'wt': 0.0} for k in ('mat_ready', 'open', 'cut', 'fit', 'weld', 'release', 'handover', 'paint_in', 'paint_out')}
     wip_ages = defaultdict(list)
     wip_counts = Counter()
     wip_weights = defaultdict(float)
@@ -1261,11 +1293,14 @@ FROM project_spools WHERE {' AND '.join(where)}
 
     for (
         sp, a1, a2, gb, blk, pal, mat, dn, wt, ws_stage, asg_team, cur_st, is_ex,
+        d_mat, d_open,
         d_cut, d_fit, d_weld, d_rel, d_rsup, d_rqc, d_hand, d_pin, d_pout, d_phand
     ) in rows:
         if is_ex: excluded_cnt += 1; continue
         eff_cnt += 1
         wt = float(wt or 0); total_wt += wt
+        if d_mat: funnel['mat_ready']['cnt'] += 1; funnel['mat_ready']['wt'] += wt
+        if d_open: funnel['open']['cnt'] += 1; funnel['open']['wt'] += wt
         if d_cut: funnel['cut']['cnt'] += 1; funnel['cut']['wt'] += wt; daily[d_cut]['cut'] += 1
         if d_fit: funnel['fit']['cnt'] += 1; funnel['fit']['wt'] += wt; daily[d_fit]['fit'] += 1
         if d_weld: funnel['weld']['cnt'] += 1; funnel['weld']['wt'] += wt; daily[d_weld]['weld'] += 1
@@ -1355,6 +1390,45 @@ FROM project_spools WHERE {' AND '.join(where)}
             'overdue_14d': sum(1 for a in ages if a > w_over),
             'conv_pct': conv_pct,
             'is_bottleneck': bool(max_wip_cnt > 0 and key == max_wip_key),
+        })
+
+    funnel_by_key = {f['key']: f for f in funnel_steps}
+    process_bars = [
+        {
+            'key': 'issued', 'label': '发图', 'group': 'prep',
+            'cnt': eff_cnt, 'cnt_pct': 100.0 if eff_cnt else 0.0,
+            'wt_t': round(total_wt / 1000.0, 2), 'wt_pct': 100.0 if total_wt else 0.0,
+            'filled': bool(eff_cnt > 0), 'wip_cnt': 0, 'median_dwell': 0,
+            'overdue_7d': 0, 'overdue_14d': 0, 'is_bottleneck': False,
+        },
+        {
+            'key': 'mat_ready', 'label': '材料配齐', 'group': 'prep',
+            'cnt': funnel['mat_ready']['cnt'],
+            'cnt_pct': round(funnel['mat_ready']['cnt'] * 100.0 / eff_cnt, 1) if eff_cnt else 0.0,
+            'wt_t': round(funnel['mat_ready']['wt'] / 1000.0, 2),
+            'wt_pct': round(funnel['mat_ready']['wt'] * 100.0 / total_wt, 1) if total_wt else 0.0,
+            'filled': bool(funnel['mat_ready']['cnt'] > 0), 'wip_cnt': 0, 'median_dwell': 0,
+            'overdue_7d': 0, 'overdue_14d': 0, 'is_bottleneck': False,
+        },
+        {
+            'key': 'open', 'label': '开料', 'group': 'prep',
+            'cnt': funnel['open']['cnt'],
+            'cnt_pct': round(funnel['open']['cnt'] * 100.0 / eff_cnt, 1) if eff_cnt else 0.0,
+            'wt_t': round(funnel['open']['wt'] / 1000.0, 2),
+            'wt_pct': round(funnel['open']['wt'] * 100.0 / total_wt, 1) if total_wt else 0.0,
+            'filled': bool(funnel['open']['cnt'] > 0), 'wip_cnt': 0, 'median_dwell': 0,
+            'overdue_7d': 0, 'overdue_14d': 0, 'is_bottleneck': False,
+        },
+    ]
+    for f in funnel_steps:
+        grp = 'deliver' if f['key'] in ('handover', 'paint_in', 'paint_out') else 'fab'
+        process_bars.append({
+            'key': f['key'], 'label': f['label'], 'group': grp,
+            'cnt': f['cum_cnt'], 'cnt_pct': f['cum_pct'],
+            'wt_t': f['cum_wt_t'], 'wt_pct': f['cum_wt_pct'],
+            'filled': True, 'wip_cnt': f['wip_cnt'], 'median_dwell': f['median_dwell'],
+            'overdue_7d': f['overdue_7d'], 'overdue_14d': f['overdue_14d'],
+            'is_bottleneck': f['is_bottleneck'],
         })
 
     stage_dist = []
@@ -1482,7 +1556,7 @@ FROM project_import_snapshots WHERE project_no=? ORDER BY snapshot_date ASC
     wip_total = wip_counts['cut'] + wip_counts['fit'] + wip_counts['weld'] + wip_counts['release']
     return {
         'project_no': project_no, 'config': cfg, 'last_batch': last_batch, 'delta': delta,
-        'pace': pace, 'stage_dist': stage_dist,
+        'pace': pace, 'stage_dist': stage_dist, 'process_bars': process_bars,
         'kpi': {
             'total_all': total_all, 'effective_cnt': eff_cnt, 'excluded_cnt': excluded_cnt,
             'total_wt_t': round(total_wt / 1000.0, 2),
@@ -1989,7 +2063,12 @@ def _build_spool_where(project_no, area1='', area2='', block='', pallet='', stag
         params.extend([block, f'%/{block}'])
     if pallet and pallet != 'all': where.append('fab_pallet=?'); params.append(pallet)
     if stage and stage != 'all':
-        if stage == 'wip': where.append("current_stage IN ('cut','fit','weld','release')")
+        if stage == 'issued': pass
+        elif stage == 'mat_ready': where.append("mat_ready_date != ''")
+        elif stage == 'open': where.append("open_date != ''")
+        elif stage == 'paint_in': where.append("paint_in_date != ''")
+        elif stage == 'paint_out': where.append("paint_out_date != ''")
+        elif stage == 'wip': where.append("current_stage IN ('cut','fit','weld','release')")
         elif stage == 'unfinished': where.append("current_stage != 'handover'")
         else: where.append('current_stage=?'); params.append(stage)
     if team and team != 'all': where.append('assigned_team=?'); params.append(team)
