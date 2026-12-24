@@ -469,10 +469,10 @@ body.kiosk-mode .tv-float-dock {
 /* 3. MAIN GRID */
 .tv-main {
   flex: 1;
-  padding: 2px 20px 12px;
+  padding: 2px 16px 10px;
   display: grid;
-  grid-template-columns: minmax(235px, 21%) minmax(0, 1fr) minmax(245px, 24%);
-  gap: 12px;
+  grid-template-columns: minmax(215px, 16%) minmax(0, 1fr) minmax(225px, 17%);
+  gap: 10px;
   align-items: stretch;
 }
 
@@ -623,7 +623,7 @@ body.kiosk-mode .tv-float-dock {
 .tv-matrix {
   width: 100%;
   border-collapse: separate;
-  border-spacing: 5px;
+  border-spacing: 4px;
   table-layout: fixed;
 }
 
@@ -644,42 +644,58 @@ body.kiosk-mode .tv-float-dock {
 }
 
 .tv-matrix th.eng-col {
-  width: 108px;
+  width: 122px;
   text-align: left;
-  padding-left: 9px;
+  padding-left: 8px;
 }
 
 .tv-matrix th.sum-col {
-  width: 108px;
+  width: 92px;
   color: var(--ink);
 }
 
 .eng-name {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--ink);
-  padding: 8px 9px;
+  padding: 6px 8px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 6px;
+  vertical-align: middle;
+}
+
+.eng-line1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.eng-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.eng-role {
-  display: block;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--ink-3);
-  margin-top: 1px;
+.eng-stage {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 4px;
+  padding: 1px 4px;
+  line-height: 1.25;
 }
 
 .m-cell {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 7px 7px;
+  padding: 6px 5px;
   text-align: center;
   vertical-align: middle;
 }
@@ -723,13 +739,13 @@ body.kiosk-mode .tv-float-dock {
 }
 
 .m-qty {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--ink);
 }
 
 .m-pct {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--ink-2);
 }
@@ -738,11 +754,13 @@ body.kiosk-mode .tv-float-dock {
 .m-cell.is-danger .m-pct { color: var(--danger-text); }
 
 .m-eng {
-  margin-top: 3px;
-  font-size: 11px;
+  margin-top: 2px;
+  font-size: 10.5px;
   color: var(--ink-2);
   display: flex;
   justify-content: space-between;
+  gap: 2px;
+  white-space: nowrap;
 }
 
 .m-bar {
@@ -1106,16 +1124,16 @@ body.kiosk-mode .tv-float-dock {
 }
 
 .tv-matrix th.risk-col {
-  width: 58px;
+  width: 48px;
   color: var(--warn-text);
 }
 .m-risk {
   background: rgba(11, 17, 32, 0.56);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 6px 4px;
+  padding: 5px 3px;
   text-align: center;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   color: var(--ink-3);
 }

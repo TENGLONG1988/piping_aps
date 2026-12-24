@@ -596,6 +596,31 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
         and (r.get('plan_date') or '') in matrix_dates
     ]
 
+    # 按工程师汇总当前视角（全厂或单项目）的「未分解」与「异常阻塞（未闭环异常）」
+    risk_by_sup = {}
+    for s in weekly_audit.get('supervisors') or []:
+        sup = (s.get('supervisor') or '').strip()
+        if not sup:
+            continue
+        if selected_project:
+            miss = sum(
+                1 for it in (s.get('missing_items') or [])
+                if (it.get('project_no') or '').strip() == selected_project
+            )
+        else:
+            miss = int(s.get('missing_count') or 0)
+        if miss > 0:
+            risk_by_sup.setdefault(sup, {'undecomposed': 0, 'blocked': 0})['undecomposed'] += miss
+
+    for r in open_excs:
+        pno = (r.get('project') or '').strip()
+        if selected_project and pno != selected_project:
+            continue
+        solver = (r.get('solver') or '').strip()
+        if not solver:
+            continue
+        risk_by_sup.setdefault(solver, {'undecomposed': 0, 'blocked': 0})['blocked'] += 1
+
     sup_set = set()
     for r in matrix_rows:
         if r.get('supervisor'):
@@ -603,6 +628,8 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
     for s in weekly_audit.get('supervisors') or []:
         if s.get('supervisor'):
             sup_set.add(s['supervisor'])
+    for sup in risk_by_sup:
+        sup_set.add(sup)
     matrix_supervisors = sorted(sup_set)
 
     cells = {sup: {} for sup in matrix_supervisors}
@@ -743,6 +770,7 @@ def build_overview(c, user=None, batch=None, project='', ref_date=None, who_filt
                 'dates': matrix_dates,
                 'supervisors': matrix_supervisors,
                 'cells': cells,
+                'risk_by_sup': risk_by_sup,
             },
             'weekly_audit': weekly_audit,
             'supervisor_exc': supervisor_exc,
