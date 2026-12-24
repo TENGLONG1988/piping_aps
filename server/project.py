@@ -1237,13 +1237,23 @@ FROM project_spools WHERE {' AND '.join(where)}
     wip_counts = Counter()
     wip_weights = defaultdict(float)
     rel_sup_cnt = rel_qc_cnt = 0
-    teams = defaultdict(lambda: {'total': 0, 'wt': 0.0, 'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'hand_wt': 0.0})
+    teams = defaultdict(lambda: {
+        'total': 0, 'wt': 0.0, 'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'hand_wt': 0.0,
+        'wip_cnt': 0, 'wip_wt': 0.0, 'wip_overdue_7d': 0, 'wip_overdue_14d': 0,
+        'st_not_started': 0, 'st_cut': 0, 'st_fit': 0, 'st_weld': 0, 'st_release': 0, 'st_handover': 0,
+    })
     areas = defaultdict(lambda: {
         'total': 0, 'wt': 0.0, 'not_started': 0, 'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'hand_wt': 0.0,
-        'children': defaultdict(lambda: {'total': 0, 'wt': 0.0, 'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'hand_wt': 0.0}),
+        'wip_overdue_7d': 0,
+        'children': defaultdict(lambda: {
+            'total': 0, 'wt': 0.0, 'not_started': 0, 'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'hand_wt': 0.0,
+        }),
     })
-    pallets = defaultdict(lambda: {'area1': '', 'block': '', 'total': 0, 'wt': 0.0, 'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'hand_wt': 0.0})
-    daily = defaultdict(lambda: {'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0})
+    pallets = defaultdict(lambda: {
+        'area1': '', 'block': '', 'total': 0, 'wt': 0.0,
+        'not_started': 0, 'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'hand_wt': 0.0,
+    })
+    daily = defaultdict(lambda: {'cut': 0, 'fit': 0, 'weld': 0, 'release': 0, 'handover': 0, 'handover_wt': 0.0})
 
     w_warn, w_over = cfg['wip_warn_days'], cfg['wip_overdue_days']
     wip_over_7 = wip_over_14 = 0
@@ -1263,11 +1273,14 @@ FROM project_spools WHERE {' AND '.join(where)}
             funnel['release']['cnt'] += 1; funnel['release']['wt'] += wt; daily[d_rel]['release'] += 1
             if d_rsup: rel_sup_cnt += 1
             if d_rqc: rel_qc_cnt += 1
-        if d_hand: funnel['handover']['cnt'] += 1; funnel['handover']['wt'] += wt; daily[d_hand]['handover'] += 1
+        if d_hand:
+            funnel['handover']['cnt'] += 1; funnel['handover']['wt'] += wt
+            daily[d_hand]['handover'] += 1; daily[d_hand]['handover_wt'] += wt
         if d_pin: has_paint_data = True; funnel['paint_in']['cnt'] += 1; funnel['paint_in']['wt'] += wt
         if d_pout: has_paint_data = True; funnel['paint_out']['cnt'] += 1; funnel['paint_out']['wt'] += wt
 
         wip_counts[cur_st] += 1; wip_weights[cur_st] += wt
+        age = None
         if cur_st in ('cut', 'fit', 'weld', 'release'):
             st_dt = {'cut': d_cut, 'fit': d_fit, 'weld': d_weld, 'release': d_rel}[cur_st]
             age = _days_between(st_dt, ref_date)
@@ -1278,6 +1291,14 @@ FROM project_spools WHERE {' AND '.join(where)}
 
         tm = teams[asg_team or '未分配']
         tm['total'] += 1; tm['wt'] += wt
+        st_key = 'st_' + cur_st
+        if st_key in tm:
+            tm[st_key] += 1
+        if cur_st in ('cut', 'fit', 'weld', 'release'):
+            tm['wip_cnt'] += 1; tm['wip_wt'] += wt
+            if age is not None:
+                if age > w_warn: tm['wip_overdue_7d'] += 1
+                if age > w_over: tm['wip_overdue_14d'] += 1
         if d_cut: tm['cut'] += 1
         if d_fit: tm['fit'] += 1
         if d_weld: tm['weld'] += 1
@@ -1286,18 +1307,17 @@ FROM project_spools WHERE {' AND '.join(where)}
 
         ar = areas[a1 or '未分区']
         ar['total'] += 1; ar['wt'] += wt; ar[cur_st] += 1
+        if age is not None and age > w_warn:
+            ar['wip_overdue_7d'] += 1
         if d_hand: ar['hand_wt'] += wt
         sub = ar['children'][a2 or '未分子区']
-        sub['total'] += 1; sub['wt'] += wt
-        if d_cut: sub['cut'] += 1
-        if d_fit: sub['fit'] += 1
-        if d_weld: sub['weld'] += 1
-        if d_rel: sub['release'] += 1
-        if d_hand: sub['handover'] += 1; sub['hand_wt'] += wt
+        sub['total'] += 1; sub['wt'] += wt; sub[cur_st] += 1
+        if d_hand: sub['hand_wt'] += wt
 
         if pal:
             pl = pallets[pal]
             pl['area1'] = a1; pl['block'] = _short_block(blk); pl['total'] += 1; pl['wt'] += wt
+            if cur_st == 'not_started': pl['not_started'] += 1
             if d_cut: pl['cut'] += 1
             if d_fit: pl['fit'] += 1
             if d_weld: pl['weld'] += 1
@@ -1312,8 +1332,18 @@ FROM project_spools WHERE {' AND '.join(where)}
     funnel_steps = []
     stage_defs = [('cut', '下料'), ('fit', '组对'), ('weld', '焊接'), ('release', '放行'), ('handover', '交接集配')]
     if has_paint_data: stage_defs += [('paint_in', '进涂'), ('paint_out', '出涂')]
+    max_wip_key = ''
+    max_wip_cnt = 0
+    for wk in ('cut', 'fit', 'weld', 'release'):
+        if wip_counts[wk] > max_wip_cnt:
+            max_wip_cnt = wip_counts[wk]
+            max_wip_key = wk
+
+    prev_cnt = eff_cnt
     for key, label in stage_defs:
         cnt = funnel[key]['cnt']; wt_t = round(funnel[key]['wt'] / 1000.0, 2); ages = wip_ages.get(key, [])
+        conv_pct = round(cnt * 100.0 / prev_cnt, 1) if prev_cnt else 0.0
+        prev_cnt = cnt if key in ('cut', 'fit', 'weld', 'release', 'handover') else prev_cnt
         funnel_steps.append({
             'key': key, 'label': label, 'cum_cnt': cnt,
             'cum_pct': round(cnt * 100.0 / eff_cnt, 1) if eff_cnt else 0.0,
@@ -1323,6 +1353,26 @@ FROM project_spools WHERE {' AND '.join(where)}
             'median_dwell': _median(ages),
             'overdue_7d': sum(1 for a in ages if a > w_warn),
             'overdue_14d': sum(1 for a in ages if a > w_over),
+            'conv_pct': conv_pct,
+            'is_bottleneck': bool(max_wip_cnt > 0 and key == max_wip_key),
+        })
+
+    stage_dist = []
+    for sk, slbl in (
+        ('handover', '已交接集配'),
+        ('release', '已放行待交接'),
+        ('weld', '已焊接待放行'),
+        ('fit', '已组对待焊接'),
+        ('cut', '已下料待组对'),
+        ('not_started', '未开始'),
+    ):
+        sc = wip_counts[sk]
+        sw = wip_weights[sk]
+        stage_dist.append({
+            'key': sk, 'label': slbl, 'cnt': sc,
+            'cnt_pct': round(sc * 100.0 / eff_cnt, 1) if eff_cnt else 0.0,
+            'wt_t': round(sw / 1000.0, 2),
+            'wt_pct': round(sw * 100.0 / total_wt, 1) if total_wt else 0.0,
         })
 
     team_rows = [{
@@ -1334,13 +1384,18 @@ FROM project_spools WHERE {' AND '.join(where)}
         'handover_pct': round(td['handover'] * 100.0 / td['total'], 1) if td['total'] else 0.0,
         'hand_wt_t': round(td['hand_wt'] / 1000.0, 2),
         'hand_wt_pct': round(td['hand_wt'] * 100.0 / td['wt'], 1) if td['wt'] else 0.0,
+        'wip_cnt': td['wip_cnt'], 'wip_wt_t': round(td['wip_wt'] / 1000.0, 2),
+        'wip_overdue_7d': td['wip_overdue_7d'], 'wip_overdue_14d': td['wip_overdue_14d'],
+        'st_not_started': td['st_not_started'], 'st_cut': td['st_cut'], 'st_fit': td['st_fit'],
+        'st_weld': td['st_weld'], 'st_release': td['st_release'], 'st_handover': td['st_handover'],
     } for tname, td in sorted(teams.items(), key=lambda kv: -kv[1]['wt'])]
 
     area_rows = []
     for a1, ad in sorted(areas.items(), key=lambda kv: -kv[1]['total']):
         children = [{
             'area2': a2, 'total': sd['total'], 'wt_t': round(sd['wt'] / 1000.0, 2),
-            'cut': sd['cut'], 'fit': sd['fit'], 'weld': sd['weld'], 'release': sd['release'], 'handover': sd['handover'],
+            'not_started': sd['not_started'], 'cut': sd['cut'], 'fit': sd['fit'],
+            'weld': sd['weld'], 'release': sd['release'], 'handover': sd['handover'],
             'handover_pct': round(sd['handover'] * 100.0 / sd['total'], 1) if sd['total'] else 0.0,
             'hand_wt_pct': round(sd['hand_wt'] * 100.0 / sd['wt'], 1) if sd['wt'] else 0.0,
         } for a2, sd in sorted(ad['children'].items(), key=lambda kv: -kv[1]['total'])]
@@ -1348,13 +1403,14 @@ FROM project_spools WHERE {' AND '.join(where)}
             'area1': a1, 'total': ad['total'], 'wt_t': round(ad['wt'] / 1000.0, 2),
             'not_started': ad['not_started'], 'cut': ad['cut'], 'fit': ad['fit'],
             'weld': ad['weld'], 'release': ad['release'], 'handover': ad['handover'],
+            'wip_overdue_7d': ad['wip_overdue_7d'],
             'handover_pct': round(ad['handover'] * 100.0 / ad['total'], 1) if ad['total'] else 0.0,
             'hand_wt_pct': round(ad['hand_wt'] * 100.0 / ad['wt'], 1) if ad['wt'] else 0.0,
             'children': children,
         })
 
     total_pallets = len(pallets)
-    complete_pallets = in_progress_pallets = not_started_pallets = 0
+    complete_pallets = in_progress_pallets = not_started_pallets = near_complete_pallets = 0
     tail_pallets = []
     for pal_no, pd_info in pallets.items():
         tot = pd_info['total']; hand = pd_info['handover']; rem = tot - hand
@@ -1363,17 +1419,44 @@ FROM project_spools WHERE {' AND '.join(where)}
         elif pd_info['cut'] == 0 and pd_info['fit'] == 0: not_started_pallets += 1
         else:
             in_progress_pallets += 1
+            if rem <= 5:
+                near_complete_pallets += 1
             if hand > 0 or rem <= 5:
                 tail_pallets.append({
                     'fab_pallet': pal_no, 'area1': pd_info['area1'], 'block': pd_info['block'],
                     'total': tot, 'handover': hand, 'remaining': rem, 'handover_pct': pct,
                     'wt_t': round(pd_info['wt'] / 1000.0, 2),
-                    'cut': pd_info['cut'], 'fit': pd_info['fit'], 'weld': pd_info['weld'],
+                    'not_started': pd_info['not_started'],
+                    'cut': pd_info['cut'], 'fit': pd_info['fit'], 'weld': pd_info['weld'], 'release': pd_info['release'],
                 })
     tail_pallets.sort(key=lambda x: (0 if x['remaining'] <= 5 else 1, -x['handover_pct'], x['remaining']))
 
-    daily_dates = sorted(daily.keys())[-14:]
-    daily_trend = [{'date': d, **daily[d]} for d in daily_dates]
+    all_daily_dates = sorted(daily.keys())
+    daily_dates = all_daily_dates[-14:]
+    daily_trend = [{
+        'date': d, 'cut': daily[d]['cut'], 'fit': daily[d]['fit'],
+        'weld': daily[d]['weld'], 'release': daily[d]['release'],
+        'handover': daily[d]['handover'], 'handover_wt_t': round(daily[d]['handover_wt'] / 1000.0, 2),
+    } for d in daily_dates]
+
+    recent_7 = all_daily_dates[-7:]
+    n7 = len(recent_7)
+    rem_cnt = max(0, eff_cnt - funnel['handover']['cnt'])
+    rem_wt_t = round(max(0.0, total_wt - funnel['handover']['wt']) / 1000.0, 2)
+    avg_hand_7 = round(sum(daily[d]['handover'] for d in recent_7) / n7, 1) if n7 else 0.0
+    avg_hand_wt_7 = round(sum(daily[d]['handover_wt'] for d in recent_7) / (1000.0 * n7), 2) if n7 else 0.0
+    avg_cut_7 = round(sum(daily[d]['cut'] for d in recent_7) / n7, 1) if n7 else 0.0
+    pace = {
+        'active_days': n7,
+        'avg_cut': avg_cut_7,
+        'avg_handover': avg_hand_7,
+        'avg_handover_wt_t': avg_hand_wt_7,
+        'remaining_cnt': rem_cnt,
+        'remaining_wt_t': rem_wt_t,
+        'est_days_cnt': round(rem_cnt / avg_hand_7, 1) if avg_hand_7 > 0 else None,
+        'bottleneck_stage': STAGE_LABEL.get(max_wip_key, '') if max_wip_cnt > 0 else '',
+        'bottleneck_cnt': max_wip_cnt,
+    }
 
     snaps = c.execute("""
 SELECT snapshot_date, effective_spools, total_weight_kg, cut_cnt, fit_cnt, weld_cnt, release_cnt, handover_cnt, handover_wt
@@ -1395,9 +1478,11 @@ FROM project_import_snapshots WHERE project_no=? ORDER BY snapshot_date ASC
         }
 
     anom_cnt = c.execute('SELECT COUNT(*) FROM project_anomalies WHERE project_no=? AND is_active=1', (project_no,)).fetchone()[0]
+    anom_p0 = c.execute("SELECT COUNT(*) FROM project_anomalies WHERE project_no=? AND is_active=1 AND severity='P0'", (project_no,)).fetchone()[0]
     wip_total = wip_counts['cut'] + wip_counts['fit'] + wip_counts['weld'] + wip_counts['release']
     return {
         'project_no': project_no, 'config': cfg, 'last_batch': last_batch, 'delta': delta,
+        'pace': pace, 'stage_dist': stage_dist,
         'kpi': {
             'total_all': total_all, 'effective_cnt': eff_cnt, 'excluded_cnt': excluded_cnt,
             'total_wt_t': round(total_wt / 1000.0, 2),
@@ -1410,15 +1495,15 @@ FROM project_import_snapshots WHERE project_no=? ORDER BY snapshot_date ASC
             'wip_overdue_7d': wip_over_7, 'wip_overdue_14d': wip_over_14,
             'total_pallets': total_pallets, 'complete_pallets': complete_pallets,
             'in_progress_pallets': in_progress_pallets, 'not_started_pallets': not_started_pallets,
+            'near_complete_pallets': near_complete_pallets,
             'pallet_complete_pct': round(complete_pallets * 100.0 / total_pallets, 1) if total_pallets else 0.0,
             'rel_sup_rate': round(rel_sup_cnt * 100.0 / funnel['release']['cnt'], 1) if funnel['release']['cnt'] else 0.0,
             'rel_qc_rate': round(rel_qc_cnt * 100.0 / funnel['release']['cnt'], 1) if funnel['release']['cnt'] else 0.0,
-            'active_anomalies': anom_cnt,
+            'active_anomalies': anom_cnt, 'active_anomalies_p0': anom_p0,
         },
         'funnel': funnel_steps, 'teams': team_rows, 'areas': area_rows,
-        'tail_pallets': tail_pallets[:25], 'daily_trend': daily_trend, 's_curve': s_curve,
+        'tail_pallets': tail_pallets[:30], 'daily_trend': daily_trend, 's_curve': s_curve,
     }
-
 
 def build_profile(c, project_no):
     cfg = get_project_config(c, project_no)
