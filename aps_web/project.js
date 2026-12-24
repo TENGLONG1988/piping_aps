@@ -19,6 +19,8 @@ window.PROJECT = (function () {
     ovMat: 'all',
     ovStage: 'all',
     ovChartMode: 'daily', // daily | scurve
+    ovMetric: 'cnt', // cnt | wt
+    ovTailFilter: 'all', // all | r3 | r5
     expandedAreas: {},
     // profile toggles
     pfMetric: 'cnt', // cnt | wt
@@ -209,88 +211,160 @@ window.PROJECT = (function () {
     const k = d.kpi || {};
     const lb = d.last_batch;
     const dl = d.delta;
+    const pace = d.pace || {};
+    const isWt = ST.ovMetric === 'wt';
 
-    const batchBar = lb
-      ? '<div class="pj-obs-bar">' +
-        '<span><b>最新批次：</b>#' + lb.id + ' · ' + esc(lb.filename) + '</span>' +
-        '<span><b>数据基准日：</b>' + esc(lb.ref_date) + '</span>' +
-        '<span><b>导入时间：</b>' + esc(lb.imported_at) + '（' + esc(lb.imported_by || '-') + '）</span>' +
-        (dl ? '<span class="pj-pill blue">较 ' + esc(dl.prev_date) + ' 净增 ' + (dl.handover_cnt >= 0 ? '+' : '') + dl.handover_cnt + ' 根 / ' + (dl.handover_wt_t >= 0 ? '+' : '') + fmt(dl.handover_wt_t, 1) + 't</span>' : '') +
-        '</div>'
+    const etaPill = pace.active_days > 0
+      ? '<span class="pj-pill ok" title="按近 ' + pace.active_days + ' 个活跃日均交接速率估算">近' + pace.active_days + '日均交接 ' + fmt(pace.avg_handover, 1) + '根/' + fmt(pace.avg_handover_wt_t, 1) + 't' +
+        (pace.est_days_cnt != null ? ' · 预计余 ' + fmt(pace.est_days_cnt, 0) + ' 活跃日' : '') + '</span>'
       : '';
+    const anomPill = k.active_anomalies > 0
+      ? '<span class="pj-pill ' + (k.active_anomalies_p0 > 0 ? 'bad' : 'warn') + ' pj-pill-click" id="pjOvGoAnom" title="点击跳转至数据异常闭环">活跃异常 ' + fmt(k.active_anomalies, 0) + ' 项' + (k.active_anomalies_p0 > 0 ? ' (P0:' + k.active_anomalies_p0 + ')' : '') + ' ↗</span>'
+      : '<span class="pj-pill ok">数据零异常</span>';
+
+    const batchBar = '<div class="pj-obs-bar pj-obs-between">' +
+      '<div class="pj-obs-left">' +
+        (lb
+          ? '<span><b>最新批次：</b>#' + lb.id + ' · ' + esc(lb.filename) + '</span>' +
+            '<span><b>基准日：</b>' + esc(lb.ref_date) + '</span>' +
+            (dl ? '<span class="pj-pill blue">较 ' + esc(dl.prev_date) + ' 净增 ' + (dl.handover_cnt >= 0 ? '+' : '') + dl.handover_cnt + '根 / ' + (dl.handover_wt_t >= 0 ? '+' : '') + fmt(dl.handover_wt_t, 1) + 't</span>' : '')
+          : '<span>当前项目概览</span>') +
+        etaPill + anomPill +
+      '</div>' +
+      '<div class="pj-seg">' +
+        '<button type="button" class="pj-seg-btn' + (!isWt ? ' active' : '') + '" data-ov-metric="cnt">按根数</button>' +
+        '<button type="button" class="pj-seg-btn' + (isWt ? ' active' : '') + '" data-ov-metric="wt">按吨位</button>' +
+      '</div>' +
+    '</div>';
 
     // 1. 4 张双口径 KPI 卡
+    const btlText = pace.bottleneck_stage ? (esc(pace.bottleneck_stage) + ' (' + pace.bottleneck_cnt + '根)') : '无明显积压';
     const kpiHtml = '<div class="pj-kpi-grid">' +
       '<div class="pj-kpi-card clickable" id="pjKpiTotal">' +
-        '<div class="pj-kpi-head"><span class="pj-kpi-title">有效制作盘子</span><span class="pj-pill muted">已剔除 ' + k.excluded_cnt + ' 根非制作</span></div>' +
+        '<div class="pj-kpi-head"><span class="pj-kpi-title">有效制作盘子</span><span class="pj-pill muted">已剔除 ' + k.excluded_cnt + ' 根</span></div>' +
         '<div class="pj-kpi-val">' + fmt(k.effective_cnt, 0) + ' <span style="font-size:13px;font-weight:500;color:var(--ink-3)">根</span></div>' +
-        '<div class="pj-kpi-sub">总重量 <b>' + fmt(k.total_wt_t, 2) + ' 吨</b> · 未开始 ' + fmt(k.not_started_cnt, 0) + ' 根</div>' +
-        '<div class="pj-kpi-meta"><div>原始总行数 <b>' + fmt(k.total_all, 0) + '</b></div><div>活跃数据异常 <b style="color:var(--orange)">' + fmt(k.active_anomalies, 0) + ' 项</b></div></div>' +
+        '<div class="pj-kpi-sub">总重量 <b>' + fmt(k.total_wt_t, 2) + ' 吨</b> · 未开始 <b>' + fmt(k.not_started_cnt, 0) + '</b> 根</div>' +
+        '<div class="pj-kpi-meta"><div>原始总行数 <b>' + fmt(k.total_all, 0) + '</b></div><div>剩余待交接 <b>' + fmt(k.effective_cnt - k.handover_cnt, 0) + ' 根</b></div></div>' +
       '</div>' +
       '<div class="pj-kpi-card st-ok clickable" id="pjKpiHand">' +
         '<div class="pj-kpi-head"><span class="pj-kpi-title">最终交接集配（双口径）</span><span class="pj-pill ok">吨位 ' + fmt(k.handover_wt_pct, 1) + '%</span></div>' +
-        '<div class="pj-kpi-val">' + fmt(k.handover_pct, 1) + '% <span style="font-size:13px;font-weight:500;color:var(--ink-3)">(' + fmt(k.handover_cnt, 0) + ' 根)</span></div>' +
-        '<div style="display:flex;flex-direction:column;gap:4px">' +
-          '<div class="pj-bar-track"><div class="pj-bar-fill blue" style="width:' + Math.min(100, k.handover_pct) + '%"></div></div>' +
-          '<div class="pj-bar-track"><div class="pj-bar-fill green" style="width:' + Math.min(100, k.handover_wt_pct) + '%"></div></div>' +
+        '<div class="pj-kpi-val">' + fmt(isWt ? k.handover_wt_pct : k.handover_pct, 1) + '% <span style="font-size:13px;font-weight:500;color:var(--ink-3)">(' + (isWt ? (fmt(k.handover_wt_t, 1) + 't') : (fmt(k.handover_cnt, 0) + '根')) + ')</span></div>' +
+        '<div class="pj-dual-bars">' +
+          '<div class="pj-dual-row"><span>根数</span><div class="pj-bar-track"><div class="pj-bar-fill blue" style="width:' + Math.min(100, k.handover_pct) + '%"></div></div><b>' + fmt(k.handover_pct, 1) + '%</b></div>' +
+          '<div class="pj-dual-row"><span>吨位</span><div class="pj-bar-track"><div class="pj-bar-fill green" style="width:' + Math.min(100, k.handover_wt_pct) + '%"></div></div><b>' + fmt(k.handover_wt_pct, 1) + '%</b></div>' +
         '</div>' +
-        '<div class="pj-kpi-meta"><div>已交接吨位 <b>' + fmt(k.handover_wt_t, 2) + ' t</b></div><div>剩余待交接 <b>' + fmt(k.effective_cnt - k.handover_cnt, 0) + ' 根</b></div></div>' +
+        '<div class="pj-kpi-meta"><div>已交接 <b>' + fmt(k.handover_cnt, 0) + ' 根</b></div><div>已交接吨位 <b>' + fmt(k.handover_wt_t, 2) + ' t</b></div></div>' +
       '</div>' +
       '<div class="pj-kpi-card ' + (k.wip_overdue_14d > 0 ? 'st-bad' : (k.wip_overdue_7d > 0 ? 'st-warn' : 'st-ok')) + ' clickable" id="pjKpiWip">' +
-        '<div class="pj-kpi-head"><span class="pj-kpi-title">在制 WIP 堆积与超期</span><span class="pj-pill ' + (k.wip_overdue_14d > 0 ? 'bad' : 'warn') + '">>14天 ' + k.wip_overdue_14d + ' 根</span></div>' +
-        '<div class="pj-kpi-val">' + fmt(k.wip_total, 0) + ' <span style="font-size:13px;font-weight:500;color:var(--ink-3)">根</span></div>' +
-        '<div class="pj-kpi-sub">在制重量 <b>' + fmt(k.wip_wt_t, 2) + ' 吨</b> · 点击穿透滞留明细</div>' +
+        '<div class="pj-kpi-head"><span class="pj-kpi-title">在制 WIP 堆积与瓶颈</span><span class="pj-pill ' + (k.wip_overdue_14d > 0 ? 'bad' : 'warn') + '">&gt;14天 ' + k.wip_overdue_14d + ' 根</span></div>' +
+        '<div class="pj-kpi-val">' + fmt(k.wip_total, 0) + ' <span style="font-size:13px;font-weight:500;color:var(--ink-3)">根 · ' + fmt(k.wip_wt_t, 1) + 't</span></div>' +
+        '<div class="pj-kpi-sub">当前最大瓶颈：<b>' + btlText + '</b></div>' +
         '<div class="pj-kpi-meta"><div>滞留 &gt;7 天 <b style="color:var(--orange)">' + k.wip_overdue_7d + ' 根</b></div><div>滞留 &gt;14 天 <b style="color:var(--red)">' + k.wip_overdue_14d + ' 根</b></div></div>' +
       '</div>' +
       '<div class="pj-kpi-card st-ok clickable" id="pjKpiPal">' +
         '<div class="pj-kpi-head"><span class="pj-kpi-title">制作托盘齐套率</span><span class="pj-pill blue">' + k.complete_pallets + ' / ' + k.total_pallets + '</span></div>' +
         '<div class="pj-kpi-val">' + fmt(k.pallet_complete_pct, 1) + '%</div>' +
         '<div class="pj-bar-track"><div class="pj-bar-fill green" style="width:' + Math.min(100, k.pallet_complete_pct) + '%"></div></div>' +
-        '<div class="pj-kpi-meta"><div>在制托盘 <b>' + k.in_progress_pallets + ' 个</b></div><div>未开始托盘 <b>' + k.not_started_pallets + ' 个</b></div></div>' +
+        '<div class="pj-kpi-meta"><div>在制 / 未开始 <b>' + k.in_progress_pallets + ' / ' + k.not_started_pallets + '</b></div><div>差≤5根冲刺 <b style="color:var(--orange)">' + (k.near_complete_pallets || 0) + ' 个</b></div></div>' +
       '</div>' +
     '</div>';
 
-    // 2. 双班组进度对比条（集萃 vs 惠森）
+    // 2. 全盘工序状态全景条（100% 堆叠，点击直达对应阶段台账）
+    const STAGE_COLORS = {
+      handover: '#10b981',
+      release: '#0891b2',
+      weld: '#2563eb',
+      fit: '#8b5cf6',
+      cut: '#f59e0b',
+      not_started: '#94a3b8',
+    };
+    const stageDist = d.stage_dist || [];
+    const stageSegs = stageDist.filter(s => (isWt ? s.wt_pct : s.cnt_pct) > 0).map(s => {
+      const pct = isWt ? s.wt_pct : s.cnt_pct;
+      const col = STAGE_COLORS[s.key] || '#64748b';
+      const tip = s.label + '：' + s.cnt + ' 根 (' + s.cnt_pct + '%) · ' + fmt(s.wt_t, 2) + 't (' + s.wt_pct + '%) · 点击穿透台账';
+      const lbl = pct >= 9 ? (esc(s.label.replace('已交接集配', '已交接').replace('已放行待交接', '待交接').replace('已焊接待放行', '待放行').replace('已组对待焊接', '待焊接').replace('已下料待组对', '待组对')) + ' ' + pct + '%') : '';
+      return '<div class="pj-stack-seg clickable" data-drill-stage="' + esc(s.key) + '" style="width:' + Math.max(0.8, pct) + '%;background:' + col + '" title="' + esc(tip) + '">' + lbl + '</div>';
+    }).join('');
+    const stageLegends = stageDist.map(s => {
+      const col = STAGE_COLORS[s.key] || '#64748b';
+      const val = isWt ? (fmt(s.wt_t, 1) + 't / ' + s.wt_pct + '%') : (s.cnt + '根 / ' + s.cnt_pct + '%');
+      return '<span class="pj-stack-lg clickable" data-drill-stage="' + esc(s.key) + '" title="点击筛选该阶段管段"><i style="background:' + col + '"></i>' + esc(s.label) + ' <b>' + val + '</b></span>';
+    }).join('');
+    const stageBarPanel = stageDist.length
+      ? '<div class="pj-panel pj-stage-pan">' +
+          '<div class="pj-panel-head" style="margin-bottom:8px">' +
+            '<div class="pj-panel-title">全盘管段状态全景分布（100% 堆叠 · ' + (isWt ? '按吨位' : '按根数') + '）</div>' +
+            '<span style="font-size:var(--fs-xs);color:var(--ink-3)">点击任意色段或图例直达对应阶段管段明细</span>' +
+          '</div>' +
+          '<div class="pj-stack-bar pj-stack-bar-lg">' + stageSegs + '</div>' +
+          '<div class="pj-stack-legend" style="margin-top:8px">' + stageLegends + '</div>' +
+        '</div>'
+      : '';
+
+    // 3. 双班组进度对比卡（支持迷你 6 色状态条 + WIP/超期 + 点击下钻）
     const teamHtml = (d.teams || []).length
-      ? '<div class="pj-team-grid">' + d.teams.map(t =>
-          '<div class="pj-team-card">' +
+      ? '<div class="pj-team-grid">' + d.teams.map(t => {
+          const tTotal = Math.max(1, t.total || 0);
+          const miniSegs = [
+            ['handover', t.st_handover], ['release', t.st_release], ['weld', t.st_weld],
+            ['fit', t.st_fit], ['cut', t.st_cut], ['not_started', t.st_not_started],
+          ].filter(([, v]) => v > 0).map(([sk, v]) => {
+            const p = Math.round((v * 1000) / tTotal) / 10;
+            return '<div class="pj-mini-seg" style="width:' + p + '%;background:' + STAGE_COLORS[sk] + '" title="' + sk + ': ' + v + '根 (' + p + '%)"></div>';
+          }).join('');
+          return '<div class="pj-team-card clickable" data-drill-team="' + esc(t.team) + '" title="点击查看 ' + esc(t.team) + ' 管段明细">' +
             '<div class="pj-team-top">' +
               '<span class="pj-team-name">' + esc(t.team) + '</span>' +
-              '<span class="pj-pill muted">占根数 ' + t.cnt_share + '% · 占吨位 ' + t.wt_share + '%</span>' +
+              '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+                '<span class="pj-pill muted">占根数 ' + t.cnt_share + '% · 占吨位 ' + t.wt_share + '%</span>' +
+                (t.wip_overdue_14d > 0
+                  ? '<span class="pj-pill bad">超14天 ' + t.wip_overdue_14d + '</span>'
+                  : (t.wip_overdue_7d > 0 ? '<span class="pj-pill warn">超7天 ' + t.wip_overdue_7d + '</span>' : '')) +
+              '</div>' +
             '</div>' +
-            '<div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">' +
-              '<span>交接进度：<b>' + t.handover + ' / ' + t.total + ' 根 (' + t.handover_pct + '%)</b></span>' +
-              '<span>吨位：<b>' + fmt(t.hand_wt_t, 1) + ' / ' + fmt(t.wt_t, 1) + ' t (' + t.hand_wt_pct + '%)</b></span>' +
+            '<div class="pj-dual-bars" style="margin-bottom:6px">' +
+              '<div class="pj-dual-row"><span>根数</span><div class="pj-bar-track"><div class="pj-bar-fill blue" style="width:' + Math.min(100, t.handover_pct) + '%"></div></div><b>' + t.handover + '/' + t.total + ' (' + t.handover_pct + '%)</b></div>' +
+              '<div class="pj-dual-row"><span>吨位</span><div class="pj-bar-track"><div class="pj-bar-fill green" style="width:' + Math.min(100, t.hand_wt_pct) + '%"></div></div><b>' + fmt(t.hand_wt_t, 1) + '/' + fmt(t.wt_t, 1) + 't (' + t.hand_wt_pct + '%)</b></div>' +
             '</div>' +
-            '<div class="pj-bar-track"><div class="pj-bar-fill blue" style="width:' + Math.min(100, t.handover_pct) + '%"></div></div>' +
+            (miniSegs ? '<div class="pj-mini-stack" title="班组当前工序状态分布（绿已交/青待交/蓝待放/紫待焊/橙待组/灰未开）">' + miniSegs + '</div>' : '') +
             '<div class="pj-team-nums">' +
               '<span>下料 <b>' + t.cut + '</b></span><span>组对 <b>' + t.fit + '</b></span>' +
               '<span>焊接 <b>' + t.weld + '</b></span><span>放行 <b>' + t.release + '</b></span>' +
               '<span>交接 <b>' + t.handover + '</b></span>' +
+              '<span style="margin-left:auto">在制 WIP <b>' + (t.wip_cnt || 0) + '</b> 根</span>' +
             '</div>' +
-          '</div>'
-        ).join('') + '</div>'
+          '</div>';
+        }).join('') + '</div>'
       : '';
 
-    // 3. 工序漏斗 + 日产出/S曲线
+    // 4. 工序漏斗 + 日产出/S曲线
+    const funnelSteps = d.funnel || [];
+    const funnelCols = Math.min(7, Math.max(5, funnelSteps.length));
     const funnelHtml = '<div class="pj-panel">' +
       '<div class="pj-panel-head">' +
         '<div class="pj-panel-title">工序推进漏斗 &amp; 在制 WIP 滞留</div>' +
         '<div style="font-size:11px;color:var(--ink-3)">放行主管签审率 <b>' + k.rel_sup_rate + '%</b> · 放行质检签审率 <b>' + k.rel_qc_rate + '%</b></div>' +
       '</div>' +
-      '<div class="pj-funnel">' + (d.funnel || []).map(f =>
-        '<div class="pj-funnel-step" data-drill-stage="' + esc(f.key) + '">' +
-          '<div class="pj-funnel-lbl">' + esc(f.label) + '</div>' +
+      '<div class="pj-funnel" style="--fn-cols:' + funnelCols + '">' + funnelSteps.map(f => {
+        const pct = isWt ? f.cum_wt_pct : f.cum_pct;
+        const barCol = f.key === 'handover' ? 'green' : (f.is_bottleneck ? 'red' : 'blue');
+        return '<div class="pj-funnel-step' + (f.is_bottleneck ? ' is-bottleneck' : '') + '" data-drill-stage="' + esc(f.key) + '">' +
+          '<div class="pj-funnel-head">' +
+            '<span class="pj-funnel-lbl">' + esc(f.label) + '</span>' +
+            (f.is_bottleneck ? '<span class="pj-pill bad" style="padding:0 5px;font-size:10px">瓶颈</span>' : '') +
+          '</div>' +
           '<div class="pj-funnel-cnt">' + fmt(f.cum_cnt, 0) + ' <span style="font-size:11px;font-weight:500;color:var(--ink-3)">(' + f.cum_pct + '%)</span></div>' +
+          '<div class="pj-bar-track" style="margin:5px 0 4px;height:6px"><div class="pj-bar-fill ' + barCol + '" style="width:' + Math.min(100, pct) + '%"></div></div>' +
           '<div class="pj-funnel-sub">' + fmt(f.cum_wt_t, 1) + ' t (' + f.cum_wt_pct + '%)</div>' +
           (f.key !== 'handover'
-            ? '<div class="pj-funnel-wip">积压 <b>' + f.wip_cnt + '</b> 根 · 中位 ' + f.median_dwell + ' 天' +
+            ? '<div class="pj-funnel-wip">积压 <b>' + f.wip_cnt + '</b> 根 · 中位 ' + f.median_dwell + '天' +
               (f.overdue_7d > 0 ? '<br><span style="color:var(--orange)">&gt;7天 ' + f.overdue_7d + '</span>' : '') +
               (f.overdue_14d > 0 ? ' · <span style="color:var(--red)">&gt;14天 ' + f.overdue_14d + '</span>' : '') +
               '</div>'
             : '<div class="pj-funnel-wip" style="color:var(--green)">最终交付达成</div>') +
-        '</div>'
-      ).join('') + '</div>' +
+        '</div>';
+      }).join('') + '</div>' +
     '</div>';
 
     const chartPanel = '<div class="pj-panel">' +
@@ -304,73 +378,100 @@ window.PROJECT = (function () {
       (ST.ovChartMode === 'daily' ? renderDailyChartSvg(d.daily_trend || []) : renderSCurveSvg(d.s_curve || [])) +
     '</div>';
 
-    // 4. 区域层级进度 + 托盘尾项督办
+    // 5. 区域层级进度矩阵（补齐待交接列 + 内嵌可视化进度条）
     let areaRowsHtml = '';
     (d.areas || []).forEach(a => {
       const exp = !!ST.expandedAreas[a.area1];
+      const barPct = isWt ? a.hand_wt_pct : a.handover_pct;
       areaRowsHtml += '<tr class="pj-row-click" data-toggle-area="' + esc(a.area1) + '">' +
-        '<td><b>' + (exp ? '▾ ' : '▸ ') + esc(a.area1) + '</b></td>' +
+        '<td><b>' + (exp ? '▾ ' : '▸ ') + esc(a.area1) + '</b>' + (a.wip_overdue_7d > 0 ? ' <span class="pj-pill warn" style="padding:0 5px;font-size:10px" title="滞留>7天管段数">滞' + a.wip_overdue_7d + '</span>' : '') + '</td>' +
         '<td class="num">' + a.total + '</td><td class="num">' + fmt(a.wt_t, 1) + '</td>' +
         '<td class="num">' + a.not_started + '</td><td class="num">' + a.cut + '</td>' +
-        '<td class="num">' + a.fit + '</td><td class="num">' + a.weld + '</td>' +
-        '<td class="num"><b>' + a.handover + '</b> (' + a.handover_pct + '%)</td>' +
+        '<td class="num">' + a.fit + '</td><td class="num">' + a.weld + '</td><td class="num">' + (a.release || 0) + '</td>' +
+        '<td class="num"><div class="pj-cell-prog"><span><b>' + a.handover + '</b> (' + barPct + '%)</span><div class="pj-bar-track"><div class="pj-bar-fill green" style="width:' + Math.min(100, barPct) + '%"></div></div></div></td>' +
         '<td class="ctr"><button type="button" class="en-op-btn" data-drill-area="' + esc(a.area1) + '">明细</button></td>' +
       '</tr>';
       if (exp) {
         (a.children || []).forEach(ch => {
+          const chPct = isWt ? ch.hand_wt_pct : ch.handover_pct;
           areaRowsHtml += '<tr class="pj-sub-row">' +
             '<td style="padding-left:22px">' + esc(ch.area2) + '</td>' +
             '<td class="num">' + ch.total + '</td><td class="num">' + fmt(ch.wt_t, 1) + '</td>' +
-            '<td class="num">—</td><td class="num">' + ch.cut + '</td>' +
-            '<td class="num">' + ch.fit + '</td><td class="num">' + ch.weld + '</td>' +
-            '<td class="num">' + ch.handover + ' (' + ch.handover_pct + '%)</td><td></td>' +
+            '<td class="num">' + (ch.not_started != null ? ch.not_started : '—') + '</td><td class="num">' + ch.cut + '</td>' +
+            '<td class="num">' + ch.fit + '</td><td class="num">' + ch.weld + '</td><td class="num">' + (ch.release || 0) + '</td>' +
+            '<td class="num"><div class="pj-cell-prog"><span>' + ch.handover + ' (' + chPct + '%)</span><div class="pj-bar-track"><div class="pj-bar-fill blue" style="width:' + Math.min(100, chPct) + '%"></div></div></div></td><td></td>' +
           '</tr>';
         });
       }
     });
 
     const areaPanel = '<div class="pj-panel">' +
-      '<div class="pj-panel-head"><div class="pj-panel-title">区域进度矩阵（点击展开二级区域）</div></div>' +
+      '<div class="pj-panel-head"><div class="pj-panel-title">区域进度矩阵（点击展开二级区域 · 进度条' + (isWt ? '按吨位' : '按根数') + '）</div></div>' +
       '<div class="pj-table-wrap"><table class="pj-table"><thead><tr>' +
-        '<th>区域</th><th class="num">有效根数</th><th class="num">吨位(t)</th>' +
-        '<th class="num">未开始</th><th class="num">待组对</th><th class="num">待焊接</th><th class="num">待放行</th>' +
-        '<th class="num">已交接(%)</th><th class="ctr">穿透</th>' +
-      '</tr></thead><tbody>' + (areaRowsHtml || '<tr><td colspan="9" class="ctr">暂无数据</td></tr>') + '</tbody></table></div>' +
+        '<th>区域</th><th class="num">有效根</th><th class="num">吨位(t)</th>' +
+        '<th class="num">未开始</th><th class="num">待组对</th><th class="num">待焊接</th><th class="num">待放行</th><th class="num">待交接</th>' +
+        '<th class="num">已交接进度</th><th class="ctr">穿透</th>' +
+      '</tr></thead><tbody>' + (areaRowsHtml || '<tr><td colspan="10" class="ctr">暂无数据</td></tr>') + '</tbody></table></div>' +
     '</div>';
 
-    const tailRows = (d.tail_pallets || []).map(p =>
-      '<tr class="pj-row-click" data-drill-pallet="' + esc(p.fab_pallet) + '">' +
+    // 6. 托盘齐套与尾项督办（含快捷过滤 + 进度条 + 卡点微标）
+    const allTails = d.tail_pallets || [];
+    const filteredTails = allTails.filter(p => {
+      if (ST.ovTailFilter === 'r3') return p.remaining <= 3;
+      if (ST.ovTailFilter === 'r5') return p.remaining <= 5;
+      return true;
+    });
+    const tailRows = filteredTails.map(p => {
+      let stuckTag = '';
+      if ((p.release || 0) > p.handover) stuckTag = '<span class="pj-pill blue" style="padding:0 5px;font-size:10px">待交接</span>';
+      else if ((p.not_started || 0) > 0) stuckTag = '<span class="pj-pill muted" style="padding:0 5px;font-size:10px">含未下料' + p.not_started + '</span>';
+      else stuckTag = '<span class="pj-pill warn" style="padding:0 5px;font-size:10px">在制冲刺</span>';
+      return '<tr class="pj-row-click" data-drill-pallet="' + esc(p.fab_pallet) + '">' +
         '<td><b>' + esc(p.fab_pallet) + '</b></td>' +
         '<td>' + esc(p.area1) + '/' + esc(p.block) + '</td>' +
         '<td class="num">' + p.handover + '/' + p.total + '</td>' +
-        '<td class="num"><span class="pj-pill ' + (p.remaining <= 3 ? 'bad' : (p.remaining <= 5 ? 'warn' : 'muted')) + '">差 ' + p.remaining + ' 根</span></td>' +
-        '<td class="num">' + p.handover_pct + '%</td>' +
+        '<td class="num"><span class="pj-pill ' + (p.remaining <= 3 ? 'bad' : (p.remaining <= 5 ? 'warn' : 'muted')) + '">差 ' + p.remaining + ' 根</span> ' + stuckTag + '</td>' +
+        '<td class="num"><div class="pj-cell-prog"><span>' + p.handover_pct + '%</span><div class="pj-bar-track"><div class="pj-bar-fill ' + (p.handover_pct >= 80 ? 'green' : 'blue') + '" style="width:' + Math.min(100, p.handover_pct) + '%"></div></div></div></td>' +
         '<td class="num">' + fmt(p.wt_t, 2) + '</td>' +
-      '</tr>'
-    ).join('');
+      '</tr>';
+    }).join('');
 
     const tailPanel = '<div class="pj-panel">' +
       '<div class="pj-panel-head">' +
         '<div class="pj-panel-title">托盘齐套与“临门一脚”尾项督办</div>' +
-        '<span class="pj-pill muted">点击行直达缺失管段</span>' +
+        '<div class="pj-seg">' +
+          '<button type="button" class="pj-seg-btn' + (ST.ovTailFilter === 'all' ? ' active' : '') + '" data-ov-tail="all">全部(' + allTails.length + ')</button>' +
+          '<button type="button" class="pj-seg-btn' + (ST.ovTailFilter === 'r3' ? ' active' : '') + '" data-ov-tail="r3">差≤3根</button>' +
+          '<button type="button" class="pj-seg-btn' + (ST.ovTailFilter === 'r5' ? ' active' : '') + '" data-ov-tail="r5">差≤5根</button>' +
+        '</div>' +
       '</div>' +
       '<div class="pj-table-wrap" style="max-height:360px;overflow-y:auto"><table class="pj-table"><thead><tr>' +
-        '<th>制作托盘号</th><th>区域/分段</th><th class="num">交接/总</th><th class="num">尾项</th><th class="num">齐套率</th><th class="num">吨位(t)</th>' +
-      '</tr></thead><tbody>' + (tailRows || '<tr><td colspan="6" class="ctr">暂无在制尾项托盘</td></tr>') + '</tbody></table></div>' +
+        '<th>制作托盘号</th><th>区域/分段</th><th class="num">交接/总</th><th class="num">尾项与卡点</th><th class="num">齐套率</th><th class="num">吨位(t)</th>' +
+      '</tr></thead><tbody>' + (tailRows || '<tr><td colspan="6" class="ctr">当前筛选无尾项托盘</td></tr>') + '</tbody></table></div>' +
     '</div>';
 
-    wrap.innerHTML = batchBar + kpiHtml + teamHtml +
+    wrap.innerHTML = batchBar + kpiHtml + stageBarPanel + teamHtml +
       '<div class="pj-grid-60-40">' + funnelHtml + chartPanel + '</div>' +
       '<div class="pj-grid-2">' + areaPanel + tailPanel + '</div>';
 
     // 事件绑定
     const on = (id, fn) => { const el = $(id); if (el) el.addEventListener('click', fn); };
+    on('pjOvGoAnom', () => switchView('anomalies'));
     on('pjKpiTotal', () => drillToSpools({}));
     on('pjKpiHand', () => drillToSpools({ stage: 'handover' }));
     on('pjKpiWip', () => drillToSpools({ stage: 'wip', wip_overdue: '7' }));
     on('pjKpiPal', () => drillToSpools({ mode: 'pallet' }));
+    wrap.querySelectorAll('[data-ov-metric]').forEach(btn => {
+      btn.addEventListener('click', () => { ST.ovMetric = btn.dataset.ovMetric; renderOverview(ST.ovData); });
+    });
+    wrap.querySelectorAll('[data-ov-tail]').forEach(btn => {
+      btn.addEventListener('click', () => { ST.ovTailFilter = btn.dataset.ovTail; renderOverview(ST.ovData); });
+    });
     wrap.querySelectorAll('[data-drill-stage]').forEach(el => {
       el.addEventListener('click', () => drillToSpools({ stage: el.dataset.drillStage }));
+    });
+    wrap.querySelectorAll('[data-drill-team]').forEach(el => {
+      el.addEventListener('click', () => drillToSpools({ team: el.dataset.drillTeam }));
     });
     wrap.querySelectorAll('[data-ov-chart]').forEach(btn => {
       btn.addEventListener('click', () => { ST.ovChartMode = btn.dataset.ovChart; renderOverview(ST.ovData); });
@@ -393,9 +494,10 @@ window.PROJECT = (function () {
 
   function renderDailyChartSvg(rows) {
     if (!rows.length) return '<div class="pj-empty">暂无日产出数据</div>';
-    const W = 520, H = 220, padL = 38, padR = 12, padT = 16, padB = 28;
+    const W = 520, H = 220, padL = 38, padR = 14, padT = 18, padB = 28;
     const pw = W - padL - padR, ph = H - padT - padB;
     const maxV = Math.max(10, ...rows.map(r => Math.max(r.cut, r.fit, r.weld, r.handover)));
+    const avgHand = rows.reduce((a, r) => a + (r.handover || 0), 0) / rows.length;
     const xOf = i => padL + (i + 0.5) * (pw / rows.length);
     const yOf = v => padT + ph - (v / maxV) * ph;
     let svg = '';
@@ -405,49 +507,69 @@ window.PROJECT = (function () {
       svg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--line)" stroke-dasharray="' + (g ? '3 3' : '') + '"/>';
       svg += '<text x="' + (padL - 5) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" font-size="10" fill="var(--ink-4)">' + Math.round(val) + '</text>';
     }
+    if (avgHand > 0) {
+      const ay = yOf(avgHand);
+      svg += '<line x1="' + padL + '" y1="' + ay.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + ay.toFixed(1) + '" stroke="var(--green)" stroke-width="1" stroke-dasharray="4 3" opacity="0.7"/>';
+      svg += '<text x="' + (W - padR) + '" y="' + (ay - 3).toFixed(1) + '" text-anchor="end" font-size="9" font-weight="600" fill="var(--green)">日均交接 ' + avgHand.toFixed(1) + '</text>';
+    }
     const bw = Math.max(6, (pw / rows.length) * 0.45);
     rows.forEach((r, i) => {
       const x = xOf(i);
       const bh = (r.cut / maxV) * ph;
-      svg += '<rect x="' + (x - bw / 2).toFixed(1) + '" y="' + (padT + ph - bh).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="var(--blue-soft)" stroke="var(--blue-ring)" stroke-width="0.6"/>';
+      const tip = r.date + ' · 下料 ' + r.cut + ' / 组对 ' + r.fit + ' / 焊接 ' + r.weld + ' / 交接 ' + r.handover + ' 根' + (r.handover_wt_t ? (' (' + r.handover_wt_t + 't)') : '');
+      svg += '<rect x="' + (x - bw / 2).toFixed(1) + '" y="' + (padT + ph - bh).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + bh.toFixed(1) + '" rx="2" fill="var(--blue-soft)" stroke="var(--blue-ring)" stroke-width="0.6"><title>' + esc(tip) + '</title></rect>';
       if (rows.length <= 10 || i % 2 === 0) {
         svg += '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="9" fill="var(--ink-3)">' + esc(r.date.slice(5)) + '</text>';
       }
     });
-    const lineFor = (key, color) => {
+    const lineFor = (key, color, showDots) => {
       const d = rows.map((r, i) => (i ? 'L ' : 'M ') + xOf(i).toFixed(1) + ' ' + yOf(r[key]).toFixed(1)).join(' ');
-      return '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2"/>';
+      let dots = '';
+      if (showDots) {
+        rows.forEach((r, i) => {
+          const tip = r.date + ' 交接：' + r.handover + ' 根' + (r.handover_wt_t ? (' / ' + r.handover_wt_t + 't') : '');
+          dots += '<circle cx="' + xOf(i).toFixed(1) + '" cy="' + yOf(r[key]).toFixed(1) + '" r="3" fill="' + color + '"><title>' + esc(tip) + '</title></circle>';
+        });
+      }
+      return '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2"/>' + dots;
     };
-    svg += lineFor('fit', 'var(--orange)') + lineFor('weld', 'var(--blue)') + lineFor('handover', 'var(--green)');
+    svg += lineFor('fit', 'var(--orange)', false) + lineFor('weld', 'var(--blue)', false) + lineFor('handover', 'var(--green)', true);
     return '<svg class="pj-svg" viewBox="0 0 ' + W + ' ' + H + '">' + svg + '</svg>' +
       '<div style="display:flex;gap:12px;font-size:11px;color:var(--ink-3);justify-content:flex-end">' +
-      '<span>■ 下料(柱)</span><span style="color:var(--orange)">— 组对</span><span style="color:var(--blue)">— 焊接</span><span style="color:var(--green)">— 交接</span></div>';
+      '<span>■ 下料(柱)</span><span style="color:var(--orange)">— 组对</span><span style="color:var(--blue)">— 焊接</span><span style="color:var(--green)">● 交接(含日均线)</span></div>';
   }
 
   function renderSCurveSvg(snaps) {
     if (!snaps.length) return '<div class="pj-empty">多次全量导入后自动生成项目 S 曲线</div>';
-    const W = 520, H = 220, padL = 42, padR = 14, padT = 16, padB = 28;
+    const W = 520, H = 220, padL = 42, padR = 24, padT = 18, padB = 28;
     const pw = W - padL - padR, ph = H - padT - padB;
-    const maxV = Math.max(10, ...snaps.map(s => Math.max(s.cut, s.handover)));
+    const maxV = Math.max(10, ...snaps.map(s => Math.max(s.effective || 0, s.cut, s.handover)));
     const xOf = i => snaps.length === 1 ? padL + pw / 2 : padL + (i / (snaps.length - 1)) * pw;
     const yOf = v => padT + ph - (v / maxV) * ph;
     let svg = '';
     for (let g = 0; g <= 4; g++) {
       const val = (maxV * g) / 4;
       const y = yOf(val);
-      svg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--line)" stroke-dasharray="3 3"/>';
+      svg += '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--line)" stroke-dasharray="' + (g ? '3 3' : '') + '"/>';
       svg += '<text x="' + (padL - 5) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" font-size="10" fill="var(--ink-4)">' + Math.round(val) + '</text>';
     }
-    const drawSeries = (key, color) => {
+    const lastEff = snaps[snaps.length - 1].effective || 0;
+    if (lastEff > 0) {
+      const ey = yOf(lastEff);
+      svg += '<line x1="' + padL + '" y1="' + ey.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + ey.toFixed(1) + '" stroke="var(--ink-4)" stroke-width="1" stroke-dasharray="4 3"/>';
+      svg += '<text x="' + (W - padR) + '" y="' + (ey - 3).toFixed(1) + '" text-anchor="end" font-size="9" fill="var(--ink-3)">总有效 ' + lastEff + ' 根</text>';
+    }
+    const drawSeries = (key, lbl, color) => {
       let d = '', dots = '';
       snaps.forEach((s, i) => {
         const cx = xOf(i), cy = yOf(s[key]);
         d += (i ? ' L ' : 'M ') + cx.toFixed(1) + ' ' + cy.toFixed(1);
-        dots += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="3.5" fill="' + color + '"/>';
+        const pct = s.effective ? (' (' + Math.round((s[key] * 1000) / s.effective) / 10 + '%)') : '';
+        dots += '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="3.5" fill="' + color + '"><title>' + esc(s.date + ' ' + lbl + '：' + s[key] + ' 根' + pct) + '</title></circle>';
       });
       return (snaps.length > 1 ? '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="2.2"/>' : '') + dots;
     };
-    svg += drawSeries('cut', 'var(--blue)') + drawSeries('weld', 'var(--orange)') + drawSeries('handover', 'var(--green)');
+    svg += drawSeries('cut', '累计下料', 'var(--blue)') + drawSeries('weld', '累计焊接', 'var(--orange)') + drawSeries('handover', '累计交接', 'var(--green)');
     snaps.forEach((s, i) => {
       svg += '<text x="' + xOf(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="9" fill="var(--ink-3)">' + esc(s.date.slice(5)) + '</text>';
     });
