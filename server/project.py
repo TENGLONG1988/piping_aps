@@ -1437,16 +1437,55 @@ WHERE project_no=? AND is_active=1 AND is_excluded=0
     if eff_cnt == 0:
         return {'project_no': project_no, 'config': cfg, 'empty': True}
 
+    def _is_treated(val):
+        s = (val or '').strip()
+        return bool(s) and s not in ('无', '无要求', '不处理', '未标注', '-', '/', 'N/A', 'NA', 'NONE', 'none')
+
+    def _new_bucket():
+        return {'cnt': 0, 'wt': 0.0, 'hand': 0, 'area': 0.0}
+
+    def _pack_buckets(bmap, limit=None, include_area=False):
+        items = []
+        for k, v in bmap.items():
+            item = {
+                'name': k,
+                'cnt': v['cnt'],
+                'cnt_pct': round(v['cnt'] * 100.0 / eff_cnt, 1),
+                'wt_t': round(v['wt'] / 1000.0, 2),
+                'wt_pct': round(v['wt'] * 100.0 / tot_wt, 1) if tot_wt else 0.0,
+                'hand_pct': round(v['hand'] * 100.0 / v['cnt'], 1) if v['cnt'] else 0.0,
+            }
+            if include_area:
+                item['area_m2'] = round(v['area'], 1)
+            items.append(item)
+        items.sort(key=lambda x: (-x['cnt'], -x['wt_t'], x['name']))
+        return items[:limit] if limit else items
+
     a1s, a2s, gbs, blks, isos, pals = set(), set(), set(), set(), set(), set()
     weights, lengths = [], []
     tot_wt = tot_len = tot_in_area = tot_out_area = 0.0
     dn_map = defaultdict(lambda: {'cnt': 0, 'wt': 0.0, 'hand': 0, 'hand_wt': 0.0})
-    dn_bands = [('小管(≤DN50)', 0, 50), ('中管(DN65-150)', 50.001, 150), ('大管(DN200-300)', 150.001, 300), ('超大管(>DN300)', 300.001, 99999)]
-    band_stats = {lbl: {'label': lbl, 'cnt': 0, 'wt': 0.0, 'hand': 0, 'hand_wt': 0.0} for lbl, _, _ in dn_bands}
+    dn_bands = [
+        ('小管(≤DN50)', 0, 50, 'small'),
+        ('中管(DN65-150)', 50.001, 150, 'medium'),
+        ('大管(DN200-300)', 150.001, 300, 'large'),
+        ('超大管(>DN300)', 300.001, 99999, 'xlarge'),
+    ]
+    band_stats = {lbl: {'label': lbl, 'key': bk, 'cnt': 0, 'wt': 0.0, 'hand': 0, 'hand_wt': 0.0} for lbl, _, _, bk in dn_bands}
     sys_map = defaultdict(lambda: {'cnt': 0, 'wt': 0.0, 'hand': 0})
     mat_map = defaultdict(lambda: {'cnt': 0, 'wt': 0.0, 'hand': 0})
-    grade_cnt, stage_cnt, type_cnt, in_surf_cnt, out_surf_cnt, route_cnt = Counter(), Counter(), Counter(), Counter(), Counter(), Counter()
+    grade_map = defaultdict(_new_bucket)
+    stage_map = defaultdict(_new_bucket)
+    type_map = defaultdict(_new_bucket)
+    in_surf_map = defaultdict(_new_bucket)
+    out_surf_map = defaultdict(_new_bucket)
+    route_map = defaultdict(_new_bucket)
+
     insul_cnt = ndt_cnt = shop_test_cnt = 0
+    rt_cnt = ut_cnt = mt_cnt = pt_cnt = 0
+    rt_wt = ut_wt = mt_wt = pt_wt = shop_test_wt = insul_wt = 0.0
+    in_req_cnt = out_req_cnt = dual_surf_cnt = route_miss_cnt = 0
+    in_req_area = out_req_area = 0.0
 
     for (a1, a2, gb, blk, iso, pal, mat, dn, ln, wt, in_a, out_a,
          stype, pgrade, wstage, psys, insf, outsf, sroute, insul,
@@ -1458,12 +1497,13 @@ WHERE project_no=? AND is_active=1 AND is_excluded=0
         if iso: isos.add(iso)
         if pal: pals.add(pal)
         wt = float(wt or 0); ln = float(ln or 0); dn = float(dn or 0)
-        tot_wt += wt; tot_len += ln; tot_in_area += float(in_a or 0); tot_out_area += float(out_a or 0)
+        in_a = float(in_a or 0); out_a = float(out_a or 0)
+        tot_wt += wt; tot_len += ln; tot_in_area += in_a; tot_out_area += out_a
         weights.append(wt); lengths.append(ln)
         dn_key = int(dn) if dn.is_integer() else dn
         dm = dn_map[dn_key]; dm['cnt'] += 1; dm['wt'] += wt
         if d_hand: dm['hand'] += 1; dm['hand_wt'] += wt
-        for lbl, lo, hi in dn_bands:
+        for lbl, lo, hi, _ in dn_bands:
             if lo <= dn <= hi:
                 bs = band_stats[lbl]; bs['cnt'] += 1; bs['wt'] += wt
                 if d_hand: bs['hand'] += 1; bs['hand_wt'] += wt
@@ -1472,12 +1512,40 @@ WHERE project_no=? AND is_active=1 AND is_excluded=0
         if d_hand: sm['hand'] += 1
         mm = mat_map[mat or '未知']; mm['cnt'] += 1; mm['wt'] += wt
         if d_hand: mm['hand'] += 1
-        grade_cnt[pgrade or '未标注'] += 1; stage_cnt[wstage or '未标注'] += 1
-        type_cnt[stype or '未标注'] += 1; in_surf_cnt[insf or '未标注'] += 1
-        out_surf_cnt[outsf or '未标注'] += 1; route_cnt[sroute or '缺失'] += 1
-        if float(insul or 0) > 0: insul_cnt += 1
-        if (float(rt or 0) + float(ut or 0) + float(mt or 0) + float(pt or 0)) > 0: ndt_cnt += 1
-        if _to_float(sp_str, 0.0) > 0: shop_test_cnt += 1
+
+        for bmap, key, area_v in (
+            (grade_map, pgrade or '未标注', 0.0),
+            (stage_map, wstage or '未标注', 0.0),
+            (type_map, stype or '未标注', 0.0),
+            (in_surf_map, insf or '未标注', in_a),
+            (out_surf_map, outsf or '未标注', out_a),
+            (route_map, sroute or '缺失', out_a),
+        ):
+            bk = bmap[key]
+            bk['cnt'] += 1; bk['wt'] += wt; bk['area'] += area_v
+            if d_hand: bk['hand'] += 1
+
+        has_in = _is_treated(insf)
+        has_out = _is_treated(outsf)
+        if has_in:
+            in_req_cnt += 1; in_req_area += in_a
+        if has_out:
+            out_req_cnt += 1; out_req_area += out_a
+        if has_in and has_out:
+            dual_surf_cnt += 1
+        if not (sroute or '').strip():
+            route_miss_cnt += 1
+
+        if float(insul or 0) > 0:
+            insul_cnt += 1; insul_wt += wt
+        rt_v = float(rt or 0); ut_v = float(ut or 0); mt_v = float(mt or 0); pt_v = float(pt or 0)
+        if rt_v > 0: rt_cnt += 1; rt_wt += wt
+        if ut_v > 0: ut_cnt += 1; ut_wt += wt
+        if mt_v > 0: mt_cnt += 1; mt_wt += wt
+        if pt_v > 0: pt_cnt += 1; pt_wt += wt
+        if (rt_v + ut_v + mt_v + pt_v) > 0: ndt_cnt += 1
+        if _to_float(sp_str, 0.0) > 0:
+            shop_test_cnt += 1; shop_test_wt += wt
 
     weights.sort(); lengths.sort()
     dn_series = []
@@ -1494,14 +1562,14 @@ WHERE project_no=? AND is_active=1 AND is_excluded=0
         })
 
     dn_band_list = [{
-        'label': lbl, 'cnt': band_stats[lbl]['cnt'],
+        'label': lbl, 'key': bk, 'cnt': band_stats[lbl]['cnt'],
         'cnt_pct': round(band_stats[lbl]['cnt'] * 100.0 / eff_cnt, 1),
         'wt_t': round(band_stats[lbl]['wt'] / 1000.0, 2),
         'wt_pct': round(band_stats[lbl]['wt'] * 100.0 / tot_wt, 1) if tot_wt else 0.0,
         'hand_cnt': band_stats[lbl]['hand'],
         'hand_cnt_pct': round(band_stats[lbl]['hand'] * 100.0 / band_stats[lbl]['cnt'], 1) if band_stats[lbl]['cnt'] else 0.0,
         'hand_wt_pct': round(band_stats[lbl]['hand_wt'] * 100.0 / band_stats[lbl]['wt'], 1) if band_stats[lbl]['wt'] else 0.0,
-    } for lbl, _, _ in dn_bands]
+    } for lbl, _, _, bk in dn_bands]
 
     sys_by_wt = sorted([
         {'system': k, 'cnt': v['cnt'], 'wt_t': round(v['wt'] / 1000.0, 2),
@@ -1522,6 +1590,21 @@ WHERE project_no=? AND is_active=1 AND is_excluded=0
         for k, v in mat_map.items()
     ], key=lambda x: -x['cnt'])
 
+    ndt_breakdown = [
+        {'name': '车间试压', 'key': 'shop_test', 'cnt': shop_test_cnt, 'cnt_pct': round(shop_test_cnt * 100.0 / eff_cnt, 1),
+         'wt_t': round(shop_test_wt / 1000.0, 2), 'wt_pct': round(shop_test_wt * 100.0 / tot_wt, 1) if tot_wt else 0.0},
+        {'name': 'RT 射线', 'key': 'rt', 'cnt': rt_cnt, 'cnt_pct': round(rt_cnt * 100.0 / eff_cnt, 1),
+         'wt_t': round(rt_wt / 1000.0, 2), 'wt_pct': round(rt_wt * 100.0 / tot_wt, 1) if tot_wt else 0.0},
+        {'name': 'UT 超声', 'key': 'ut', 'cnt': ut_cnt, 'cnt_pct': round(ut_cnt * 100.0 / eff_cnt, 1),
+         'wt_t': round(ut_wt / 1000.0, 2), 'wt_pct': round(ut_wt * 100.0 / tot_wt, 1) if tot_wt else 0.0},
+        {'name': 'MT 磁粉', 'key': 'mt', 'cnt': mt_cnt, 'cnt_pct': round(mt_cnt * 100.0 / eff_cnt, 1),
+         'wt_t': round(mt_wt / 1000.0, 2), 'wt_pct': round(mt_wt * 100.0 / tot_wt, 1) if tot_wt else 0.0},
+        {'name': 'PT 渗透', 'key': 'pt', 'cnt': pt_cnt, 'cnt_pct': round(pt_cnt * 100.0 / eff_cnt, 1),
+         'wt_t': round(pt_wt / 1000.0, 2), 'wt_pct': round(pt_wt * 100.0 / tot_wt, 1) if tot_wt else 0.0},
+        {'name': '含保温管段', 'key': 'insulation', 'cnt': insul_cnt, 'cnt_pct': round(insul_cnt * 100.0 / eff_cnt, 1),
+         'wt_t': round(insul_wt / 1000.0, 2), 'wt_pct': round(insul_wt * 100.0 / tot_wt, 1) if tot_wt else 0.0},
+    ]
+
     return {
         'project_no': project_no, 'config': cfg, 'empty': False,
         'summary': {
@@ -1534,19 +1617,30 @@ WHERE project_no=? AND is_active=1 AND is_excluded=0
             'area1_cnt': len(a1s), 'area2_cnt': len(a2s), 'grand_block_cnt': len(gbs),
             'block_cnt': len(blks), 'iso_cnt': len(isos), 'pallet_cnt': len(pals),
             'system_cnt': len(sys_map), 'insulation_cnt': insul_cnt,
-            'penetration_cnt': type_cnt.get('成品管（穿舱件）', 0), 'field_fit_cnt': type_cnt.get('现校管', 0),
+            'penetration_cnt': type_map.get('成品管（穿舱件）', {}).get('cnt', 0),
+            'field_fit_cnt': type_map.get('现校管', {}).get('cnt', 0),
             'ndt_cnt': ndt_cnt, 'shop_test_cnt': shop_test_cnt,
+            'in_req_cnt': in_req_cnt, 'out_req_cnt': out_req_cnt,
+            'dual_surface_cnt': dual_surf_cnt, 'route_missing_cnt': route_miss_cnt,
         },
+        'surface_summary': {
+            'in_req_cnt': in_req_cnt, 'in_req_pct': round(in_req_cnt * 100.0 / eff_cnt, 1),
+            'in_area_m2': round(tot_in_area, 1), 'in_req_area_m2': round(in_req_area, 1),
+            'out_req_cnt': out_req_cnt, 'out_req_pct': round(out_req_cnt * 100.0 / eff_cnt, 1),
+            'out_area_m2': round(tot_out_area, 1), 'out_req_area_m2': round(out_req_area, 1),
+            'dual_cnt': dual_surf_cnt, 'dual_pct': round(dual_surf_cnt * 100.0 / eff_cnt, 1),
+            'route_missing_cnt': route_miss_cnt, 'route_missing_pct': round(route_miss_cnt * 100.0 / eff_cnt, 1),
+        },
+        'ndt_breakdown': ndt_breakdown,
         'dn_threshold': dn_thr, 'dn_series': dn_series, 'dn_bands': dn_band_list,
         'systems_by_wt': sys_by_wt, 'systems_by_cnt': sys_by_cnt, 'materials': mat_list,
-        'pipe_grades': [{'name': k, 'cnt': v} for k, v in grade_cnt.most_common()],
-        'working_stages': [{'name': k, 'cnt': v} for k, v in stage_cnt.most_common()],
-        'spool_types': [{'name': k, 'cnt': v} for k, v in type_cnt.most_common()],
-        'in_surfaces': [{'name': k, 'cnt': v} for k, v in in_surf_cnt.most_common(10)],
-        'out_surfaces': [{'name': k, 'cnt': v} for k, v in out_surf_cnt.most_common(10)],
-        'surface_routes': [{'name': k, 'cnt': v} for k, v in route_cnt.most_common()],
+        'pipe_grades': _pack_buckets(grade_map),
+        'working_stages': _pack_buckets(stage_map),
+        'spool_types': _pack_buckets(type_map),
+        'in_surfaces': _pack_buckets(in_surf_map, limit=10, include_area=True),
+        'out_surfaces': _pack_buckets(out_surf_map, limit=10, include_area=True),
+        'surface_routes': _pack_buckets(route_map, include_area=True),
     }
-
 
 def build_anomalies_board(c, project_no, category='all', code='all', severity='all',
                           status='active', team='all', q='', page=1, page_size=50):
