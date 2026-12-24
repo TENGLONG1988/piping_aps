@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
-from .app import main
+from . import app, energy
+
+energy.install_routes(app)
 
 if __name__ == '__main__':
-    main()
+    app.main()

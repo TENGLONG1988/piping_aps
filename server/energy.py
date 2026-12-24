@@ -747,3 +747,127 @@ def build_export_xlsx(c, year=None):
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def install_routes(app_mod):
+    """以模块化方式将能源管理数据库初始化与 /api/energy/* 路由挂载到 server.app。"""
+    if getattr(app_mod, '_energy_routes_installed', False):
+        return
+    app_mod._energy_routes_installed = True
+
+    import os
+    import traceback
+    from urllib.parse import urlparse, parse_qs
+    from server import auth as _auth
+
+    orig_init_db = app_mod.init_db
+
+    def _wrapped_init_db():
+        orig_init_db()
+        c = app_mod.db()
+        try:
+            init_energy_db(c)
+        finally:
+            c.close()
+
+    app_mod.init_db = _wrapped_init_db
+
+    Handler = app_mod.Handler
+    orig_do_get = Handler.do_GET
+    orig_post_inner = Handler._do_POST_inner
+
+    def _energy_do_get(self):
+        u = urlparse(self.path)
+        p, q = u.path, parse_qs(u.query)
+        if not p.startswith('/api/energy/'):
+            return orig_do_get(self)
+        c = app_mod.db()
+        try:
+            init_energy_db(c)
+            if p == '/api/energy/dashboard':
+                year = (q.get('year') or [''])[0].strip() or None
+                ws = (q.get('workshop') or ['all'])[0].strip() or 'all'
+                ck = ('/api/energy/dashboard', year, ws, app_mod._db_cache_token(c))
+                return self.send_cached_json(ck, lambda: {
+                    'ok': True, **build_dashboard(c, year=year, workshop=ws),
+                })
+            if p == '/api/energy/list':
+                year = (q.get('year') or [''])[0].strip() or None
+                ws = (q.get('workshop') or ['all'])[0].strip() or 'all'
+                et = (q.get('energy_type') or ['all'])[0].strip() or 'all'
+                return self.send_json({
+                    'ok': True,
+                    'rows': list_records(c, year=year, workshop=ws, energy_type=et),
+                    'years': list_years(c),
+                })
+            if p == '/api/energy/template':
+                return self.send_xlsx(build_template_xlsx(), '机管部管车间能源单耗台账_模板.xlsx')
+            if p == '/api/energy/export':
+                year = (q.get('year') or [''])[0].strip() or None
+                fname = f'机管部管车间能源单耗台账_{year}.xlsx' if year else '机管部管车间能源单耗台账.xlsx'
+                return self.send_xlsx(build_export_xlsx(c, year=year), fname)
+            return self.send_json({'error': '未知接口 ' + p}, 404)
+        finally:
+            c.close()
+
+    def _energy_post_inner(self):
+        u = urlparse(self.path)
+        if not u.path.startswith('/api/energy/'):
+            return orig_post_inner(self)
+        if not self._same_origin_ok():
+            return self.send_json({'error': '跨站请求被拒绝'}, 403)
+        c = app_mod.db()
+        try:
+            init_energy_db(c)
+            user = self.sess_user(c)
+            if not self.user_can(user, 'energy_edit'):
+                return self.send_json(
+                    {'error': '无「%s」权限，请联系管理员开通' % _auth.PERM_NAMES.get('energy_edit', '能源管理')},
+                    403,
+                )
+            who = user['name'] if user else self.who()
+            if u.path == '/api/energy/import_xlsx':
+                parsed = self.parse_multipart()
+                if parsed is None:
+                    return self.send_json({'error': '需要 multipart/form-data'}, 400)
+                _, files = parsed
+                if 'file' not in files:
+                    return self.send_json({'error': '缺少 file 字段'}, 400)
+                fn, data = files['file']
+                try:
+                    recs, sheets, warnings = parse_xlsx(data)
+                except Exception as e:
+                    return self.send_json({'ok': False, 'error': '能源台账解析失败：' + str(e)}, 400)
+                res = bulk_upsert(c, recs, who=who)
+                app_mod.log_event(
+                    c, '', '导入',
+                    '能源单耗台账 xlsx：' + os.path.basename(fn) +
+                    '（新增 %d / 更新 %d / 工作表 %d）' % (res['added'], res['updated'], len(sheets)),
+                    who,
+                )
+                return self.send_json({'ok': True, **res, 'sheets': sheets, 'warnings': warnings})
+            if u.path == '/api/energy/save':
+                res = save_record(c, self.body_json() or {}, who=who)
+                app_mod.log_event(
+                    c, '', '能源',
+                    '保存能源台账：%s %s %s' % (
+                        res['saved']['workshop'], res['saved']['energy_type'], res['saved']['ym']),
+                    who,
+                )
+                return self.send_json({'ok': True, **res})
+            if u.path == '/api/energy/delete':
+                ids = app_mod._safe_int_ids((self.body_json() or {}).get('ids'))
+                deleted = delete_records(c, ids)
+                app_mod.log_event(c, '', '能源', '删除能源台账 %d 条' % deleted, who)
+                return self.send_json({'ok': True, 'deleted': deleted})
+            return self.send_json({'error': '未知接口 ' + u.path}, 404)
+        except ValueError as e:
+            return self.send_json({'ok': False, 'error': str(e)}, 400)
+        except Exception as e:
+            traceback.print_exc()
+            return self.send_json({'ok': False, 'error': str(e)}, 500)
+        finally:
+            c.close()
+
+    Handler.do_GET = _energy_do_get
+    Handler._do_POST_inner = _energy_post_inner
