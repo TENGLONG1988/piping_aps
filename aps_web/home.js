@@ -59,15 +59,15 @@
   }
   function pctColor(pct) {
     if (pct == null) return 'var(--ink-3)';
-    if (pct >= 90) return 'var(--green)';
-    if (pct >= 80) return 'var(--orange)';
+    if (pct >= 95) return 'var(--green)';
+    if (pct >= 85) return 'var(--orange)';
     return 'var(--red)';
   }
   function cellCls(pct, isOngoing) {
     if (pct == null) return isOngoing ? 'future' : 'warn';
-    if (isOngoing) return pct >= 90 ? 'ok' : 'future';
-    if (pct >= 90) return 'ok';
-    if (pct >= 80) return 'warn';
+    if (isOngoing) return pct >= 95 ? 'ok' : 'future';
+    if (pct >= 95) return 'ok';
+    if (pct >= 85) return 'warn';
     return 'err';
   }
   function fmtNum(v, digits) {
@@ -251,7 +251,8 @@
     const riskText = (k.risk_red || 0) + ' 红 · ' + (k.risk_amber || 0) + ' 黄';
     const excTopStr = (k.overdue_exc_top || []).map(x => x.cat1 + ' ' + x.count).join(' · ') || '当前无超期异常';
     const riskCls = (k.risk_red || 0) > 0 ? 'kpi-danger' : ((k.risk_amber || 0) > 0 ? 'kpi-warn' : 'kpi-ok');
-    const excCls = (k.overdue_exc_total || 0) > 0 ? 'kpi-warn' : 'kpi-ok';
+    const excOvRate = (k.week_plan_total || 0) > 0 ? ((k.overdue_exc_total || 0) / k.week_plan_total * 100) : ((k.overdue_exc_total || 0) > 0 ? 100 : 0);
+    const excCls = (k.overdue_exc_total || 0) <= 0 ? 'kpi-ok' : (excOvRate > 15 ? 'kpi-danger' : (excOvRate > 5 ? 'kpi-warn' : 'kpi-ok'));
 
     const dueTot = k.week_due_total || 0;
     const dueDone = k.week_due_done || 0;
@@ -263,8 +264,8 @@
     if (dueTot > 0 && dueRate != null) {
       const dr = Number(dueRate);
       const missed = Math.max(0, dueTot - dueDone);
-      const rawCls = dr >= 90 ? 'kpi-ok' : (dr >= 80 ? 'kpi-warn' : 'kpi-danger');
-      planCls = (rawCls === 'kpi-danger' && dueTot < 5 && missed <= 1) ? 'kpi-warn' : rawCls;
+      const rawCls = dr >= 95 ? 'kpi-ok' : (dr >= 85 ? 'kpi-warn' : 'kpi-danger');
+      planCls = (rawCls === 'kpi-danger' && dueTot < 5 && missed <= 1 && (k.overdue_exc_total || 0) === 0) ? 'kpi-warn' : rawCls;
       planVal = fmtNum(dr, 1) + '%';
       planSub = '已到期 ' + dueDone + '/' + dueTot + ' 根 · 全周 ' + (k.week_plan_done || 0) + '/' + (k.week_plan_total || 0);
     } else if ((k.week_plan_total || 0) > 0) {
@@ -316,16 +317,19 @@
 
           let qtyLabel = '数量（' + esc(p.scope) + '）';
           let qtyFrac = p.qty_done + '/' + p.qty_total;
-          let qtyPctText = fmtNum(p.qty_rate, 0) + '%';
+          let qtyPctText = fmtNum(p.qty_rate, 1) + '%';
           let qtyBarW = Math.min(100, p.qty_rate || 0);
           let qtyCol = 'var(--ink-2)';
           if (hasWk && pDueTot > 0 && p.due_rate != null) {
             qtyLabel = '序时达成（截至昨日）';
             qtyFrac = (p.due_done || 0) + '/' + pDueTot + ' · 周' + p.qty_total;
-            qtyPctText = fmtNum(p.due_rate, 0) + '%';
+            qtyPctText = fmtNum(p.due_rate, 1) + '%';
             qtyBarW = Math.min(100, p.due_rate);
             qtyCol = pctColor(p.due_rate);
           }
+          const engDuePart = (hasWk && pDueTot > 0 && p.due_eng_rate != null)
+            ? ('序时 <strong style="color:' + pctColor(p.due_eng_rate) + '">' + fmtNum(p.due_eng_rate, 1) + '%</strong> · 周' + esc(engPct))
+            : esc(engPct);
 
           const wkDecR = p.weekly_decomp_rate;
           const missCol = (p.missing_weekly > 0 && auditPhase !== 'info')
@@ -347,7 +351,7 @@
               '<div class="home-bar"><i class="b-blue" style="width:' + qtyBarW + '%"></i></div>' +
             '</div>' +
             '<div class="home-metric-row">' +
-              '<div class="home-metric-line"><span class="k">' + engLabel + '</span><span class="v">' + esc(engText) + '</span><span class="p" style="color:var(--ink-2)">' + esc(engPct) + '</span></div>' +
+              '<div class="home-metric-line"><span class="k">' + engLabel + '</span><span class="v">' + esc(engText) + '</span><span class="p" style="color:var(--ink-2)">' + engDuePart + '</span></div>' +
               '<div class="home-bar"><i class="' + (isShip ? 'b-violet' : 'b-cyan') + '" style="width:' + (p.eng_rate != null ? Math.min(100, p.eng_rate) : 0) + '%"></i></div>' +
             '</div>' +
             '<div class="home-proj-foot">' +
@@ -458,15 +462,15 @@
       matrixHtml = '<div class="home-empty">当前筛选周期内暂无工程师日计划数据</div>';
     } else {
       const legendHtml = '<div class="dm-legend">' +
-        '<span><i class="dot-ok"></i>≥90% 达标</span>' +
-        '<span><i class="dot-warn"></i>80%–89% 预警</span>' +
-        '<span><i class="dot-bad"></i>&lt;80% 滞后</span>' +
+        '<span><i class="dot-ok"></i>≥95% 达标</span>' +
+        '<span><i class="dot-warn"></i>85%–94% 预警</span>' +
+        '<span><i class="dot-bad"></i>&lt;85% 滞后</span>' +
         '<span><i class="dot-prog"></i>今日/未来日计划</span>' +
         (isSingle ? '<span style="margin-left:auto;color:var(--ink-2)">双指标模式：上行管段数量 · 下行' + esc(m.unit) + '工程量</span>' : '') +
       '</div>';
       const sumToneCol = (pct, hasPending) => hasPending
-        ? (pct >= 90 ? 'var(--green)' : 'var(--blue)')
-        : (pct >= 90 ? 'var(--green)' : (pct >= 80 ? 'var(--orange)' : 'var(--red)'));
+        ? (pct >= 95 ? 'var(--green)' : 'var(--blue)')
+        : (pct >= 95 ? 'var(--green)' : (pct >= 85 ? 'var(--orange)' : 'var(--red)'));
       const colTot = {};
       dates.forEach(d => { colTot[d] = { done: 0, total: 0, eDone: 0, eTot: 0 }; });
       let gDone = 0, gTot = 0, gDueDone = 0, gDueTot = 0, gEDone = 0, gETot = 0;
