@@ -47,7 +47,7 @@ def main():
     check('管理员登录', st == 200 and j['ok'])
     st, j = api('/api/auth/me', opener=admin_op)
     perms = j['user']['perms']
-    check('管理员14类全站权限齐全', all(perms.values()) and len(perms) == 14)
+    check('管理员全站权限齐全', all(perms.values()) and len(perms) == len(auth_mod.PERMS))
 
     # 注册一个新用户(默认 pending, 无任何权限)
     u1_op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))

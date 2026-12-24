@@ -51,13 +51,14 @@ _LEGACY_10_EDITOR_PERMS = (
 )
 _CUTTING_PERMS = ('cut_import', 'cut_run', 'cut_report', 'cut_params')
 
-# 全站修改权限类目（顺序即面板展示顺序：下料作业 4 项 + 计划管理 2 项 + 异常管理 7 项 + 系统管理 1 项）
+# 全站修改权限类目（顺序即面板展示顺序：下料作业 4 项 + 计划管理 2 项 + 能源管理 1 项 + 异常管理 7 项 + 系统管理 1 项 + 项目看板 1 项）
 PERMS = (
     'cut_import', 'cut_run', 'cut_report', 'cut_params',
     'plan_edit', 'plan_delete',
     'energy_edit',
     'add', 'import', 'edit', 'close', 'delete', 'revert', 'rules',
     'users',
+    'project_import',
 )
 PERM_NAMES = {
     'cut_import': '导入原始表',
@@ -75,13 +76,15 @@ PERM_NAMES = {
     'revert': '改动回退',
     'rules': '修改规范',
     'users': '用户管理',
+    'project_import': '项目看板导入',
 }
 # 角色预设：改角色时整组套用
 ROLE_PERMS = {
     'admin': PERMS,
     'editor': ('cut_import', 'cut_run', 'cut_report', 'cut_params',
                'plan_edit', 'energy_edit',
-               'add', 'import', 'edit', 'close', 'revert'),
+               'add', 'import', 'edit', 'close', 'revert',
+               'project_import'),
     'viewer': (),
     'pending': (),
 }

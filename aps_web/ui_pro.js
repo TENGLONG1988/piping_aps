@@ -220,7 +220,7 @@ window.UI_PRO = (function () {
     ];
     const permNode = document.querySelector('.tree-l1[data-page="perms"]');
     if (permNode && permNode.style.display !== 'none') {
-      navs.push({ group: '页面导航 · 权限管理', title: '权限管理（审批与 14 类全站细粒度授权）', sub: 'perms / admin', run: () => EXC.switchPage('perms') });
+      navs.push({ group: '页面导航 · 权限管理', title: '权限管理（审批与全站细粒度授权）', sub: 'perms / admin', run: () => EXC.switchPage('perms') });
     }
 
     const actions = [
