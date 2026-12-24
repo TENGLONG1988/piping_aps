@@ -565,3 +565,80 @@
 .pj-hbar-row.clickable:hover { background: var(--surface-hover); }
 .pj-hbar-name.is-miss { color: var(--red); }
 .pj-hbar-sub { display: inline-block; margin-left: 5px; font-size: 10.5px; color: var(--ink-4); }
+
+/* ---------- 项目总览看板增强样式 ---------- */
+.pj-obs-between {
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pj-obs-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.pj-pill-click { cursor: pointer; transition: opacity 0.15s; }
+.pj-pill-click:hover { opacity: 0.82; }
+
+.pj-dual-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pj-dual-row {
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.pj-dual-row b {
+  color: var(--ink-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pj-stack-bar-lg { height: 26px; }
+.pj-stack-lg.clickable { cursor: pointer; padding: 1px 4px; border-radius: 4px; }
+.pj-stack-lg.clickable:hover { background: var(--surface-hover); }
+
+.pj-team-card.clickable { cursor: pointer; transition: border-color 0.15s; }
+.pj-team-card.clickable:hover { border-color: var(--blue); }
+.pj-mini-stack {
+  display: flex;
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--surface-2);
+  margin: 6px 0 2px;
+}
+.pj-mini-seg { height: 100%; }
+
+.pj-funnel {
+  grid-template-columns: repeat(var(--fn-cols, 5), minmax(0, 1fr));
+}
+.pj-funnel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+.pj-funnel-head .pj-funnel-lbl { margin-bottom: 0; }
+.pj-funnel-step.is-bottleneck {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+
+.pj-cell-prog {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 86px;
+}
+.pj-cell-prog .pj-bar-track { height: 5px; width: 86px; }
