@@ -642,3 +642,170 @@
   min-width: 86px;
 }
 .pj-cell-prog .pj-bar-track { height: 5px; width: 86px; }
+
+/* ---------- 总览上部：全链路各工序进度柱状图 ---------- */
+.pj-pbar-panel {
+  margin-bottom: 12px;
+}
+.pj-pbar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.pj-pbar-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pj-pbar-legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.pj-pbar-plot {
+  position: relative;
+  padding-left: 36px;
+  padding-top: 4px;
+}
+.pj-pbar-gridlines {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 40px;
+  height: 148px;
+  pointer-events: none;
+}
+.pj-pbar-gridlines span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-bottom: 1px dashed var(--line);
+  font-size: 10px;
+  color: var(--ink-4);
+  line-height: 1;
+  padding-bottom: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.pj-pbar-cols {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(var(--pb-cols, 8), minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+}
+@media (max-width: 900px) {
+  .pj-pbar-cols {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    row-gap: 14px;
+  }
+  .pj-pbar-gridlines { display: none; }
+  .pj-pbar-plot { padding-left: 0; }
+}
+.pj-pbar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 4px 6px;
+  border-radius: var(--radius-sm);
+  transition: background 0.15s, transform 0.15s;
+}
+.pj-pbar-col.clickable { cursor: pointer; }
+.pj-pbar-col.clickable:hover {
+  background: var(--surface-2);
+  transform: translateY(-1px);
+}
+.pj-pbar-col.is-bottleneck {
+  background: var(--red-soft);
+}
+.pj-pbar-top {
+  height: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 4px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.pj-pbar-pct {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.15;
+}
+.pj-pbar-col.is-bottleneck .pj-pbar-pct { color: var(--red); }
+.pj-pbar-col.is-pending .pj-pbar-pct { color: var(--ink-4); }
+.pj-pbar-val {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1.2;
+}
+.pj-pbar-well {
+  width: 100%;
+  max-width: 54px;
+  height: 148px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.pj-pbar-fill {
+  width: 100%;
+  border-radius: 6px 6px 2px 2px;
+  transition: height 0.25s ease;
+  min-height: 2px;
+}
+.pj-pbar-fill.prep {
+  background: linear-gradient(180deg, #6366f1 0%, #4f46e5 100%);
+}
+.pj-pbar-fill.fab {
+  background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
+}
+.pj-pbar-fill.deliver {
+  background: linear-gradient(180deg, #10b981 0%, #059669 100%);
+}
+.pj-pbar-fill.bottleneck {
+  background: linear-gradient(180deg, #f87171 0%, #dc2626 100%);
+}
+.pj-pbar-fill.pending {
+  background: var(--surface-2);
+  border: 1.5px dashed var(--line-strong);
+  box-sizing: border-box;
+}
+.pj-pbar-lbl {
+  margin-top: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  text-align: center;
+  white-space: nowrap;
+}
+.pj-pbar-sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-3);
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pj-pbar-tag {
+  display: inline-block;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.pj-pbar-tag.pending {
+  background: var(--surface-2);
+  color: var(--ink-3);
+  border: 1px dashed var(--line-strong);
+}
+.pj-pbar-tag.bad {
+  background: var(--red);
+  color: #fff;
+}
