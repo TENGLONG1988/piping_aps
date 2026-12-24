@@ -1,0 +1,483 @@
+/* ==========================================================================
+   Piping APS · 能源管理（电耗 & 氩气单耗看板与台账）
+   复用 styles.css 日间/夜间双主题设计变量，零外部依赖
+   ========================================================================== */
+
+.en-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.en-toolbar-left,
+.en-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.en-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-family: var(--font-sans);
+  cursor: pointer;
+}
+
+.en-seg {
+  display: inline-flex;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.en-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.en-seg-btn:hover {
+  color: var(--ink);
+}
+
+.en-seg-btn.active {
+  background: var(--surface);
+  color: var(--blue);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+.en-btn-disabled,
+.en-btn-disabled:hover {
+  opacity: 0.45 !important;
+  cursor: not-allowed !important;
+  pointer-events: auto;
+}
+
+/* ---------- KPI 概览卡片 ---------- */
+.en-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1200px) {
+  .en-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 680px) {
+  .en-kpi-grid { grid-template-columns: 1fr; }
+}
+
+.en-kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+  overflow: hidden;
+}
+
+.en-kpi-card::before {
+  content: '';
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+  background: var(--line-strong);
+}
+
+.en-kpi-card.st-ok::before { background: var(--green); }
+.en-kpi-card.st-warn::before { background: var(--orange); }
+.en-kpi-card.st-bad::before { background: var(--red); }
+
+.en-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.en-kpi-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.en-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.en-pill.ok { background: var(--green-soft); color: var(--green); }
+.en-pill.warn { background: var(--orange-soft); color: var(--orange); }
+.en-pill.bad { background: var(--red-soft); color: var(--red); }
+.en-pill.muted { background: var(--surface-2); color: var(--ink-3); border: 1px solid var(--line); }
+
+.en-kpi-main {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.en-kpi-val {
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.en-kpi-unit {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--ink-3);
+  margin-left: 3px;
+}
+
+.en-kpi-mom {
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+.en-kpi-mom.down { color: var(--green); }
+.en-kpi-mom.up { color: var(--red); }
+
+.en-kpi-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.en-kpi-meta b {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* ---------- 趋势图表 2×2 网格 ---------- */
+.en-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1024px) {
+  .en-charts-grid { grid-template-columns: 1fr; }
+}
+
+.en-panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-xs);
+}
+
+.en-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.en-panel-title {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.en-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.en-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.en-leg-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.en-leg-line {
+  width: 14px;
+  height: 0;
+  border-top: 2px dashed currentColor;
+  display: inline-block;
+}
+
+.en-chart-wrap {
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+}
+
+.en-svg {
+  width: 100%;
+  height: 224px;
+  display: block;
+  overflow: visible;
+}
+
+.en-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  box-shadow: var(--shadow-md);
+  font-size: var(--fs-xs);
+  color: var(--ink);
+  min-width: 170px;
+  display: none;
+  line-height: 1.55;
+}
+
+.en-tooltip.show { display: block; }
+.en-tt-title { font-weight: 700; margin-bottom: 4px; color: var(--ink); }
+.en-tt-row { display: flex; justify-content: space-between; gap: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.en-tt-warn { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--line); color: var(--orange); font-size: var(--fs-2xs); }
+
+/* ---------- 月度达标热力矩阵 ---------- */
+.en-matrix-wrap {
+  overflow-x: auto;
+}
+
+.en-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.en-matrix th,
+.en-matrix td {
+  border: 1px solid var(--line);
+  padding: 7px 6px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.en-matrix th {
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-weight: 600;
+  font-size: var(--fs-xs);
+}
+
+.en-matrix td.en-m-name {
+  text-align: left;
+  padding-left: 10px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  min-width: 132px;
+}
+
+.en-m-cell {
+  cursor: pointer;
+  transition: filter 0.12s;
+  font-weight: 600;
+}
+.en-m-cell:hover { filter: brightness(0.95); }
+.en-m-cell.ok { background: var(--green-soft); color: var(--green); }
+.en-m-cell.warn { background: var(--orange-soft); color: var(--orange); }
+.en-m-cell.bad { background: var(--red-soft); color: var(--red); }
+.en-m-cell.pending,
+.en-m-cell.empty { background: var(--surface-2); color: var(--ink-4); font-weight: 400; }
+
+.en-warn-dot {
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--orange);
+  font-weight: 700;
+}
+
+/* ---------- 能源台账视图 ---------- */
+.en-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.en-tab {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.en-tab:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.en-tab.active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+  font-weight: 600;
+}
+
+.en-table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-xs);
+}
+
+.en-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.en-table th,
+.en-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line-2);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.en-table th {
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-weight: 600;
+  font-size: var(--fs-xs);
+  border-bottom: 1px solid var(--line);
+}
+
+.en-table th:first-child,
+.en-table td:first-child {
+  text-align: left;
+  padding-left: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.en-table th.center,
+.en-table td.center {
+  text-align: center;
+}
+
+.en-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+
+.en-table tfoot td {
+  background: var(--surface-2);
+  font-weight: 700;
+  color: var(--ink);
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 0;
+}
+
+.en-op-btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  margin-left: 4px;
+}
+
+.en-op-btn:hover:not(:disabled) {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.en-op-btn.del:hover:not(:disabled) {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.en-op-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.en-empty {
+  text-align: center;
+  padding: 40px 16px;
+  color: var(--ink-3);
+  font-size: var(--fs-base);
+}
+
+.en-empty-sub {
+  margin-top: 6px;
+  font-size: var(--fs-sm);
+  color: var(--ink-4);
+}
+
+.en-warn-banner {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--orange-soft);
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
