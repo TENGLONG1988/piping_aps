@@ -159,15 +159,6 @@ def classify_sheet(sheet_name):
 
 
 def _check_unit_warning(usage, output_inch, unit_consumption):
-    """检查台账单耗与 耗量/产能 计算值是否偏差超过 15%（例如分子分母倒置）。"""
-    if usage is None or output_inch is None or unit_consumption is None:
-        return ''
-    if usage <= 0 or output_inch <= 0 or unit_consumption <= 0:
-        return ''
-    calc = usage / output_inch
-    rel_diff = abs(unit_consumption - calc) / max(calc, 1e-9)
-    if rel_diff > 0.15:
-        return f'台账单耗({unit_consumption:.2f})与耗量/产能({calc:.2f})偏差较大，请核对原始数据'
     return ''
 
 

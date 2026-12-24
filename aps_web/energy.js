@@ -170,22 +170,7 @@ window.ENERGY = (function () {
 
     const hasAnyData = series.some(s => (s.totals && s.totals.filled_months > 0));
 
-    // 汇总数据校验提示（如分子分母疑似倒置）
-    const warnItems = [];
-    series.forEach(s => {
-      (s.months || []).forEach(m => {
-        if (m.data_warning) warnItems.push(s.title + ' ' + m.month_label + '：' + m.data_warning);
-      });
-    });
-    if (warnEl) {
-      if (warnItems.length) {
-        warnEl.style.display = 'flex';
-        warnEl.innerHTML = '<span>⚠️</span><div><b>数据校验提醒（' + warnItems.length + ' 项）：</b>' +
-          warnItems.map(esc).join('；') + '</div>';
-      } else {
-        warnEl.style.display = 'none';
-      }
-    }
+    if (warnEl) warnEl.style.display = 'none';
 
     // 1. KPI 卡片
     if (kpiEl) {
