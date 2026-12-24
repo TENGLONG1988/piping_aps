@@ -1,0 +1,599 @@
+# -*- coding: utf-8 -*-
+"""项目看板扩展模块：管段需求计划导入与按「安装需求日期」升序排序（管段明细 / 托盘聚合 / 导出）。"""
+import hashlib
+import io
+import os
+import re
+import traceback
+from datetime import datetime, date, timedelta
+from pathlib import Path
+from urllib.parse import urlparse
+
+import openpyxl
+
+from . import project as pj
+
+
+DEMAND_HEADER_ALIASES = {
+    '分段号': 'block_no', '分段': 'block_no', '分段编号': 'block_no', '分段号/片体号': 'block_no',
+    '预制托盘号': 'fab_pallet', '制作托盘号': 'fab_pallet', '托盘号(制作)': 'fab_pallet', '托盘号': 'fab_pallet',
+    '项目计划开始日期': 'proj_plan_start', '计划开始日期': 'proj_plan_start',
+    '项目计划完成日期': 'proj_plan_end', '计划完成日期': 'proj_plan_end',
+    '安装需求日期': 'install_req_date', '需求日期': 'install_req_date', '托盘需求日期': 'install_req_date', '安装日期': 'install_req_date',
+    '安装场地': 'install_site', '场地': 'install_site',
+    '切割开始': 'cut_start', '切割开始日期': 'cut_start',
+    '小组预制完成': 'sub_fab_end', '小组预制完成日期': 'sub_fab_end',
+    '大组上胎': 'grand_jig_start', '大组上胎日期': 'grand_jig_start',
+    '分段下胎': 'block_off_jig', '分段下胎日期': 'block_off_jig',
+    '分段涂装开始': 'block_paint_start', '分段涂装开始日期': 'block_paint_start',
+}
+DEMAND_DATE_FIELDS = {
+    'proj_plan_start', 'proj_plan_end', 'install_req_date',
+    'cut_start', 'sub_fab_end', 'grand_jig_start', 'block_off_jig', 'block_paint_start',
+}
+DEMAND_ALL_FIELDS = (
+    'block_no', 'fab_pallet', 'proj_plan_start', 'proj_plan_end', 'install_req_date',
+    'install_site', 'cut_start', 'sub_fab_end', 'grand_jig_start', 'block_off_jig', 'block_paint_start',
+)
+
+
+def _to_date_str(v):
+    if v is None or isinstance(v, bool):
+        return ''
+    if isinstance(v, datetime):
+        return v.strftime('%Y-%m-%d')
+    if isinstance(v, date):
+        return v.strftime('%Y-%m-%d')
+    if isinstance(v, (int, float)) and 25000 <= v <= 70000:
+        return (date(1899, 12, 30) + timedelta(days=int(v))).strftime('%Y-%m-%d')
+    s = str(v).strip()
+    if not s or s in ('-', '--', '/', 'NaT', 'None', 'nan'):
+        return ''
+    m = re.match(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})', s)
+    if m:
+        return f'{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}'
+    if re.match(r'^\d{8}$', s):
+        return f'{s[:4]}-{s[4:6]}-{s[6:8]}'
+    if re.match(r'^\d{5}(?:\.0+)?$', s):
+        num = int(float(s))
+        if 25000 <= num <= 70000:
+            return (date(1899, 12, 30) + timedelta(days=num)).strftime('%Y-%m-%d')
+    return ''
+
+
+def init_demand_db(c):
+    c.executescript("""
+CREATE TABLE IF NOT EXISTS project_demand_plans(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_no TEXT NOT NULL,
+ fab_pallet TEXT NOT NULL,
+ block_no TEXT DEFAULT '',
+ proj_plan_start TEXT DEFAULT '',
+ proj_plan_end TEXT DEFAULT '',
+ install_req_date TEXT DEFAULT '',
+ install_site TEXT DEFAULT '',
+ cut_start TEXT DEFAULT '',
+ sub_fab_end TEXT DEFAULT '',
+ grand_jig_start TEXT DEFAULT '',
+ block_off_jig TEXT DEFAULT '',
+ block_paint_start TEXT DEFAULT '',
+ batch_id INTEGER DEFAULT 0,
+ updated_by TEXT DEFAULT '',
+ updated_at TEXT DEFAULT '',
+ UNIQUE(project_no, fab_pallet)
+);
+CREATE INDEX IF NOT EXISTS idx_proj_demand_proj_date ON project_demand_plans(project_no, install_req_date, fab_pallet);
+
+CREATE TABLE IF NOT EXISTS project_demand_batches(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_no TEXT NOT NULL,
+ filename TEXT DEFAULT '',
+ file_sha256 TEXT DEFAULT '',
+ imported_by TEXT DEFAULT '',
+ imported_at TEXT DEFAULT '',
+ import_mode TEXT DEFAULT 'merge',
+ total_rows INTEGER DEFAULT 0,
+ with_date_cnt INTEGER DEFAULT 0,
+ matched_pallets INTEGER DEFAULT 0,
+ matched_spools INTEGER DEFAULT 0,
+ unmatched_pallets INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_proj_demand_batches ON project_demand_batches(project_no, id DESC);
+""")
+    c.commit()
+
+
+def parse_demand_plan_xlsx(data):
+    wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    ws = wb.active
+    rows_iter = ws.iter_rows(values_only=True)
+    header_row = None
+    header_idx = 0
+    for idx, row in enumerate(rows_iter, start=1):
+        norms = [pj._norm_header(v) for v in row]
+        mapped = {DEMAND_HEADER_ALIASES[n] for n in norms if n in DEMAND_HEADER_ALIASES}
+        if 'fab_pallet' in mapped:
+            header_row = norms
+            header_idx = idx
+            break
+        if idx >= 10:
+            break
+
+    if not header_row:
+        wb.close()
+        raise ValueError('未在前 10 行找到「预制托盘号」或「托盘号」表头列，请确认上传的是管段/托盘需求计划表')
+
+    col_map = {}
+    for ci, h in enumerate(header_row):
+        if not h:
+            continue
+        field = DEMAND_HEADER_ALIASES.get(h)
+        if field and field not in col_map:
+            col_map[field] = ci
+
+    if 'fab_pallet' not in col_map:
+        wb.close()
+        raise ValueError('缺少必填列「预制托盘号」')
+    if 'install_req_date' not in col_map:
+        wb.close()
+        raise ValueError('缺少必填列「安装需求日期」')
+
+    by_pallet = {}
+    dup_merged_cnt = 0
+    for row in rows_iter:
+        if not row:
+            continue
+        ci_pal = col_map['fab_pallet']
+        fab_pallet = pj._to_str(row[ci_pal]) if ci_pal < len(row) else ''
+        if not fab_pallet:
+            continue
+
+        rec = {}
+        for field in DEMAND_ALL_FIELDS:
+            ci = col_map.get(field)
+            raw = row[ci] if (ci is not None and ci < len(row)) else None
+            rec[field] = _to_date_str(raw) if field in DEMAND_DATE_FIELDS else pj._to_str(raw)
+        rec['fab_pallet'] = fab_pallet
+
+        if fab_pallet in by_pallet:
+            dup_merged_cnt += 1
+            prev = by_pallet[fab_pallet]
+            if rec['install_req_date'] and (not prev['install_req_date'] or rec['install_req_date'] < prev['install_req_date']):
+                prev['install_req_date'] = rec['install_req_date']
+            for f in DEMAND_ALL_FIELDS:
+                if f in ('fab_pallet', 'install_req_date'):
+                    continue
+                if not prev[f] and rec[f]:
+                    prev[f] = rec[f]
+        else:
+            by_pallet[fab_pallet] = rec
+
+    wb.close()
+    recs = list(by_pallet.values())
+    if not recs:
+        raise ValueError('未解析到有效需求计划行（请确认表头下方存在托盘需求数据）')
+
+    dates = sorted(r['install_req_date'] for r in recs if r['install_req_date'])
+    return recs, {
+        'header_row': header_idx,
+        'matched_cols': len(col_map),
+        'dup_merged_cnt': dup_merged_cnt,
+        'with_date_cnt': len(dates),
+        'date_min': dates[0] if dates else '',
+        'date_max': dates[-1] if dates else '',
+    }
+
+
+def _match_demand_stats(c, project_no, recs):
+    pal_spool_cnt = {}
+    cur = c.execute(
+        'SELECT fab_pallet, COUNT(*) FROM project_spools '
+        'WHERE project_no=? AND is_active=1 AND is_excluded=0 AND fab_pallet!="" '
+        'GROUP BY fab_pallet',
+        (project_no,),
+    )
+    for pal, cnt in cur.fetchall():
+        pal_spool_cnt[pal] = cnt
+
+    matched_pallets = 0
+    matched_spools = 0
+    unmatched = []
+    for r in recs:
+        pal = r['fab_pallet']
+        if pal in pal_spool_cnt:
+            matched_pallets += 1
+            matched_spools += pal_spool_cnt[pal]
+        else:
+            unmatched.append(pal)
+    return matched_pallets, matched_spools, unmatched
+
+
+def preview_demand_plan_import(c, project_no, filename, data):
+    init_demand_db(c)
+    project_no = pj._to_str(project_no)
+    if not project_no:
+        raise ValueError('请指定项目号（如 S416-1）')
+    recs, meta = parse_demand_plan_xlsx(data)
+    matched_pallets, matched_spools, unmatched = _match_demand_stats(c, project_no, recs)
+    existing_cnt = c.execute(
+        'SELECT COUNT(*) FROM project_demand_plans WHERE project_no=?',
+        (project_no,),
+    ).fetchone()[0]
+    return {
+        'project_no': project_no,
+        'filename': os.path.basename(filename or ''),
+        'file_sha256': hashlib.sha256(data).hexdigest()[:16],
+        'total_rows': len(recs),
+        'with_date_cnt': meta['with_date_cnt'],
+        'dup_merged_cnt': meta['dup_merged_cnt'],
+        'existing_cnt': existing_cnt,
+        'matched_pallets': matched_pallets,
+        'matched_spools': matched_spools,
+        'unmatched_pallets': len(unmatched),
+        'unmatched_samples': unmatched[:10],
+        'date_min': meta['date_min'],
+        'date_max': meta['date_max'],
+    }
+
+
+def execute_demand_plan_import(c, project_no, filename, data, who='', replace=False):
+    init_demand_db(c)
+    project_no = pj._to_str(project_no)
+    if not project_no:
+        raise ValueError('请指定项目号（如 S416-1）')
+    recs, meta = parse_demand_plan_xlsx(data)
+    matched_pallets, matched_spools, unmatched = _match_demand_stats(c, project_no, recs)
+    ts = pj.now_ts()
+    file_sha = hashlib.sha256(data).hexdigest()[:16]
+    mode = 'replace' if replace else 'merge'
+
+    cur_b = c.execute("""
+INSERT INTO project_demand_batches(
+ project_no, filename, file_sha256, imported_by, imported_at, import_mode,
+ total_rows, with_date_cnt, matched_pallets, matched_spools, unmatched_pallets
+) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+""", (
+        project_no, os.path.basename(filename or ''), file_sha, who, ts, mode,
+        len(recs), meta['with_date_cnt'], matched_pallets, matched_spools, len(unmatched),
+    ))
+    batch_id = cur_b.lastrowid
+
+    if replace:
+        c.execute('DELETE FROM project_demand_plans WHERE project_no=?', (project_no,))
+
+    rows_to_upsert = [
+        (
+            project_no, r['fab_pallet'], r['block_no'],
+            r['proj_plan_start'], r['proj_plan_end'], r['install_req_date'], r['install_site'],
+            r['cut_start'], r['sub_fab_end'], r['grand_jig_start'], r['block_off_jig'], r['block_paint_start'],
+            batch_id, who, ts,
+        )
+        for r in recs
+    ]
+    c.executemany("""
+INSERT INTO project_demand_plans(
+ project_no, fab_pallet, block_no,
+ proj_plan_start, proj_plan_end, install_req_date, install_site,
+ cut_start, sub_fab_end, grand_jig_start, block_off_jig, block_paint_start,
+ batch_id, updated_by, updated_at
+) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(project_no, fab_pallet) DO UPDATE SET
+ block_no=CASE WHEN excluded.block_no!='' THEN excluded.block_no ELSE project_demand_plans.block_no END,
+ proj_plan_start=CASE WHEN excluded.proj_plan_start!='' THEN excluded.proj_plan_start ELSE project_demand_plans.proj_plan_start END,
+ proj_plan_end=CASE WHEN excluded.proj_plan_end!='' THEN excluded.proj_plan_end ELSE project_demand_plans.proj_plan_end END,
+ install_req_date=excluded.install_req_date,
+ install_site=CASE WHEN excluded.install_site!='' THEN excluded.install_site ELSE project_demand_plans.install_site END,
+ cut_start=CASE WHEN excluded.cut_start!='' THEN excluded.cut_start ELSE project_demand_plans.cut_start END,
+ sub_fab_end=CASE WHEN excluded.sub_fab_end!='' THEN excluded.sub_fab_end ELSE project_demand_plans.sub_fab_end END,
+ grand_jig_start=CASE WHEN excluded.grand_jig_start!='' THEN excluded.grand_jig_start ELSE project_demand_plans.grand_jig_start END,
+ block_off_jig=CASE WHEN excluded.block_off_jig!='' THEN excluded.block_off_jig ELSE project_demand_plans.block_off_jig END,
+ block_paint_start=CASE WHEN excluded.block_paint_start!='' THEN excluded.block_paint_start ELSE project_demand_plans.block_paint_start END,
+ batch_id=excluded.batch_id,
+ updated_by=excluded.updated_by,
+ updated_at=excluded.updated_at
+""", rows_to_upsert)
+    c.commit()
+    return {
+        'batch_id': batch_id,
+        'project_no': project_no,
+        'filename': os.path.basename(filename or ''),
+        'import_mode': mode,
+        'total_rows': len(recs),
+        'with_date_cnt': meta['with_date_cnt'],
+        'dup_merged_cnt': meta['dup_merged_cnt'],
+        'matched_pallets': matched_pallets,
+        'matched_spools': matched_spools,
+        'unmatched_pallets': len(unmatched),
+        'date_min': meta['date_min'],
+        'date_max': meta['date_max'],
+    }
+
+
+def _build_spool_where_aliased(project_no, area1='', area2='', block='', pallet='', stage='',
+                               team='', material='', dn_band='', wip_overdue='', excluded='0', q='', alias='s'):
+    pfx = f'{alias}.' if alias else ''
+    where = [f'{pfx}project_no=?', f'{pfx}is_active=1']
+    params = [project_no]
+    if excluded == '0':
+        where.append(f'{pfx}is_excluded=0')
+    elif excluded == '1':
+        where.append(f'{pfx}is_excluded=1')
+    if area1 and area1 != 'all':
+        where.append(f'{pfx}area1=?')
+        params.append(area1)
+    if area2 and area2 != 'all':
+        where.append(f'{pfx}area2=?')
+        params.append(area2)
+    if block and block != 'all':
+        where.append(f'({pfx}block_no=? OR {pfx}block_no LIKE ?)')
+        params.extend([block, f'%/{block}'])
+    if pallet and pallet != 'all':
+        where.append(f'{pfx}fab_pallet=?')
+        params.append(pallet)
+    if stage and stage != 'all':
+        if stage == 'wip':
+            where.append(f"{pfx}current_stage IN ('cut','fit','weld','release')")
+        elif stage == 'unfinished':
+            where.append(f"{pfx}current_stage != 'handover'")
+        else:
+            where.append(f'{pfx}current_stage=?')
+            params.append(stage)
+    if team and team != 'all':
+        where.append(f'{pfx}assigned_team=?')
+        params.append(team)
+    if material and material != 'all':
+        if material == 'SS_ALL':
+            where.append(f"{pfx}material IN ('SS','DSS')")
+        else:
+            where.append(f'{pfx}material=?')
+            params.append(material)
+    if dn_band and dn_band != 'all':
+        if dn_band == 'small':
+            where.append(f'{pfx}dn_mm <= 50')
+        elif dn_band == 'medium':
+            where.append(f'{pfx}dn_mm > 50 AND {pfx}dn_mm <= 150')
+        elif dn_band == 'large':
+            where.append(f'{pfx}dn_mm > 150 AND {pfx}dn_mm <= 300')
+        elif dn_band == 'xlarge':
+            where.append(f'{pfx}dn_mm > 300')
+    q = (q or '').strip()
+    if q:
+        where.append(f'({pfx}spool_no LIKE ? OR {pfx}fab_pallet LIKE ? OR {pfx}block_no LIKE ? OR {pfx}process_system LIKE ?)')
+        lk = f'%{q}%'
+        params.extend([lk, lk, lk, lk])
+    return ' AND '.join(where), params
+
+
+def _spool_row_with_demand(r, ref_date, dwell_override=None):
+    d = pj._spool_row_to_dict(r, ref_date, dwell_override)
+    d['install_req_date'] = r[22] if len(r) > 22 else ''
+    return d
+
+
+def query_spools_with_demand(c, project_no, mode='spool', page=1, page_size=50, **flt):
+    init_demand_db(c)
+    b = c.execute('SELECT ref_date FROM project_import_batches WHERE project_no=? ORDER BY id DESC LIMIT 1', (project_no,)).fetchone()
+    ref_date = (b[0] if b and b[0] else pj.today_str())
+    where, params = _build_spool_where_aliased(project_no, alias='s', **flt)
+
+    if mode == 'pallet':
+        rows = c.execute(f"""
+SELECT s.fab_pallet, MAX(s.area1), MAX(s.block_no),
+       COALESCE(MAX(d.install_req_date), '') AS install_req_date,
+       COUNT(*), ROUND(SUM(s.weight_kg)/1000.0, 2),
+       SUM(CASE WHEN s.cut_date!='' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN s.fit_date!='' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN s.weld_date!='' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN s.release_date!='' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN s.handover_date!='' THEN 1 ELSE 0 END)
+FROM project_spools s
+LEFT JOIN project_demand_plans d
+  ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
+WHERE {where}
+GROUP BY s.fab_pallet
+ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END ASC,
+         COALESCE(MAX(d.install_req_date), '') ASC,
+         (COUNT(*) - SUM(CASE WHEN s.handover_date!='' THEN 1 ELSE 0 END)) ASC,
+         s.fab_pallet ASC
+""", params).fetchall()
+        total = len(rows)
+        page = max(1, int(page or 1))
+        page_size = min(200, max(10, int(page_size or 50)))
+        sliced = rows[(page - 1) * page_size: page * page_size]
+        items = [{
+            'fab_pallet': r[0], 'area1': r[1], 'block': pj._short_block(r[2]),
+            'install_req_date': r[3],
+            'total': r[4], 'wt_t': r[5], 'cut': r[6], 'fit': r[7], 'weld': r[8],
+            'release': r[9], 'handover': r[10], 'remaining': r[4] - r[10],
+            'handover_pct': round(r[10] * 100.0 / r[4], 1) if r[4] else 0.0,
+        } for r in sliced]
+        return {'mode': 'pallet', 'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date}
+
+    wip_over = flt.get('wip_overdue') or ''
+    if wip_over in ('7', '14'):
+        thr = int(wip_over)
+        all_rows = c.execute(f"""
+SELECT s.spool_no, s.area1, s.block_no, s.fab_pallet, s.material, s.dn_mm, s.length_mm, s.weight_kg,
+       s.process_system, s.pipe_grade, s.working_stage, s.surface_route, s.assigned_team, s.current_stage,
+       s.cut_date, s.fit_date, s.weld_date, s.release_date, s.handover_date, s.is_excluded, s.exclude_reason, s.remark,
+       COALESCE(d.install_req_date, '') AS install_req_date
+FROM project_spools s
+LEFT JOIN project_demand_plans d
+  ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
+WHERE {where} AND s.current_stage IN ('cut','fit','weld','release')
+""", params).fetchall()
+        filtered = []
+        for r in all_rows:
+            st = r[13]
+            st_dt = {'cut': r[14], 'fit': r[15], 'weld': r[16], 'release': r[17]}[st]
+            age = pj._days_between(st_dt, ref_date) or 0
+            if age > thr:
+                filtered.append((age, r))
+        filtered.sort(key=lambda x: (1 if not x[1][22] else 0, x[1][22] or '', -x[0], x[1][0]))
+        total = len(filtered)
+        page = max(1, int(page or 1))
+        page_size = min(200, max(10, int(page_size or 50)))
+        sliced = filtered[(page - 1) * page_size: page * page_size]
+        items = [_spool_row_with_demand(r, ref_date, age) for age, r in sliced]
+        return {'mode': 'spool', 'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date}
+
+    total = c.execute(f'SELECT COUNT(*) FROM project_spools s WHERE {where}', params).fetchone()[0]
+    page = max(1, int(page or 1))
+    page_size = min(200, max(10, int(page_size or 50)))
+    offset = (page - 1) * page_size
+    cur = c.execute(f"""
+SELECT s.spool_no, s.area1, s.block_no, s.fab_pallet, s.material, s.dn_mm, s.length_mm, s.weight_kg,
+       s.process_system, s.pipe_grade, s.working_stage, s.surface_route, s.assigned_team, s.current_stage,
+       s.cut_date, s.fit_date, s.weld_date, s.release_date, s.handover_date, s.is_excluded, s.exclude_reason, s.remark,
+       COALESCE(d.install_req_date, '') AS install_req_date
+FROM project_spools s
+LEFT JOIN project_demand_plans d
+  ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
+WHERE {where}
+ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
+         COALESCE(d.install_req_date, '') ASC,
+         s.area1 ASC, s.fab_pallet ASC, s.spool_no ASC
+LIMIT ? OFFSET ?
+""", params + [page_size, offset])
+    items = [_spool_row_with_demand(r, ref_date) for r in cur.fetchall()]
+    return {'mode': 'spool', 'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date}
+
+
+def export_spools_with_demand(c, project_no, **flt):
+    init_demand_db(c)
+    where, params = _build_spool_where_aliased(project_no, alias='s', **flt)
+    rows = c.execute(f"""
+SELECT s.spool_no, s.area1, s.block_no, s.fab_pallet,
+       COALESCE(d.install_req_date, '') AS install_req_date,
+       s.assigned_team, s.material, s.dn_mm, s.length_mm, s.weight_kg,
+       s.process_system, s.pipe_grade, s.working_stage, s.surface_route, s.current_stage,
+       s.cut_date, s.fit_date, s.weld_date, s.release_date, s.handover_date, s.remark
+FROM project_spools s
+LEFT JOIN project_demand_plans d
+  ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
+WHERE {where}
+ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
+         COALESCE(d.install_req_date, '') ASC,
+         s.area1 ASC, s.fab_pallet ASC, s.spool_no ASC
+""", params).fetchall()
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = f'{project_no}_管段台账'
+    headers = [
+        '管段号', '一级区域', '分段', '制作托盘号', '安装需求日期', '应属班组', '材质', '通径(DN)', '长度(mm)', '重量(kg)',
+        '工艺系统', '管道级别', '作业阶段', '工艺路线', '当前阶段',
+        '下料日期', '组对日期', '焊接日期', '放行日期', '交接集配', '备注',
+    ]
+    widths = [28, 9, 9, 26, 13, 11, 8, 9, 10, 10, 10, 9, 12, 10, 14, 12, 12, 12, 12, 12, 16]
+    pj._apply_sheet_header(ws, headers, widths)
+    for r in rows:
+        ws.append([
+            r[0], r[1], pj._short_block(r[2]), r[3], r[4], r[5], r[6], r[7], r[8], r[9],
+            r[10], r[11], r[12], r[13], pj.STAGE_LABEL.get(r[14], r[14]),
+            r[15], r[16], r[17], r[18], r[19], r[20],
+        ])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+_DEMAND_CLOUD_LOADER_SNIPPET = """
+/* 项目看板需求计划扩展模块按需挂载（project_demand.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsProjectDemandJs')) return;
+  var sc = document.createElement('script');
+  sc.id = 'apsProjectDemandJs';
+  sc.defer = true;
+  sc.src = 'project_demand.js';
+  document.head.appendChild(sc);
+})();
+"""
+
+
+def install_routes(app_mod):
+    if getattr(app_mod, '_project_demand_routes_installed', False):
+        return
+    app_mod._project_demand_routes_installed = True
+
+    orig_init_project_db = pj.init_project_db
+
+    def _wrapped_init_project_db(c):
+        orig_init_project_db(c)
+        init_demand_db(c)
+
+    pj.init_project_db = _wrapped_init_project_db
+    pj.query_spools = query_spools_with_demand
+    pj.export_spools_xlsx = export_spools_with_demand
+
+    Handler = app_mod.Handler
+    orig_do_get = Handler.do_GET
+    orig_post_inner = Handler._do_POST_inner
+    cloud_js_path = Path(__file__).resolve().parent.parent / 'aps_web' / 'cloud.js'
+
+    def _demand_do_get(self):
+        u = urlparse(self.path)
+        if u.path == '/cloud.js' and cloud_js_path.is_file():
+            try:
+                raw = cloud_js_path.read_text(encoding='utf-8')
+                if 'apsProjectCss' not in raw:
+                    raw = raw + '\n' + pj._CLOUD_LOADER_SNIPPET
+                if 'apsProjectDemandJs' not in raw:
+                    raw = raw + '\n' + _DEMAND_CLOUD_LOADER_SNIPPET
+                body = raw.encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/javascript; charset=utf-8')
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-cache')
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except Exception:
+                return orig_do_get(self)
+        return orig_do_get(self)
+
+    def _demand_post_inner(self):
+        u = urlparse(self.path)
+        if u.path not in ('/api/project/demand/preview_xlsx', '/api/project/demand/import_xlsx'):
+            return orig_post_inner(self)
+        if not self._same_origin_ok():
+            return self.send_json({'error': '跨站请求被拒绝'}, 403)
+        c = app_mod.db()
+        try:
+            pj.init_project_db(c)
+            user = self.sess_user(c)
+            if not pj._can_project_write(self, user):
+                return self.send_json({'error': '无「项目看板导入/管理」权限，请联系管理员开通'}, 403)
+            who = user['name'] if user else self.who()
+
+            parsed = self.parse_multipart()
+            if parsed is None:
+                return self.send_json({'error': '需要 multipart/form-data'}, 400)
+            fields, files = parsed
+            if 'file' not in files:
+                return self.send_json({'error': '缺少 file 字段'}, 400)
+            fn, data = files['file']
+            proj = pj._to_str(fields.get('project_no')) or 'S416-1'
+
+            if u.path == '/api/project/demand/preview_xlsx':
+                res = preview_demand_plan_import(c, proj, fn, data)
+                return self.send_json({'ok': True, **res})
+
+            replace_mode = str(fields.get('replace') or '').lower() in ('1', 'true', 'yes')
+            res = execute_demand_plan_import(c, proj, fn, data, who=who, replace=replace_mode)
+            app_mod.log_event(
+                c, '', '需求计划导入',
+                f'{proj} 导入需求计划 {os.path.basename(fn)}（托盘 {res["total_rows"]} / 匹配托盘 {res["matched_pallets"]} / 覆盖管段 {res["matched_spools"]}）',
+                who,
+            )
+            return self.send_json({'ok': True, **res})
+        except ValueError as e:
+            return self.send_json({'ok': False, 'error': str(e)}, 400)
+        except Exception as e:
+            traceback.print_exc()
+            return self.send_json({'ok': False, 'error': str(e)}, 500)
+        finally:
+            c.close()
+
+    Handler.do_GET = _demand_do_get
+    Handler._do_POST_inner = _demand_post_inner
