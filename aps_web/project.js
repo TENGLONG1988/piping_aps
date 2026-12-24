@@ -21,6 +21,7 @@ window.PROJECT = (function () {
     ovChartMode: 'daily', // daily | scurve
     expandedAreas: {},
     // profile toggles
+    pfMetric: 'cnt', // cnt | wt
     sysSort: 'wt', // wt | cnt
     // anomalies filters
     anCat: 'all',
@@ -475,18 +476,100 @@ window.PROJECT = (function () {
   function renderProfile(d) {
     const wrap = $('pjProfileBody');
     const s = d.summary || {};
+    const surf = d.surface_summary || {};
+    const metric = ST.pfMetric === 'wt' ? 'wt' : 'cnt';
+    const isWt = metric === 'wt';
+    const effCnt = Number(s.effective_spools || 0);
+    const totWt = Number(s.total_wt_t || 0);
+    const pctOf = (num, den) => den ? Math.round((Number(num || 0) * 1000) / den) / 10 : 0;
 
-    // 1. 6 张项目特征大数据卡
-    const cards = '<div class="pj-kpi-grid cols-6">' +
-      '<div class="pj-kpi-card"><div class="pj-kpi-title">有效管段与总重</div><div class="pj-kpi-val">' + fmt(s.effective_spools, 0) + ' 根</div><div class="pj-kpi-sub">总重 <b>' + fmt(s.total_wt_t, 2) + ' 吨</b> · 总长 <b>' + fmt(s.total_len_m, 1) + ' 米</b></div></div>' +
-      '<div class="pj-kpi-card"><div class="pj-kpi-title">单根统计特征</div><div class="pj-kpi-val">' + fmt(s.avg_wt_kg, 1) + ' <span style="font-size:13px;color:var(--ink-3)">kg/根</span></div><div class="pj-kpi-sub">中位重 <b>' + fmt(s.median_wt_kg, 1) + ' kg</b> · 最重 <b>' + fmt(s.max_wt_kg, 1) + ' kg</b> · 均长 ' + fmt(s.avg_len_m, 2) + 'm</div></div>' +
-      '<div class="pj-kpi-card"><div class="pj-kpi-title">涂装表面积负荷</div><div class="pj-kpi-val">' + fmt(s.out_area_m2, 1) + ' <span style="font-size:13px;color:var(--ink-3)">m² 外表面</span></div><div class="pj-kpi-sub">内表面积 <b>' + fmt(s.in_area_m2, 1) + ' m²</b></div></div>' +
-      '<div class="pj-kpi-card st-ok"><div class="pj-kpi-title">空间与交付层级</div><div class="pj-kpi-val">' + s.pallet_cnt + ' <span style="font-size:13px;color:var(--ink-3)">制作托盘</span></div><div class="pj-kpi-sub">' + s.area1_cnt + ' 一级区 · ' + s.area2_cnt + ' 二级区 · ' + s.grand_block_cnt + ' 总段 · ' + s.block_cnt + ' 分段 · ' + s.iso_cnt + ' ISO</div></div>' +
-      '<div class="pj-kpi-card st-warn"><div class="pj-kpi-title">工艺系统与特种管件</div><div class="pj-kpi-val">' + s.system_cnt + ' <span style="font-size:13px;color:var(--ink-3)">工艺系统</span></div><div class="pj-kpi-sub">穿舱件 <b>' + s.penetration_cnt + '</b> · 现校管 <b>' + s.field_fit_cnt + '</b> · 含保温 <b>' + s.insulation_cnt + '</b></div></div>' +
-      '<div class="pj-kpi-card st-bad"><div class="pj-kpi-title">质量检测总负荷</div><div class="pj-kpi-val">' + fmt(s.shop_test_cnt, 0) + ' <span style="font-size:13px;color:var(--ink-3)">根需车间试压</span></div><div class="pj-kpi-sub">需 NDT 无损检测 <b>' + fmt(s.ndt_cnt, 0) + ' 根</b></div></div>' +
+    // 0. 顶部统计口径切换条
+    const topBar = '<div class="pj-pf-topbar">' +
+      '<div class="pj-pf-hint">点击任意 <b>材质 / 管径档 / 工艺系统</b> 条目可穿透至「管段台账」 · 表面处理与质检细分支持按根数或吨位双口径切换</div>' +
+      '<div class="pj-seg">' +
+        '<button type="button" class="pj-seg-btn' + (!isWt ? ' active' : '') + '" data-pf-metric="cnt">按根数</button>' +
+        '<button type="button" class="pj-seg-btn' + (isWt ? ' active' : '') + '" data-pf-metric="wt">按吨位</button>' +
+      '</div>' +
     '</div>';
 
-    // 2. 管径帕累托 SVG + 4 档管径对比表
+    // 1. 6 张项目特征大数据卡
+    const inReqPct = surf.in_req_pct != null ? surf.in_req_pct : pctOf(s.in_req_cnt, effCnt);
+    const dualPct = surf.dual_pct != null ? surf.dual_pct : pctOf(s.dual_surface_cnt, effCnt);
+    const ndtPct = pctOf(s.ndt_cnt, effCnt);
+    const shopPct = pctOf(s.shop_test_cnt, effCnt);
+    const cards = '<div class="pj-kpi-grid cols-6">' +
+      '<div class="pj-kpi-card"><div class="pj-kpi-title">有效管段与总重</div><div class="pj-kpi-val">' + fmt(effCnt, 0) + ' 根</div><div class="pj-kpi-sub">总重 <b>' + fmt(totWt, 2) + ' 吨</b> · 总长 <b>' + fmt(s.total_len_m, 1) + ' 米</b></div></div>' +
+      '<div class="pj-kpi-card"><div class="pj-kpi-title">单根统计特征</div><div class="pj-kpi-val">' + fmt(s.avg_wt_kg, 1) + ' <span style="font-size:13px;color:var(--ink-3)">kg/根</span></div><div class="pj-kpi-sub">中位重 <b>' + fmt(s.median_wt_kg, 1) + ' kg</b> · 最重 <b>' + fmt(s.max_wt_kg, 1) + ' kg</b> · 均长 ' + fmt(s.avg_len_m, 2) + 'm</div></div>' +
+      '<div class="pj-kpi-card"><div class="pj-kpi-title">内外表面处理负荷</div><div class="pj-kpi-val">' + fmt(s.out_area_m2, 1) + ' <span style="font-size:13px;color:var(--ink-3)">m² 外 / ' + fmt(s.in_area_m2, 1) + ' 内</span></div><div class="pj-kpi-sub">内表面需处理 <b>' + fmt(s.in_req_cnt || 0, 0) + ' 根 (' + inReqPct + '%)</b> · 双面 <b>' + dualPct + '%</b></div></div>' +
+      '<div class="pj-kpi-card st-ok"><div class="pj-kpi-title">空间与交付层级</div><div class="pj-kpi-val">' + s.pallet_cnt + ' <span style="font-size:13px;color:var(--ink-3)">制作托盘</span></div><div class="pj-kpi-sub">' + s.area1_cnt + ' 一级区 · ' + s.area2_cnt + ' 二级区 · ' + s.grand_block_cnt + ' 总段 · ' + s.block_cnt + ' 分段 · ' + s.iso_cnt + ' ISO</div></div>' +
+      '<div class="pj-kpi-card st-warn"><div class="pj-kpi-title">工艺系统与特种管件</div><div class="pj-kpi-val">' + s.system_cnt + ' <span style="font-size:13px;color:var(--ink-3)">工艺系统</span></div><div class="pj-kpi-sub">穿舱件 <b>' + s.penetration_cnt + '</b> · 现校管 <b>' + s.field_fit_cnt + '</b> · 含保温 <b>' + s.insulation_cnt + '</b></div></div>' +
+      '<div class="pj-kpi-card st-bad"><div class="pj-kpi-title">质量检测总负荷</div><div class="pj-kpi-val">' + fmt(s.shop_test_cnt, 0) + ' <span style="font-size:13px;color:var(--ink-3)">根试压 (' + shopPct + '%)</span></div><div class="pj-kpi-sub">需 NDT 无损检测 <b>' + fmt(s.ndt_cnt, 0) + ' 根 (' + ndtPct + '%)</b></div></div>' +
+    '</div>';
+
+    // 2. 100% 堆叠结构总览条（一眼看懂项目工艺底色）
+    const STACK_COLORS = ['#2563eb', '#0891b2', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#64748b'];
+    const buildStackRow = (title, rawItems, drillType) => {
+      const items = (rawItems || []).filter(x => (isWt ? Number(x.wt_t || 0) : Number(x.cnt || 0)) > 0);
+      if (!items.length) return '';
+      const head = items.slice(0, 5);
+      const rest = items.slice(5);
+      const merged = head.map(x => ({
+        name: x.name,
+        val: isWt ? Number(x.wt_t || 0) : Number(x.cnt || 0),
+        pct: isWt ? (x.wt_pct != null ? x.wt_pct : pctOf(x.wt_t, totWt)) : (x.cnt_pct != null ? x.cnt_pct : pctOf(x.cnt, effCnt)),
+        cnt: x.cnt || 0,
+        wt_t: x.wt_t || 0,
+        key: x.key || x.name,
+      }));
+      if (rest.length) {
+        const rv = rest.reduce((a, x) => a + (isWt ? Number(x.wt_t || 0) : Number(x.cnt || 0)), 0);
+        const rp = rest.reduce((a, x) => a + Number(isWt ? (x.wt_pct || 0) : (x.cnt_pct || 0)), 0);
+        merged.push({
+          name: '其他(' + rest.length + '类)',
+          val: rv,
+          pct: Math.round(rp * 10) / 10,
+          cnt: rest.reduce((a, x) => a + Number(x.cnt || 0), 0),
+          wt_t: Math.round(rest.reduce((a, x) => a + Number(x.wt_t || 0), 0) * 100) / 100,
+          key: '',
+        });
+      }
+      const segsHtml = merged.map((m, idx) => {
+        const col = STACK_COLORS[idx % STACK_COLORS.length];
+        const w = Math.max(0.8, Number(m.pct || 0));
+        const drillAttr = (drillType && m.key) ? (' data-pf-drill-type="' + drillType + '" data-pf-drill-val="' + esc(m.key) + '"') : '';
+        const tip = m.name + '：' + m.cnt + ' 根 / ' + fmt(m.wt_t, 2) + 't (' + m.pct + '%)' + (drillAttr ? ' · 点击下钻台账' : '');
+        const label = m.pct >= 11 ? (esc(m.name) + ' ' + m.pct + '%') : '';
+        return '<div class="pj-stack-seg' + (drillAttr ? ' clickable' : '') + '" style="width:' + w + '%;background:' + col + '" title="' + esc(tip) + '"' + drillAttr + '>' + label + '</div>';
+      }).join('');
+      const legendHtml = merged.map((m, idx) => {
+        const col = STACK_COLORS[idx % STACK_COLORS.length];
+        return '<span class="pj-stack-lg"><i style="background:' + col + '"></i>' + esc(m.name) + ' <b>' + m.pct + '%</b></span>';
+      }).join('');
+      return '<div class="pj-stack-row">' +
+        '<div class="pj-stack-title">' + esc(title) + '</div>' +
+        '<div class="pj-stack-body">' +
+          '<div class="pj-stack-bar">' + segsHtml + '</div>' +
+          '<div class="pj-stack-legend">' + legendHtml + '</div>' +
+        '</div>' +
+      '</div>';
+    };
+
+    const matStackItems = (d.materials || []).map(m => ({ name: m.material, key: m.material, cnt: m.cnt, cnt_pct: m.cnt_pct, wt_t: m.wt_t, wt_pct: m.wt_pct }));
+    const dnStackItems = (d.dn_bands || []).map(b => ({ name: b.label, key: b.key || '', cnt: b.cnt, cnt_pct: b.cnt_pct, wt_t: b.wt_t, wt_pct: b.wt_pct }));
+    const stackPanel = '<div class="pj-panel">' +
+      '<div class="pj-panel-head">' +
+        '<div class="pj-panel-title">项目特征结构画像（100% 堆叠对比 · ' + (isWt ? '按吨位' : '按根数') + '）</div>' +
+        '<span style="font-size:var(--fs-xs);color:var(--ink-3)">一眼识别项目材质底色、管径重型化程度、特种管段与内外表面处理覆盖率</span>' +
+      '</div>' +
+      '<div class="pj-stack-grid">' +
+        buildStackRow('材质构成', matStackItems, 'material') +
+        buildStackRow('管径结构', dnStackItems, 'dn_band') +
+        buildStackRow('内表面处理', d.in_surfaces || [], '') +
+        buildStackRow('管段类型', d.spool_types || [], '') +
+      '</div>' +
+    '</div>';
+
+    // 3. 管径帕累托 SVG + 4 档管径对比表
     const dnPanel = '<div class="pj-panel">' +
       '<div class="pj-panel-head">' +
         '<div class="pj-panel-title">管径全谱系帕累托（柱：根数 / 红线：累计吨位% / 虚线：DN' + d.dn_threshold + ' 班组切分）</div>' +
@@ -495,13 +578,14 @@ window.PROJECT = (function () {
       '<div class="pj-table-wrap" style="margin-top:10px"><table class="pj-table"><thead><tr>' +
         '<th>管径档</th><th class="num">根数</th><th class="num">根数占比</th><th class="num">吨位(t)</th><th class="num">吨位占比</th><th class="num">根数交接率</th><th class="num">吨位交接率</th>' +
       '</tr></thead><tbody>' + (d.dn_bands || []).map(b =>
-        '<tr><td><b>' + esc(b.label) + '</b></td><td class="num">' + b.cnt + '</td><td class="num">' + b.cnt_pct + '%</td>' +
+        '<tr class="' + (b.key ? 'pj-row-click' : '') + '"' + (b.key ? (' data-pf-drill-type="dn_band" data-pf-drill-val="' + esc(b.key) + '" title="点击查看该管径档台账"') : '') + '>' +
+        '<td><b>' + esc(b.label) + '</b></td><td class="num">' + b.cnt + '</td><td class="num">' + b.cnt_pct + '%</td>' +
         '<td class="num">' + fmt(b.wt_t, 2) + '</td><td class="num"><b>' + b.wt_pct + '%</b></td>' +
         '<td class="num">' + b.hand_cnt_pct + '%</td><td class="num">' + b.hand_wt_pct + '%</td></tr>'
       ).join('') + '</tbody></table></div>' +
     '</div>';
 
-    // 3. 工艺系统 Top 15
+    // 4. 工艺系统 Top 15
     const sysList = ST.sysSort === 'wt' ? (d.systems_by_wt || []) : (d.systems_by_cnt || []);
     const sysMax = Math.max(1, ...sysList.map(x => ST.sysSort === 'wt' ? x.wt_t : x.cnt));
     const sysPanel = '<div class="pj-panel">' +
@@ -516,7 +600,8 @@ window.PROJECT = (function () {
         const val = ST.sysSort === 'wt' ? x.wt_t : x.cnt;
         const pct = Math.max(2, (val / sysMax) * 100);
         const lbl = ST.sysSort === 'wt' ? (fmt(x.wt_t, 1) + 't (' + x.wt_pct + '%)') : (x.cnt + '根 (' + x.cnt_pct + '%)');
-        return '<div class="pj-hbar-row">' +
+        const clickable = x.system && x.system !== '未标注';
+        return '<div class="pj-hbar-row' + (clickable ? ' clickable' : '') + '"' + (clickable ? (' data-pf-drill-type="q" data-pf-drill-val="' + esc(x.system) + '" title="点击检索系统 ' + esc(x.system) + ' 管段台账"') : '') + '>' +
           '<div class="pj-hbar-name" title="' + esc(x.system) + '">' + esc(x.system) + '</div>' +
           '<div class="pj-bar-track"><div class="pj-bar-fill blue" style="width:' + pct.toFixed(1) + '%"></div></div>' +
           '<div class="pj-hbar-val">' + lbl + '</div>' +
@@ -524,40 +609,101 @@ window.PROJECT = (function () {
       }).join('') +
     '</div>';
 
-    // 4. 三列结构卡片：材质&管道级别 / 作业阶段&管段类型 / 表面处理&工艺路线
-    const miniBars = (arr, total) => arr.map(x => {
-      const p = total ? Math.round((x.cnt * 1000) / total) / 10 : 0;
-      return '<div class="pj-hbar-row">' +
-        '<div class="pj-hbar-name">' + esc(x.name) + '</div>' +
-        '<div class="pj-bar-track"><div class="pj-bar-fill green" style="width:' + Math.max(2, p) + '%"></div></div>' +
-        '<div class="pj-hbar-val">' + x.cnt + ' (' + p + '%)</div>' +
-      '</div>';
-    }).join('');
+    // 通用双口径横向条形图
+    const dualBars = (arr, color, opts) => {
+      const o = opts || {};
+      if (!arr || !arr.length) return '<div style="font-size:var(--fs-xs);color:var(--ink-4);padding:8px 0">暂无数据</div>';
+      return arr.map(x => {
+        const pct = isWt
+          ? (x.wt_pct != null ? x.wt_pct : pctOf(x.wt_t, totWt))
+          : (x.cnt_pct != null ? x.cnt_pct : pctOf(x.cnt, effCnt));
+        const isMiss = o.warnMissing && (x.name === '缺失' || x.name === '未标注');
+        const barCol = isMiss ? 'red' : color;
+        const valTxt = isWt
+          ? (fmt(x.wt_t || 0, 1) + 't (' + pct + '%)')
+          : (x.cnt + '根 (' + pct + '%)');
+        const extra = [];
+        if (o.showArea && x.area_m2 != null && Number(x.area_m2) > 0) extra.push(fmt(x.area_m2, 1) + 'm²');
+        if (o.showHand && x.hand_pct != null) extra.push('交接 ' + x.hand_pct + '%');
+        const tip = x.name + '：' + x.cnt + ' 根 (' + (x.cnt_pct != null ? x.cnt_pct : pctOf(x.cnt, effCnt)) + '%) · ' + fmt(x.wt_t || 0, 2) + 't' + (extra.length ? ' · ' + extra.join(' · ') : '');
+        return '<div class="pj-hbar-row" title="' + esc(tip) + '">' +
+          '<div class="pj-hbar-name' + (isMiss ? ' is-miss' : '') + '">' + esc(x.name) + '</div>' +
+          '<div class="pj-bar-track"><div class="pj-bar-fill ' + barCol + '" style="width:' + Math.max(pct > 0 ? 2 : 0, Math.min(100, pct)) + '%"></div></div>' +
+          '<div class="pj-hbar-val">' + valTxt + (o.showArea && Number(x.area_m2 || 0) > 0 ? '<span class="pj-hbar-sub">' + fmt(x.area_m2, 0) + 'm²</span>' : '') + '</div>' +
+        '</div>';
+      }).join('');
+    };
 
+    // 5. 表面处理专项对比面板（内表面处理 / 外表面处理 / 工艺路线）
+    const routeMissCnt = surf.route_missing_cnt != null ? surf.route_missing_cnt : (s.route_missing_cnt || 0);
+    const routeMissPct = surf.route_missing_pct != null ? surf.route_missing_pct : pctOf(routeMissCnt, effCnt);
+    const surfPanel = '<div class="pj-panel">' +
+      '<div class="pj-panel-head">' +
+        '<div class="pj-panel-title">表面处理特征对比（内表面 / 外表面 / 工艺路线）</div>' +
+        '<span style="font-size:var(--fs-xs);color:var(--ink-3)">悬停条形查看根数、吨位、表面积与交接率</span>' +
+      '</div>' +
+      '<div class="pj-surf-summary">' +
+        '<div class="pj-surf-stat"><span class="k">内表面需处理</span><b>' + fmt(surf.in_req_cnt != null ? surf.in_req_cnt : (s.in_req_cnt || 0), 0) + ' 根 (' + inReqPct + '%)</b><span class="sub">总内表面积 ' + fmt(surf.in_area_m2 != null ? surf.in_area_m2 : s.in_area_m2, 1) + ' m²</span></div>' +
+        '<div class="pj-surf-stat"><span class="k">外表面需处理</span><b>' + fmt(surf.out_req_cnt != null ? surf.out_req_cnt : (s.out_req_cnt || 0), 0) + ' 根 (' + (surf.out_req_pct != null ? surf.out_req_pct : pctOf(s.out_req_cnt, effCnt)) + '%)</b><span class="sub">总外表面积 ' + fmt(surf.out_area_m2 != null ? surf.out_area_m2 : s.out_area_m2, 1) + ' m²</span></div>' +
+        '<div class="pj-surf-stat"><span class="k">内外双面处理</span><b>' + fmt(surf.dual_cnt != null ? surf.dual_cnt : (s.dual_surface_cnt || 0), 0) + ' 根 (' + dualPct + '%)</b><span class="sub">内+外同时要求</span></div>' +
+        '<div class="pj-surf-stat' + (routeMissCnt > 0 ? ' is-warn' : ' is-ok') + '"><span class="k">工艺路线缺失</span><b>' + fmt(routeMissCnt, 0) + ' 根 (' + routeMissPct + '%)</b><span class="sub">' + (routeMissCnt > 0 ? '需补全 S1/S2/S3 路线' : '全部已标注') + '</span></div>' +
+      '</div>' +
+      '<div class="pj-grid-3" style="margin-bottom:0">' +
+        '<div class="pj-subpanel"><div class="pj-subpanel-title">内表面处理分布 (Top 10)</div>' + dualBars(d.in_surfaces || [], 'cyan', { showArea: true, showHand: true }) + '</div>' +
+        '<div class="pj-subpanel"><div class="pj-subpanel-title">外表面处理分布 (Top 10)</div>' + dualBars(d.out_surfaces || [], 'blue', { showArea: true, showHand: true }) + '</div>' +
+        '<div class="pj-subpanel"><div class="pj-subpanel-title">表面处理工艺路线 (S1/S2/S3)</div>' + dualBars(d.surface_routes || [], 'green', { showArea: true, warnMissing: true }) + '</div>' +
+      '</div>' +
+    '</div>';
+
+    // 6. 三列结构卡片：材质&管道级别 / 作业阶段&管段类型 / 质量检测与保温细分
     const col1 = '<div class="pj-panel"><div class="pj-panel-head"><div class="pj-panel-title">材质与管道级别</div></div>' +
       '<div class="pj-table-wrap" style="margin-bottom:10px"><table class="pj-table"><thead><tr><th>材质</th><th class="num">根数</th><th class="num">吨位(t)</th><th class="num">交接率</th></tr></thead><tbody>' +
-      (d.materials || []).map(m => '<tr><td><b>' + esc(m.material) + '</b></td><td class="num">' + m.cnt + ' (' + m.cnt_pct + '%)</td><td class="num">' + fmt(m.wt_t, 2) + '</td><td class="num">' + m.hand_pct + '%</td></tr>').join('') +
+      (d.materials || []).map(m =>
+        '<tr class="' + (m.material && m.material !== '未知' ? 'pj-row-click' : '') + '"' + (m.material && m.material !== '未知' ? (' data-pf-drill-type="material" data-pf-drill-val="' + esc(m.material) + '" title="点击查看该材质台账"') : '') + '>' +
+        '<td><b>' + esc(m.material) + '</b></td><td class="num">' + m.cnt + ' (' + m.cnt_pct + '%)</td><td class="num">' + fmt(m.wt_t, 2) + '</td><td class="num">' + m.hand_pct + '%</td></tr>'
+      ).join('') +
       '</tbody></table></div>' +
-      '<div style="font-size:12px;font-weight:600;margin-bottom:6px;color:var(--ink-2)">管道级别 (LR I/II/III)</div>' +
-      miniBars(d.pipe_grades || [], s.effective_spools) + '</div>';
+      '<div class="pj-subpanel-title">管道级别 (LR I/II/III)</div>' +
+      dualBars(d.pipe_grades || [], 'violet', { showHand: true }) + '</div>';
 
-    const col2 = '<div class="pj-panel"><div class="pj-panel-head"><div class="pj-panel-title">作业阶段与表面处理路线</div></div>' +
-      '<div style="font-size:12px;font-weight:600;margin-bottom:6px;color:var(--ink-2)">作业阶段</div>' +
-      miniBars(d.working_stages || [], s.effective_spools) +
-      '<div style="font-size:12px;font-weight:600;margin:10px 0 6px;color:var(--ink-2)">表面处理工艺路线 (S1/S2/S3)</div>' +
-      miniBars(d.surface_routes || [], s.effective_spools) + '</div>';
+    const col2 = '<div class="pj-panel"><div class="pj-panel-head"><div class="pj-panel-title">作业阶段与管段类型</div></div>' +
+      '<div class="pj-subpanel-title">作业阶段</div>' +
+      dualBars(d.working_stages || [], 'green', { showHand: true }) +
+      '<div class="pj-subpanel-title" style="margin-top:12px">管段类型</div>' +
+      dualBars(d.spool_types || [], 'orange', { showHand: true }) + '</div>';
 
-    const col3 = '<div class="pj-panel"><div class="pj-panel-head"><div class="pj-panel-title">外表面处理分布 (Top 10)</div></div>' +
-      miniBars(d.out_surfaces || [], s.effective_spools) + '</div>';
+    const ndtList = d.ndt_breakdown || [
+      { name: '车间试压', cnt: s.shop_test_cnt || 0, cnt_pct: shopPct, wt_t: 0, wt_pct: 0 },
+      { name: '含保温管段', cnt: s.insulation_cnt || 0, cnt_pct: pctOf(s.insulation_cnt, effCnt), wt_t: 0, wt_pct: 0 },
+    ];
+    const col3 = '<div class="pj-panel"><div class="pj-panel-head"><div class="pj-panel-title">质量检测与保温细分负荷</div></div>' +
+      '<div class="pj-subpanel-title">试压 / NDT 无损检测 / 保温覆盖率</div>' +
+      dualBars(ndtList, 'blue') +
+      '<div style="margin-top:10px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--surface-2);font-size:var(--fs-xs);color:var(--ink-3)">' +
+        'NDT 合计涉及 <b style="color:var(--ink)">' + fmt(s.ndt_cnt || 0, 0) + ' 根 (' + ndtPct + '%)</b>；同一管段可能同时含 RT/UT/MT/PT 多项检测。' +
+      '</div></div>';
 
-    wrap.innerHTML = cards + '<div class="pj-grid-60-40">' + dnPanel + sysPanel + '</div>' +
-      '<div class="pj-grid-3">' + col1 + col2 + col3 + '</div>';
+    wrap.innerHTML = topBar + cards + stackPanel + '<div class="pj-grid-60-40">' + dnPanel + sysPanel + '</div>' +
+      surfPanel + '<div class="pj-grid-3">' + col1 + col2 + col3 + '</div>';
 
+    wrap.querySelectorAll('[data-pf-metric]').forEach(btn => {
+      btn.addEventListener('click', () => { ST.pfMetric = btn.dataset.pfMetric; renderProfile(ST.pfData); });
+    });
     wrap.querySelectorAll('[data-sys-sort]').forEach(btn => {
       btn.addEventListener('click', () => { ST.sysSort = btn.dataset.sysSort; renderProfile(ST.pfData); });
     });
+    wrap.querySelectorAll('[data-pf-drill-type]').forEach(el => {
+      el.addEventListener('click', () => {
+        const t = el.dataset.pfDrillType, v = el.dataset.pfDrillVal;
+        if (!t || !v) return;
+        const opts = {};
+        if (t === 'material') opts.material = v;
+        else if (t === 'dn_band') opts.dn_band = v;
+        else if (t === 'q') opts.q = v;
+        drillToSpools(opts);
+      });
+    });
   }
-
   function renderDnParetoSvg(series, thr) {
     if (!series.length) return '';
     const W = 640, H = 220, padL = 40, padR = 38, padT = 16, padB = 30;
