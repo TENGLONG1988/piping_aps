@@ -44,23 +44,24 @@ ANOMALY_DEFS = (
     ('TECH_MAT_CLASS_CONFLICT', 'tech', '材质与管道等级冲突', 'P0', '技术部'),
     ('TECH_NDT_RULE_CONFLICT', 'tech', '高级别管道NDT比例缺失', 'P0', '技术部'),
     ('TECH_STAGE_PLACEHOLDER', 'tech', '作业阶段为占位符/缺失', 'P1', '技术部'),
-    ('TECH_SURFACE_ROUTE_MISSING', 'tech', '表面处理工艺路线缺失', 'P1', '技术部'),
+    ('TECH_SURFACE_ROUTE_MISSING', 'tech', '需表面处理管段工艺路线缺失', 'P1', '技术部'),
     ('TECH_LR2_TEST_PRESS_ZERO', 'tech', '高级别管道试压压力缺失', 'P1', '技术部'),
-    ('TECH_LENGTH_EXTREME', 'tech', '管段长度超限异常', 'P1', '技术部'),
+    ('TECH_LENGTH_EXTREME', 'tech', '管段长度异常(≤0或超12m)', 'P1', '技术部'),
     ('TECH_OPER_TEMP_INVALID', 'tech', '工作温度极值污染', 'P2', '技术部'),
-    ('TECH_DESIGN_PARAM_MISSING', 'tech', '设计压力或温度缺失', 'P2', '技术部'),
+    ('TECH_DESIGN_PARAM_MISSING', 'tech', '高级别管道设计压力或温度缺失', 'P2', '技术部'),
     ('PROD_STEP_SKIP', 'prod', '工序跳步漏报工', 'P0', '生产调度'),
     ('PROD_DATE_INVERSION', 'prod', '工序日期倒挂', 'P0', '生产调度'),
     ('PROD_TEAM_MISMATCH', 'prod', '班组归属冲突或跨班组', 'P0', '生产调度'),
+    ('PROD_SHOP_TEST_MISSING', 'prod', '应试压管段放行无试压记录', 'P0', '生产调度'),
     ('PROD_WIP_OVERDUE_14D', 'prod', '在制工序超期滞留(>14天)', 'P1', '生产调度'),
     ('PROD_FUTURE_DATE', 'prod', '报工日期超前(未来日期)', 'P1', '生产调度'),
+    ('PROD_RELEASE_NO_SUP', 'prod', '已交接未主管确认', 'P1', '车间主管'),
+    ('PROD_SUP_DATE_INVERSION', 'prod', '主管确认日期倒挂', 'P1', '车间主管'),
     ('PROD_WIP_OVERDUE_7D', 'prod', '在制工序滞留预警(8-14天)', 'P2', '生产调度'),
-    ('PROD_DATE_TEAM_UNPAIRED', 'prod', '报工日期与班组不配对', 'P2', '生产调度'),
-    ('QUAL_NDT_MISSING', 'qual', '应NDT管段放行无检测记录', 'P0', '质量部(QC)'),
-    ('QUAL_SHOP_TEST_MISSING', 'qual', '应试压管段放行无试压记录', 'P0', '质量部(QC)'),
-    ('QUAL_RELEASE_NO_QC', 'qual', '已放行未质检确认', 'P1', '质量部(QC)'),
-    ('QUAL_RELEASE_NO_SUP', 'qual', '已放行未主管确认', 'P1', '车间主管'),
-    ('QUAL_SIGN_DATE_INVERSION', 'qual', '质量签审日期倒挂', 'P1', '质量部(QC)'),
+    ('PROD_DATE_TEAM_UNPAIRED', 'prod', '已报工缺少班组', 'P2', '生产调度'),
+    ('QUAL_NDT_MISSING', 'qual', '100%NDT管段放行无检测记录', 'P0', '质量部(QC)'),
+    ('QUAL_RELEASE_NO_QC', 'qual', '已交接未质检确认', 'P1', '质量部(QC)'),
+    ('QUAL_SIGN_DATE_INVERSION', 'qual', '质检签审日期倒挂', 'P1', '质量部(QC)'),
 )
 ANOMALY_META = {
     code: {'code': code, 'category': cat, 'name': name, 'severity': sev, 'dept': dept}
@@ -295,6 +296,21 @@ CREATE TABLE IF NOT EXISTS project_anomaly_snapshots(
     for col_name, col_def in (('mat_ready_date', "TEXT DEFAULT ''"), ('open_date', "TEXT DEFAULT ''")):
         if col_name not in existing_cols:
             c.execute(f'ALTER TABLE project_spools ADD COLUMN {col_name} {col_def}')
+    for old_code, new_code in (
+        ('QUAL_RELEASE_NO_SUP', 'PROD_RELEASE_NO_SUP'),
+        ('QUAL_SHOP_TEST_MISSING', 'PROD_SHOP_TEST_MISSING'),
+    ):
+        c.execute('UPDATE OR IGNORE project_anomalies SET anomaly_code=? WHERE anomaly_code=?', (new_code, old_code))
+        c.execute('DELETE FROM project_anomalies WHERE anomaly_code=?', (old_code,))
+    for acode, meta_a in ANOMALY_META.items():
+        c.execute(
+            'UPDATE project_anomalies SET category=?, anomaly_name=?, severity=?, dept=? '
+            'WHERE anomaly_code=? AND (category!=? OR anomaly_name!=? OR severity!=? OR dept!=?)',
+            (
+                meta_a['category'], meta_a['name'], meta_a['severity'], meta_a['dept'],
+                acode, meta_a['category'], meta_a['name'], meta_a['severity'], meta_a['dept'],
+            ),
+        )
     c.commit()
 
 
@@ -383,6 +399,18 @@ def _short_block(block_no):
     if '/' in s:
         return s.split('/')[-1]
     return s
+
+
+def _is_surface_treated(val):
+    s = (val or '').strip()
+    return bool(s) and s not in ('无', '无要求', '不处理', '未标注', '-', '/', 'N/A', 'NA', 'NONE', 'none')
+
+
+def _is_high_pipe_grade(pgrade):
+    s = (pgrade or '').strip().upper()
+    if not s:
+        return False
+    return bool(re.match(r'^(?:(?:LR|CCS|DNV|ABS|BV|NK|RINA|KR|GL|CLASS)\s*)?(?:I{1,2}|[ⅠⅡ]|[12])(?:级)?$', s))
 
 
 def get_project_config(c, project_no):
@@ -616,8 +644,9 @@ def parse_spools_xlsx(data, team_rule=None):
             rec['material'], rec['dn_mm'], team_rule,
             rec['fit_team'], rec['weld_team'], rec['release_team'],
         )
+        cur_today = today_str()
         for dcol in ('cut_date', 'fit_date', 'weld_date', 'release_date', 'handover_date'):
-            if rec[dcol] and rec[dcol] > max_prod_date:
+            if rec[dcol] and rec[dcol] <= cur_today and rec[dcol] > max_prod_date:
                 max_prod_date = rec[dcol]
         recs.append(rec)
 
@@ -660,38 +689,47 @@ def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, 
     mt = float(rec.get('mt_pct') or 0)
     pt = float(rec.get('pt_pct') or 0)
 
+    high_grade = _is_high_pipe_grade(pgrade)
     if wt <= 0:
         hits.append(('TECH_WEIGHT_ZERO', f'DN{int(dn)} 长度{length:.0f}mm 但重量={wt}kg'))
     if (mat == 'SS' and pclass.startswith('PSS2')) or (mat == 'C.S' and pclass.startswith('PSS')):
         hits.append(('TECH_MAT_CLASS_CONFLICT', f'材质={mat} 但管道等级={pclass}'))
-    if pgrade in ('LR I', 'LR II') and (rt + ut + mt + pt) <= 0:
+    if high_grade and (rt + ut + mt + pt) <= 0:
         hits.append(('TECH_NDT_RULE_CONFLICT', f'{pgrade} 级管道 RT/UT/MT/PT 全为 0%'))
     if (not wstage) or ('填入' in wstage):
         hits.append(('TECH_STAGE_PLACEHOLDER', f'作业阶段={wstage or "空"}'))
-    if not sroute:
-        hits.append(('TECH_SURFACE_ROUTE_MISSING', f'外表面={rec.get("out_surface") or "-"}，工艺路线为空'))
-    if pgrade in ('LR I', 'LR II') and (sp_raw in ('', '-') or sp_val <= 0):
+    need_surface = _is_surface_treated(rec.get('in_surface')) or _is_surface_treated(rec.get('out_surface'))
+    if need_surface and not sroute:
+        hits.append(('TECH_SURFACE_ROUTE_MISSING', f'内表面={rec.get("in_surface") or "-"} / 外表面={rec.get("out_surface") or "-"}，工艺路线为空'))
+    if high_grade and (sp_raw in ('', '-') or sp_val <= 0):
         hits.append(('TECH_LR2_TEST_PRESS_ZERO', f'{pgrade} 级管道车间试压压力={sp_raw or "空"}'))
-    if length > 12000 or (0 < length < 100):
-        hits.append(('TECH_LENGTH_EXTREME', f'管段总长={length:.1f}mm({"超12m定尺" if length > 12000 else "不足100mm"})'))
+    if length <= 0 or length > 12000:
+        hits.append(('TECH_LENGTH_EXTREME', f'管段总长={length:.1f}mm({"超12m定尺" if length > 12000 else "缺失或为零"})'))
     if ot in ('-100000', '-99999') or (_to_float(ot, 0.0) < -500):
         hits.append(('TECH_OPER_TEMP_INVALID', f'工作温度={ot}'))
-    if (dp in ('', '-')) or (dt in ('', '-')):
+    if high_grade and ((dp in ('', '-')) or (dt in ('', '-'))):
         miss = []
         if dp in ('', '-'): miss.append('设计压力')
         if dt in ('', '-'): miss.append('设计温度')
-        hits.append(('TECH_DESIGN_PARAM_MISSING', '缺失: ' + '/'.join(miss)))
+        hits.append(('TECH_DESIGN_PARAM_MISSING', f'{pgrade} 缺失: ' + '/'.join(miss)))
 
     d_cut = rec.get('cut_date') or ''
     d_fit = rec.get('fit_date') or ''
     d_weld = rec.get('weld_date') or ''
     d_rel = rec.get('release_date') or ''
     d_hand = rec.get('handover_date') or ''
+    d_rsup = rec.get('release_sup_date') or ''
+    d_rqc = rec.get('release_qc_date') or ''
+    d_ndt = rec.get('ndt_date') or ''
+    d_test = rec.get('test_date') or ''
 
+    stype = (rec.get('spool_type') or '').strip()
+    skip_fab_exempt = ('穿舱' in stype) or ('直管' in stype) or ('纯弯管' in stype)
     skips = []
-    if d_fit and not d_cut: skips.append('无下料直接组对')
-    if d_weld and not d_fit: skips.append('无组对直接焊接')
-    if d_rel and not d_weld: skips.append('无焊接直接放行')
+    if not skip_fab_exempt:
+        if d_fit and not d_cut: skips.append('无下料直接组对')
+        if d_weld and not d_fit: skips.append('无组对直接焊接')
+        if d_rel and not d_weld: skips.append('无焊接直接放行')
     if d_hand and not d_rel: skips.append('无放行直接交接')
     if skips:
         hits.append(('PROD_STEP_SKIP', '；'.join(skips)))
@@ -705,13 +743,19 @@ def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, 
         hits.append(('PROD_DATE_INVERSION', '；'.join(invs)))
 
     expected_team = rec.get('assigned_team') or ''
+    configured_teams = set()
+    if isinstance(team_rule, dict) and (team_rule.get('mode') or 'cs_dn_threshold') == 'cs_dn_threshold':
+        configured_teams.add(team_rule.get('team_above') or '集萃班组')
+        configured_teams.add(team_rule.get('team_other') or '惠森班组')
+    else:
+        configured_teams.update(('集萃班组', '惠森班组'))
     actual_teams = []
     for lbl, tval in (('组对', rec.get('fit_team')), ('焊接', rec.get('weld_team')), ('放行', rec.get('release_team'))):
         c_name = _extract_contractor(tval)
         if c_name:
             actual_teams.append((lbl, c_name))
     team_issues = []
-    if expected_team in ('集萃班组', '惠森班组'):
+    if expected_team in configured_teams:
         for lbl, c_name in actual_teams:
             if c_name != expected_team:
                 team_issues.append(f'{lbl}实际={c_name}(应属{expected_team})')
@@ -736,7 +780,10 @@ def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, 
                 hits.append(('PROD_WIP_OVERDUE_7D', f'{st_name}滞留{age}天(上道日期{st_dt})'))
 
     futs = []
-    for lbl, dv in (('下料', d_cut), ('组对', d_fit), ('焊接', d_weld), ('放行', d_rel), ('交接', d_hand)):
+    for lbl, dv in (
+        ('下料', d_cut), ('组对', d_fit), ('焊接', d_weld), ('放行', d_rel), ('交接', d_hand),
+        ('主管确认', d_rsup), ('质检确认', d_rqc), ('NDT', d_ndt), ('试压', d_test),
+    ):
         if dv and dv > imp_today:
             futs.append(f'{lbl}={dv}')
     if futs:
@@ -748,24 +795,24 @@ def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, 
         ('焊接', d_weld, rec.get('weld_team')),
         ('放行', d_rel, rec.get('release_team')),
     ):
-        if bool(dv) != bool(tv):
-            unpaired.append(f'{lbl}日期与班组不配对')
+        if dv and not tv:
+            unpaired.append(f'{lbl}已报工({dv})但缺少班组')
     if unpaired:
         hits.append(('PROD_DATE_TEAM_UNPAIRED', '；'.join(unpaired)))
 
-    d_rsup = rec.get('release_sup_date') or ''
-    d_rqc = rec.get('release_qc_date') or ''
-    if (rt > 0 or ut > 0 or mt > 0 or pt > 0) and d_rel and not (rec.get('ndt_result') or rec.get('ndt_date')):
-        hits.append(('QUAL_NDT_MISSING', f'RT={rt:g}%/MT={mt:g}%/PT={pt:g}%，已放行({d_rel})但无NDT记录'))
-    if sp_val > 0 and d_rel and not rec.get('test_date'):
-        hits.append(('QUAL_SHOP_TEST_MISSING', f'需试压{sp_val:g}BAR，已放行({d_rel})但无试压日期'))
-    if d_rel and not d_rqc:
-        hits.append(('QUAL_RELEASE_NO_QC', f'放行日期{d_rel}({"已交接" if d_hand else "待交接"})，质检确认缺失'))
-    if d_rel and not d_rsup:
-        hits.append(('QUAL_RELEASE_NO_SUP', f'放行日期{d_rel}({"已交接" if d_hand else "待交接"})，主管确认缺失'))
+    if sp_val > 0 and d_rel and not d_test:
+        hits.append(('PROD_SHOP_TEST_MISSING', f'需试压{sp_val:g}BAR，已放行({d_rel})但无试压日期'))
+    if d_hand and not d_rsup:
+        hits.append(('PROD_RELEASE_NO_SUP', f'已交接集配({d_hand})但主管确认缺失(放行{d_rel or "-"})'))
+    if d_rel and d_rsup and d_rsup < d_rel:
+        hits.append(('PROD_SUP_DATE_INVERSION', f'主管确认({d_rsup})<放行({d_rel})'))
+
+    if (rt >= 100 or ut >= 100 or mt >= 100 or pt >= 100) and d_rel and not (rec.get('ndt_result') or d_ndt):
+        hits.append(('QUAL_NDT_MISSING', f'100%必检(RT={rt:g}%/UT={ut:g}%/MT={mt:g}%/PT={pt:g}%)，已放行({d_rel})但无NDT记录'))
+    if d_hand and not d_rqc:
+        hits.append(('QUAL_RELEASE_NO_QC', f'已交接集配({d_hand})但质检确认缺失(放行{d_rel or "-"})'))
 
     q_invs = []
-    if d_rel and d_rsup and d_rsup < d_rel: q_invs.append(f'主管确认({d_rsup})<放行({d_rel})')
     if d_rel and d_rqc and d_rqc < d_rel: q_invs.append(f'质检确认({d_rqc})<放行({d_rel})')
     if d_rsup and d_rqc and d_rqc < d_rsup: q_invs.append(f'质检确认({d_rqc})<主管确认({d_rsup})')
     if q_invs:
@@ -782,7 +829,7 @@ def preview_full_import(c, project_no, filename, data):
     team_rule = cfg['team_rule']
     recs, meta = parse_spools_xlsx(data, team_rule=team_rule)
     ref_date = meta['max_prod_date']
-    imp_today = max(today_str(), ref_date)
+    imp_today = today_str()
 
     existing = {}
     cur = c.execute(
@@ -881,7 +928,7 @@ VALUES(?,?,?,?,?,?,?,?)
 
     recs, meta = parse_spools_xlsx(data, team_rule=team_rule)
     ref_date = meta['max_prod_date']
-    imp_today = max(today_str(), ref_date)
+    imp_today = today_str()
     file_sha = hashlib.sha256(data).hexdigest()
 
     cur = c.execute(
@@ -1037,6 +1084,7 @@ ON CONFLICT(project_no, spool_no) DO UPDATE SET {update_clause}
         else:
             new_status = 'open' if old_a['status'] in ('closed', 'auto_closed') else old_a['status']
             anom_updates.append((
+                meta_a['category'], meta_a['name'], meta_a['severity'], meta_a['dept'],
                 detail, r['area1'], _short_block(r['block_no']), r['fab_pallet'], r['assigned_team'],
                 new_status, batch_id, 1, ts, old_a['id'],
             ))
@@ -1051,6 +1099,7 @@ INSERT INTO project_anomalies(
     if anom_updates:
         c.executemany("""
 UPDATE project_anomalies SET
+ category=?, anomaly_name=?, severity=?, dept=?,
  detail=?, area1=?, block_no=?, fab_pallet=?, assigned_team=?,
  status=?, last_batch_id=?, is_active=?, updated_at=?
 WHERE id=?
