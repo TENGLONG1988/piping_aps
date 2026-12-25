@@ -616,3 +616,51 @@
   max-height: 62vh;
   overflow: auto;
 }
+
+/* ==========================================================================
+   全站明细表格上下滚动表头吸顶锁定
+   统一使用 border-collapse: separate + overflow: auto + max-height + sticky th
+   覆盖：通用明细/报表/余料、设备表、日计划矩阵、项目看板、能源管理、系统管理
+   ========================================================================== */
+div.table-wrap,
+div.dev-table-wrap,
+div.pj-table-wrap,
+div.en-table-wrap,
+div.en-matrix-wrap {
+  overflow: auto;
+  max-height: calc(100vh - 220px);
+}
+
+div.dm-wrap {
+  overflow: auto;
+  max-height: calc(100vh - 240px);
+}
+
+.table-wrap > table,
+table.dev-table,
+table.pj-table,
+table.en-table,
+table.en-matrix,
+#tvWorkshopsAdmin .table-wrap table,
+#authAdmin .table-wrap table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.table-wrap > table thead th,
+table.dev-table thead th,
+table.pj-table thead th,
+table.en-table thead th,
+table.en-matrix thead th,
+#tvWorkshopsAdmin .table-wrap thead th,
+#authAdmin .table-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-2);
+}
+
+#tvWorkshopsAdmin .table-wrap thead th,
+#authAdmin .table-wrap thead th {
+  background: #F8FAFC;
+}
