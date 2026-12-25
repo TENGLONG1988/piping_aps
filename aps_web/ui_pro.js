@@ -346,6 +346,10 @@ window.UI_PRO = (function () {
     cut_params: '排程参数',
     plan_edit: '计划编辑',
     plan_delete: '计划删除',
+    energy_edit: '能源管理',
+    project_import: '管段状态导入',
+    project_demand_import: '需求计划导入',
+    project_manage: '项目规则与异常',
     add: '登记异常',
     import: '导入Excel',
     edit: '编辑明细',
@@ -414,6 +418,16 @@ window.UI_PRO = (function () {
     { id: 'btnArchiveBatch', perm: 'cut_params', keepHidden: true },
     { id: 'paramEdit', perm: 'cut_params' },
     { id: 'btnRunAllStages', perm: 'cut_run' },
+    // 能源管理
+    { id: 'enBtnImport', perm: 'energy_edit' },
+    { id: 'enBtnImportLedger', perm: 'energy_edit' },
+    { id: 'enBtnNew', perm: 'energy_edit' },
+    // 项目看板
+    { id: 'pjBtnImport', perm: 'project_import' },
+    { id: 'pjBtnDemandImport', perm: 'project_demand_import' },
+    { id: 'pjBtnConfig', perm: 'project_manage' },
+    { id: 'pjBtnForwardSel', perm: 'project_manage' },
+    { id: 'pjBtnForwardAll', perm: 'project_manage' },
     // 智能排程扩展（可选能力）：节拍校准 / 余料套料 / 异常滚动重排
     { id: 'btnCalib', perm: 'cut_run' },
     { id: 'btnNestOpt', perm: 'cut_run' },
@@ -432,6 +446,8 @@ window.UI_PRO = (function () {
     // 待办页动态按钮
     { sel: '#app-todo button[data-kind="plan"]', perm: 'plan_edit' },
     { sel: '#app-todo button[data-kind="exc"]', perm: 'close' },
+    // 项目看板异常行内操作按钮
+    { sel: '#app-project [data-an-fwd], #app-project [data-an-close]', perm: 'project_manage' },
     // 异常改动回退弹窗按钮
     { sel: '#excModalBody button[onclick*="revert"]', perm: 'revert' }
   ];

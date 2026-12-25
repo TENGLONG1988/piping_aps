@@ -28,9 +28,13 @@ def api(path, body=None, opener=None, method=None, headers=None):
 def main():
     from server import app as appmod
     from server import auth as auth_mod
+    from server import project as pj_mod
+    from server import project_demand as pdm_mod
     from datetime import date as _date
-    import threading
+    import re, sqlite3, threading
     _TODAY = _date.today().isoformat()  # 用当日日期，避免夹具落入已锁定的历史周期
+    pj_mod.install_routes(appmod)
+    pdm_mod.install_routes(appmod)
     appmod.init_db()  # 与 main() 同链路: 建表+迁移
     srv = appmod.ThreadingHTTPServer(('127.0.0.1', PORT), appmod.Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -441,6 +445,83 @@ def main():
     check('导出未登录401', st == 401)
     with admin_op.open(BASE + '/api/todo/export') as r:
         check('登录后导出xlsx正常', r.status == 200 and r.read(2) == b'PK')
+
+    # 项目看板三项细粒度权限隔离验证（禁止 role 硬放行、禁止误用异常 import 权限）
+    # 将 t2 设为 editor，再收回全部 project_* 但保留异常 import 权限
+    api('/api/auth/role', {'email': 't2@wison.com', 'role': 'editor'}, admin_op)
+    st, j = api('/api/auth/perms', {'email': 't2@wison.com', 'perms': ['import', 'edit']}, admin_op)
+    check('t2仅留异常import无项目权限', st == 200 and j['ok'])
+    st, j = api('/api/project/preview_xlsx', {}, t2_in)
+    check('无project_import预览管段403', st == 403 and '管段状态导入' in j.get('error', ''), j)
+    st, j = api('/api/project/demand/preview_xlsx', {}, t2_in)
+    check('无project_demand_import预览需求403', st == 403 and '需求计划导入' in j.get('error', ''), j)
+    st, j = api('/api/project/config', {'project_no': 'S416-1'}, t2_in)
+    check('无project_manage改配置403', st == 403 and '项目规则与异常' in j.get('error', ''), j)
+    st, j = api('/api/project/anomalies/forward', {'project_no': 'S416-1', 'ids': []}, t2_in)
+    check('无project_manage转发异常403', st == 403 and '项目规则与异常' in j.get('error', ''), j)
+    st, j = api('/api/project/anomalies/status', {'ids': [], 'status': 'closed'}, t2_in)
+    check('无project_manage闭环异常403', st == 403 and '项目规则与异常' in j.get('error', ''), j)
+
+    # 仅授 project_demand_import：需求计划接口过鉴权(返回400缺multipart)，管段导入与项目配置仍 403
+    api('/api/auth/perms', {'email': 't2@wison.com', 'perms': ['project_demand_import']}, admin_op)
+    st, j = api('/api/project/demand/preview_xlsx', {}, t2_in)
+    check('仅project_demand_import放行需求计划(非403)', st == 400, (st, j))
+    st, j = api('/api/project/preview_xlsx', {}, t2_in)
+    check('仅project_demand_import拒管段导入403', st == 403, (st, j))
+    st, j = api('/api/project/config', {'project_no': 'S416-1'}, t2_in)
+    check('仅project_demand_import拒项目配置403', st == 403, (st, j))
+
+    # 仅授 project_import：管段导入过鉴权(400)，需求计划与项目配置仍 403
+    api('/api/auth/perms', {'email': 't2@wison.com', 'perms': ['project_import']}, admin_op)
+    st, j = api('/api/project/preview_xlsx', {}, t2_in)
+    check('仅project_import放行管段导入(非403)', st == 400, (st, j))
+    st, j = api('/api/project/demand/preview_xlsx', {}, t2_in)
+    check('仅project_import拒需求计划403', st == 403, (st, j))
+    st, j = api('/api/project/config', {'project_no': 'S416-1'}, t2_in)
+    check('仅project_import拒项目配置403', st == 403, (st, j))
+
+    # 仅授 project_manage：项目配置 200，管段导入与需求计划仍 403
+    api('/api/auth/perms', {'email': 't2@wison.com', 'perms': ['project_manage']}, admin_op)
+    st, j = api('/api/project/config', {'project_no': 'S416-1', 'project_type': '商船'}, t2_in)
+    check('仅project_manage放行项目配置200', st == 200 and j.get('ok'), (st, j))
+    st, j = api('/api/project/preview_xlsx', {}, t2_in)
+    check('仅project_manage拒管段导入403', st == 403, (st, j))
+    st, j = api('/api/project/demand/preview_xlsx', {}, t2_in)
+    check('仅project_manage拒需求计划403', st == 403, (st, j))
+
+    # 前后端权限清单一致性校验（防止前端漏项导致保存权限时静默清空）
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    exc_js = open(os.path.join(root_dir, 'aps_web', 'exc.js'), encoding='utf-8').read()
+    ui_js = open(os.path.join(root_dir, 'aps_web', 'ui_pro.js'), encoding='utf-8').read()
+    m_list = re.search(r'const PERM_LIST = \[(.*?)\];', exc_js, re.S)
+    exc_list = re.findall(r"'([a-z0-9_]+)'", m_list.group(1)) if m_list else []
+    m_grp = re.search(r'const PERM_GROUPS = \[(.*?)\];', exc_js, re.S)
+    exc_grp = re.findall(r"'([a-z0-9_]+)'", m_grp.group(1)) if m_grp else []
+    m_ui = re.search(r'const PERM_NAMES = \{(.*?)\};', ui_js, re.S)
+    ui_keys = re.findall(r'^\s*([a-z0-9_]+)\s*:', m_ui.group(1), re.M) if m_ui else []
+    check('exc.js PERM_LIST与后端PERMS完全一致', set(exc_list) == set(auth_mod.PERMS), (exc_list, auth_mod.PERMS))
+    check('exc.js PERM_GROUPS与后端PERMS完全一致', set(exc_grp) == set(auth_mod.PERMS), (exc_grp, auth_mod.PERMS))
+    check('ui_pro.js PERM_NAMES与后端PERMS完全一致', set(ui_keys) == set(auth_mod.PERMS), (ui_keys, auth_mod.PERMS))
+
+    # 存量老库 15/16 项 admin 与 11/12 项 editor 平滑升级迁移校验
+    mc = sqlite3.connect(':memory:')
+    mc.row_factory = sqlite3.Row
+    auth_mod.init_auth_db(mc)
+    mc.execute("INSERT INTO auth_users(email,name,pwd_hash,salt,role,perms,created_at) VALUES(?,?,?,?,?,?,?)",
+               ('a16@wison.com', '老管', 'x', '00', 'admin', json.dumps(list(auth_mod._LEGACY_16_PERMS)), '2026-01-01'))
+    mc.execute("INSERT INTO auth_users(email,name,pwd_hash,salt,role,perms,created_at) VALUES(?,?,?,?,?,?,?)",
+               ('e12@wison.com', '老编', 'x', '00', 'editor', json.dumps(list(auth_mod._LEGACY_12_EDITOR_PERMS)), '2026-01-01'))
+    mc.execute("INSERT INTO auth_users(email,name,pwd_hash,salt,role,perms,created_at) VALUES(?,?,?,?,?,?,?)",
+               ('c1@wison.com', '定制', 'x', '00', 'editor', json.dumps(['edit']), '2026-01-01'))
+    mc.commit()
+    auth_mod.init_auth_db(mc)
+    a16 = json.loads(mc.execute("SELECT perms FROM auth_users WHERE email='a16@wison.com'").fetchone()[0])
+    e12 = json.loads(mc.execute("SELECT perms FROM auth_users WHERE email='e12@wison.com'").fetchone()[0])
+    c1 = json.loads(mc.execute("SELECT perms FROM auth_users WHERE email='c1@wison.com'").fetchone()[0])
+    check('老库16项admin自动补齐至最新全集', set(a16) == set(auth_mod.ROLE_PERMS['admin']), a16)
+    check('老库12项editor自动补齐至最新预设', set(e12) == set(auth_mod.ROLE_PERMS['editor']), e12)
+    check('自定义权限账号迁移不受污染', c1 == ['edit'], c1)
+    mc.close()
 
     srv.shutdown()
     bad = [n for n, ok in results if not ok]
