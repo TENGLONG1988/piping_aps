@@ -19,10 +19,6 @@ import openpyxl
 
 from . import project as pj
 
-# 补齐 VLCC 管段状态表「材料齐全」表头别名，确保与「材料配齐」同等解析
-if hasattr(pj, 'HEADER_ALIASES') and isinstance(pj.HEADER_ALIASES, dict):
-    pj.HEADER_ALIASES.setdefault('材料齐全', 'mat_ready_date')
-
 
 DEMAND_HEADER_ALIASES = {
     '分段号': 'block_no', '分段': 'block_no', '分段编号': 'block_no', '分段号/片体号': 'block_no',
@@ -119,6 +115,7 @@ CREATE TABLE IF NOT EXISTS project_demand_batches(
 );
 CREATE INDEX IF NOT EXISTS idx_proj_demand_batches ON project_demand_batches(project_no, id DESC);
 """)
+    # 确保 project_spools 含材料配齐与开料列（兼容旧库）
     try:
         cols = {r[1] for r in c.execute('PRAGMA table_info(project_spools)').fetchall()}
         if cols:
@@ -369,7 +366,7 @@ WHERE project_no=?
 
 
 def _resolve_struct_status(fab_pallet, block_no, by_pallet, by_block):
-    """按 5 列实际日期取最靠后的非空节点；若托盘未填结构日期，按同项目分段简码兜底。"""
+    """按 5 列实际日期取最靠后的非空节点；若托盘未命中，按同项目分段简码兜底。"""
     sb = pj._short_block(block_no)
     p_dates = by_pallet.get(fab_pallet)
     b_dates = by_block.get(sb) if sb else None
@@ -715,8 +712,8 @@ def install_routes(app_mod):
         return
     app_mod._project_demand_routes_installed = True
 
-    if hasattr(pj, 'HEADER_ALIASES') and isinstance(pj.HEADER_ALIASES, dict):
-        pj.HEADER_ALIASES.setdefault('材料齐全', 'mat_ready_date')
+    # 补齐 VLCC 原始表「材料齐全」表头别名，保证全量导入可准确写入 mat_ready_date
+    pj.HEADER_ALIASES.setdefault('材料齐全', 'mat_ready_date')
 
     orig_init_project_db = pj.init_project_db
 

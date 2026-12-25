@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS exceptions(
     res = pdm.execute_demand_plan_import(c, 'S416-1', 'S416-1管段需求计划.xlsx', data_dem, who='tester')
     assert res['matched_pallets'] == 2 and res['matched_spools'] == 3
 
+    # 1) 托盘聚合：安装需求日期升序 + 7道未完成数 + 分段结构制作状态 + 分段兜底
     pal_res = pj.query_spools(c, 'S416-1', mode='pallet')
     pal_map = {x['fab_pallet']: x for x in pal_res['items']}
     assert [x['fab_pallet'] for x in pal_res['items']] == ['PAL-C', 'PAL-B', 'PAL-A', 'PAL-C2']
@@ -136,11 +137,13 @@ CREATE TABLE IF NOT EXISTS exceptions(
     assert pc2['struct_status'] == '分段涂装开始' and pc2['struct_date'] == '2026-12-08'
     assert (pc2['un_mat_ready'], pc2['un_open'], pc2['un_cut'], pc2['un_handover']) == (0, 0, 1, 1)
 
+    # 2) 下钻一致性校验
     dr_mat = pj.query_spools(c, 'S416-1', mode='spool', pallet='PAL-C', stage='un_mat_ready')
     assert [x['spool_no'] for x in dr_mat['items']] == ['SP-C2']
     dr_open = pj.query_spools(c, 'S416-1', mode='spool', pallet='PAL-C', stage='un_open')
     assert [x['spool_no'] for x in dr_open['items']] == ['SP-C1', 'SP-C2']
 
+    # 3) 管段明细：含材料配齐/已开料/结构状态/未关闭现场异常三列（已关闭不带出）
     sp_res = pj.query_spools(c, 'S416-1', mode='spool')
     sp_map = {x['spool_no']: x for x in sp_res['items']}
     assert sp_map['SP-C1']['mat_ready_date'] == '2026-12-01' and sp_map['SP-C1']['open_date'] == ''
@@ -148,6 +151,7 @@ CREATE TABLE IF NOT EXISTS exceptions(
     assert sp_map['SP-C2']['exc_cat1'] == ''
     assert sp_map['SP-B1']['exc_cat1'] == '生产异常' and sp_map['SP-B1']['exc_cat2'] == '待下料'
 
+    # 4) 导出台账包含新列
     xlsx_s = pj.export_spools_xlsx(c, 'S416-1')
     wb_s = openpyxl.load_workbook(io.BytesIO(xlsx_s))
     ws_s = wb_s.active
@@ -155,6 +159,7 @@ CREATE TABLE IF NOT EXISTS exceptions(
     for col in ('安装需求日期', '结构制作状态', '材料配齐', '已开料', '异常大类', '异常小类', '异常描述'):
         assert col in hdr, f'Missing export col: {col}'
 
+    # 5) replace=True 清空旧计划覆盖
     dem_replace = _make_demand_workbook([
         ['B101', 'PAL-A', '', '', '2026-12-05', '船台0', '2026-11-01', '', '', '', ''],
     ])

@@ -377,7 +377,7 @@
     if (palletBtn.parentElement === spoolBtn.parentElement && spoolBtn.nextSibling === palletBtn) {
       palletBtn.parentElement.insertBefore(palletBtn, spoolBtn);
     }
-    if (!palletBtn.classList.contains('active') && !lastSpoolsData) {
+    if (!palletBtn.classList.contains('active')) {
       palletBtn.click();
     }
   }
