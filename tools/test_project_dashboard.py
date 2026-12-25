@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""项目看板模块单元测试（全量 Diff 导入、班组判定、21 项标准化异常、转发闭环与自动核销）。"""
+"""项目看板模块单元测试（全量 Diff 导入、班组判定、22 项标准化异常、转发闭环与自动核销）。"""
 import io
 import sqlite3
 import sys
@@ -70,7 +70,7 @@ def run_tests():
         'TECH_WEIGHT_ZERO', 'TECH_MAT_CLASS_CONFLICT', 'TECH_STAGE_PLACEHOLDER',
         'TECH_SURFACE_ROUTE_MISSING', 'TECH_OPER_TEMP_INVALID',
         'PROD_DATE_INVERSION', 'PROD_WIP_OVERDUE_14D',
-        'QUAL_SHOP_TEST_MISSING', 'QUAL_RELEASE_NO_QC', 'QUAL_RELEASE_NO_SUP',
+        'PROD_SHOP_TEST_MISSING', 'QUAL_RELEASE_NO_QC', 'PROD_RELEASE_NO_SUP',
     ):
         assert must_have in codes_hit, f'Missing expected anomaly: {must_have}'
 
@@ -109,6 +109,53 @@ def run_tests():
     xlsx_s = pj.export_spools_xlsx(c, 'S416-1')
     wb_s = openpyxl.load_workbook(io.BytesIO(xlsx_s))
     assert wb_s.active.max_row == 4  # header + 3 effective active spools
+
+
+    # 3. 审计规则专项回归验证
+    # 3a. 刚放行但未交接：不误报未主管/未质检确认；预填班组未完工不误报不配对；10%抽检NDT不误报单根异常；不锈钢无表面处理不误报工艺路线缺失；80mm短管不误报长度异常
+    rec_pending = {
+        'material': 'SS', 'dn_mm': 50, 'weight_kg': 5.0, 'length_mm': 80,
+        'pipe_grade': 'LR III', 'pipe_class': 'PS10', 'working_stage': '涂装前B',
+        'in_surface': '', 'out_surface': '无', 'surface_route': '',
+        'design_pressure': '', 'design_temp': '', 'operate_temp': '40',
+        'rt_pct': 10, 'ut_pct': 0, 'mt_pct': 0, 'pt_pct': 0, 'shop_test_pressure': '0',
+        'spool_type': '成品管', 'assigned_team': '惠森班组',
+        'cut_date': '2026-12-20', 'fit_date': '2026-12-21', 'fit_team': '惠森班组',
+        'weld_date': '2026-12-22', 'weld_team': '惠森班组',
+        'release_date': '2026-12-23', 'release_team': '惠森班组',
+        'release_sup_date': '', 'release_qc_date': '', 'handover_date': '',
+        'ndt_date': '', 'ndt_result': '', 'test_date': '', 'is_excluded': 0,
+    }
+    hits_pending = {code for code, _ in pj.detect_spool_anomalies(rec_pending, ref_date='2026-12-24', import_today='2026-12-24')}
+    assert not hits_pending, f'Expected zero false positives, got {hits_pending}'
+
+    # 3b. 预填派工班组但未完工不报警；已完工无班组才报警
+    rec_pre = dict(rec_pending, cut_date='2026-12-20', fit_date='', fit_team='惠森班组', weld_date='', weld_team='', release_date='', release_team='')
+    hits_pre = {code for code, _ in pj.detect_spool_anomalies(rec_pre, ref_date='2026-12-24', import_today='2026-12-24')}
+    assert 'PROD_DATE_TEAM_UNPAIRED' not in hits_pre
+
+    # 3c. 100% NDT 放行无记录 -> QUAL_NDT_MISSING；主管确认<放行 -> PROD_SUP_DATE_INVERSION；未来日期 -> PROD_FUTURE_DATE；长度=0 -> TECH_LENGTH_EXTREME
+    rec_bad = dict(
+        rec_pending, rt_pct=100, length_mm=0,
+        release_sup_date='2026-12-22', handover_date='2099-01-01',
+    )
+    hits_bad = {code for code, _ in pj.detect_spool_anomalies(rec_bad, ref_date='2026-12-24', import_today='2026-12-24')}
+    for exp in ('QUAL_NDT_MISSING', 'PROD_SUP_DATE_INVERSION', 'PROD_FUTURE_DATE', 'TECH_LENGTH_EXTREME', 'QUAL_RELEASE_NO_QC'):
+        assert exp in hits_bad, f'Expected {exp} in {hits_bad}'
+    assert 'QUAL_SIGN_DATE_INVERSION' not in hits_bad
+
+    # 3d. 存量数据库旧编码自动迁移验证
+    c_mig = sqlite3.connect(':memory:')
+    pj.init_project_db(c_mig)
+    c_mig.execute(
+        "INSERT INTO project_anomalies(project_no, spool_no, anomaly_code, category, anomaly_name, severity, dept, is_active) "
+        "VALUES('S416-1','SP-OLD-1','QUAL_RELEASE_NO_SUP','qual','已放行未主管确认','P1','车间主管',1),"
+        "('S416-1','SP-OLD-2','QUAL_SHOP_TEST_MISSING','qual','应试压管段放行无试压记录','P0','质量部(QC)',1)"
+    )
+    c_mig.commit()
+    pj.init_project_db(c_mig)
+    migrated = dict(c_mig.execute('SELECT spool_no, anomaly_code || ":" || category FROM project_anomalies').fetchall())
+    assert migrated == {'SP-OLD-1': 'PROD_RELEASE_NO_SUP:prod', 'SP-OLD-2': 'PROD_SHOP_TEST_MISSING:prod'}, migrated
 
     print('ALL PROJECT DASHBOARD TESTS PASSED!')
 

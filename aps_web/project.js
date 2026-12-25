@@ -94,7 +94,7 @@ window.PROJECT = (function () {
   const VIEW_TITLES = {
     overview: ['项目交付总览', '双口径进度（根数 + 吨位）、班组对比、工序漏斗与托盘齐套督办'],
     profile: ['项目特征大数据', '管段全量结构画像：管径帕累托、工艺系统权重、材质/表面处理与检测负荷'],
-    anomalies: ['数据异常与整改闭环', '技术 / 生产 / 质量三大类 21 项标准化异常、收敛趋势、转发处理与自动核销'],
+    anomalies: ['数据异常与整改闭环', '技术 / 生产 / 质量三大类 22 项标准化异常、收敛趋势、转发处理与自动核销'],
     spools: ['项目管段台账', '全量管段明细穿透、托盘齐套聚合检索与全量导入批次记录'],
   };
 
@@ -202,7 +202,7 @@ window.PROJECT = (function () {
 
   function emptyGuideHtml() {
     return '<div class="pj-panel"><div class="pj-empty">尚未导入项目管段清单' +
-      '<div class="pj-empty-sub">点击右上角「全量导入」上传《VLCC管段状态表.xlsx》等全量管段表（如 S416-1），系统将自动完成班组判定、进度聚合、项目特征画像与 21 项数据异常体检。</div>' +
+      '<div class="pj-empty-sub">点击右上角「全量导入」上传《VLCC管段状态表.xlsx》等全量管段表（如 S416-1），系统将自动完成班组判定、进度聚合、项目特征画像与 22 项数据异常体检。</div>' +
       '</div></div>';
   }
 
@@ -968,9 +968,9 @@ window.PROJECT = (function () {
       '<div class="pj-kpi-card st-warn clickable" data-cat-pick="tech"><div class="pj-kpi-head"><span class="pj-kpi-title">技术数据异常</span>' + deltaTag(dl && dl.tech) + '</div>' +
         '<div class="pj-kpi-val">' + fmt(k.tech, 0) + '</div><div class="pj-kpi-sub">归口：技术/设计部（点击筛选）</div></div>' +
       '<div class="pj-kpi-card st-bad clickable" data-cat-pick="prod"><div class="pj-kpi-head"><span class="pj-kpi-title">生产数据异常</span>' + deltaTag(dl && dl.prod) + '</div>' +
-        '<div class="pj-kpi-val">' + fmt(k.prod, 0) + '</div><div class="pj-kpi-sub">归口：车间调度/班组（点击筛选）</div></div>' +
+        '<div class="pj-kpi-val">' + fmt(k.prod, 0) + '</div><div class="pj-kpi-sub">归口：生产调度/车间主管（点击筛选）</div></div>' +
       '<div class="pj-kpi-card clickable" data-cat-pick="qual"><div class="pj-kpi-head"><span class="pj-kpi-title">质量数据异常</span>' + deltaTag(dl && dl.qual) + '</div>' +
-        '<div class="pj-kpi-val">' + fmt(k.qual, 0) + '</div><div class="pj-kpi-sub">归口：QC 质检/主管（点击筛选）</div></div>' +
+        '<div class="pj-kpi-val">' + fmt(k.qual, 0) + '</div><div class="pj-kpi-sub">归口：质量部 QC（点击筛选）</div></div>' +
     '</div>';
 
     // 2. 过程签审覆盖率观测条
@@ -995,7 +995,7 @@ window.PROJECT = (function () {
     '</div>';
 
     // 4. 三大类标准化异常字典矩阵
-    const cats = [['tech', '技术数据异常（技术部）'], ['prod', '生产数据异常（生产调度）'], ['qual', '质量数据异常（质量部/主管）']];
+    const cats = [['tech', '技术数据异常（技术部）'], ['prod', '生产数据异常（生产调度/主管）'], ['qual', '质量数据异常（质量部）']];
     const dictHtml = '<div class="pj-dict-grid">' + cats.map(([ck, clbl]) => {
       const items = dict.filter(x => x.category === ck);
       const sum = items.reduce((a, b) => a + b.total, 0);
