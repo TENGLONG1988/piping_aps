@@ -49,16 +49,20 @@ _LEGACY_10_EDITOR_PERMS = (
     'plan_edit',
     'add', 'import', 'edit', 'close', 'revert',
 )
+_LEGACY_15_PERMS = _LEGACY_14_PERMS + ('energy_edit',)
+_LEGACY_16_PERMS = _LEGACY_15_PERMS + ('project_import',)
+_LEGACY_11_EDITOR_PERMS = _LEGACY_10_EDITOR_PERMS + ('energy_edit',)
+_LEGACY_12_EDITOR_PERMS = _LEGACY_11_EDITOR_PERMS + ('project_import',)
 _CUTTING_PERMS = ('cut_import', 'cut_run', 'cut_report', 'cut_params')
 
-# 全站修改权限类目（顺序即面板展示顺序：下料作业 4 项 + 计划管理 2 项 + 能源管理 1 项 + 异常管理 7 项 + 系统管理 1 项 + 项目看板 1 项）
+# 全站修改权限类目（顺序即面板展示顺序：下料作业 4 项 + 计划管理 2 项 + 能源管理 1 项 + 项目看板 3 项 + 异常管理 7 项 + 系统管理 1 项）
 PERMS = (
     'cut_import', 'cut_run', 'cut_report', 'cut_params',
     'plan_edit', 'plan_delete',
     'energy_edit',
+    'project_import', 'project_demand_import', 'project_manage',
     'add', 'import', 'edit', 'close', 'delete', 'revert', 'rules',
     'users',
-    'project_import',
 )
 PERM_NAMES = {
     'cut_import': '导入原始表',
@@ -68,6 +72,9 @@ PERM_NAMES = {
     'plan_edit': '计划编辑',
     'plan_delete': '计划删除',
     'energy_edit': '能源管理',
+    'project_import': '管段状态导入',
+    'project_demand_import': '需求计划导入',
+    'project_manage': '项目规则与异常',
     'add': '登记异常',
     'import': '导入Excel',
     'edit': '编辑明细',
@@ -76,15 +83,14 @@ PERM_NAMES = {
     'revert': '改动回退',
     'rules': '修改规范',
     'users': '用户管理',
-    'project_import': '项目看板导入',
 }
 # 角色预设：改角色时整组套用
 ROLE_PERMS = {
     'admin': PERMS,
     'editor': ('cut_import', 'cut_run', 'cut_report', 'cut_params',
                'plan_edit', 'energy_edit',
-               'add', 'import', 'edit', 'close', 'revert',
-               'project_import'),
+               'project_import', 'project_demand_import', 'project_manage',
+               'add', 'import', 'edit', 'close', 'revert'),
     'viewer': (),
     'pending': (),
 }
@@ -139,10 +145,17 @@ CREATE TABLE IF NOT EXISTS auth_sessions(
         except (ValueError, TypeError):
             cur = None
         if isinstance(cur, list):
-            if role == 'admin' and set(cur) in (set(_LEGACY_EXC_PERMS), set(_LEGACY_12_PERMS), set(_LEGACY_14_PERMS)):
+            cur_set = set(cur)
+            if role == 'admin' and cur_set in (
+                set(_LEGACY_EXC_PERMS), set(_LEGACY_12_PERMS), set(_LEGACY_14_PERMS),
+                set(_LEGACY_15_PERMS), set(_LEGACY_16_PERMS),
+            ):
                 c.execute('UPDATE auth_users SET perms=? WHERE email=?',
                           (json.dumps(perms_of_role('admin')), email))
-            elif role == 'editor' and set(cur) in (set(_LEGACY_EDITOR_PERMS), set(_LEGACY_9_EDITOR_PERMS), set(_LEGACY_10_EDITOR_PERMS)):
+            elif role == 'editor' and cur_set in (
+                set(_LEGACY_EDITOR_PERMS), set(_LEGACY_9_EDITOR_PERMS), set(_LEGACY_10_EDITOR_PERMS),
+                set(_LEGACY_11_EDITOR_PERMS), set(_LEGACY_12_EDITOR_PERMS),
+            ):
                 c.execute('UPDATE auth_users SET perms=? WHERE email=?',
                           (json.dumps(perms_of_role('editor')), email))
     if not c.execute('SELECT 1 FROM auth_users WHERE email=?', (ADMIN_EMAIL,)).fetchone():

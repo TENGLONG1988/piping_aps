@@ -562,8 +562,12 @@ def install_routes(app_mod):
         try:
             pj.init_project_db(c)
             user = self.sess_user(c)
-            if not pj._can_project_write(self, user):
-                return self.send_json({'error': '无「项目看板导入/管理」权限，请联系管理员开通'}, 403)
+            if not pj._can_project_perm(self, user, 'project_demand_import'):
+                from server import auth as _auth
+                return self.send_json(
+                    {'error': '无「%s」权限，请联系管理员开通' % _auth.PERM_NAMES.get('project_demand_import', '需求计划导入')},
+                    403,
+                )
             who = user['name'] if user else self.who()
 
             parsed = self.parse_multipart()

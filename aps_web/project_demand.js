@@ -12,10 +12,8 @@
 
   let lastSpoolsData = null;
 
-  function canWrite() {
-    if (typeof EXC === 'undefined') return false;
-    if (EXC.user && (EXC.user.role === 'admin' || EXC.user.role === 'editor')) return true;
-    return !!(EXC.perm && (EXC.perm('project_import') || EXC.perm('import')));
+  function canDemandImport() {
+    return typeof EXC !== 'undefined' && !!(EXC.perm && EXC.perm('project_demand_import'));
   }
 
   function toast(msg, bad) {
@@ -30,10 +28,10 @@
   function syncDemandBtnPerm() {
     const btn = $('pjBtnDemandImport');
     if (!btn) return;
-    const ok = canWrite();
+    const ok = canDemandImport();
     btn.disabled = !ok;
     btn.classList.toggle('pj-btn-disabled', !ok);
-    btn.title = ok ? '' : '无「项目看板导入/管理」权限，请联系管理员开通';
+    btn.title = ok ? '' : '无「需求计划导入」权限，请联系管理员开通';
   }
 
   /* 捕获 /api/project/spools 响应，用于向管段明细与托盘聚合表格插入安装需求日期列 */
@@ -104,7 +102,7 @@
   }
 
   function openDemandImportModal() {
-    if (!canWrite()) { toast('无「项目看板导入/管理」权限', true); return; }
+    if (!canDemandImport()) { toast('无「需求计划导入」权限', true); return; }
     let selectedFile = null;
     let previewRes = null;
 
