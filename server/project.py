@@ -2297,22 +2297,32 @@ _CLOUD_LOADER_SNIPPET = """
 """
 
 
+_PROJECT_PERM_DEFS = (
+    ('project_import', '管段状态导入'),
+    ('project_demand_import', '需求计划导入'),
+    ('project_manage', '项目规则与异常'),
+)
+
+
 def _register_project_permission(_auth):
-    if 'project_import' not in _auth.PERMS:
-        _auth.PERMS = tuple(_auth.PERMS) + ('project_import',)
-    _auth.PERM_NAMES['project_import'] = '项目看板导入'
-    for role in ('admin', 'editor'):
-        cur_p = _auth.ROLE_PERMS.get(role, ())
-        if 'project_import' not in cur_p:
-            _auth.ROLE_PERMS[role] = tuple(cur_p) + ('project_import',)
+    for key, label in _PROJECT_PERM_DEFS:
+        if key not in _auth.PERMS:
+            _auth.PERMS = tuple(_auth.PERMS) + (key,)
+        _auth.PERM_NAMES[key] = label
+        for role in ('admin', 'editor'):
+            cur_p = _auth.ROLE_PERMS.get(role, ())
+            if key not in cur_p:
+                _auth.ROLE_PERMS[role] = tuple(cur_p) + (key,)
+
+
+def _can_project_perm(handler, user, perm_key):
+    if not user:
+        return False
+    return bool(handler.user_can(user, perm_key))
 
 
 def _can_project_write(handler, user):
-    if not user:
-        return False
-    if user.get('role') in ('admin', 'editor'):
-        return True
-    return handler.user_can(user, 'project_import') or handler.user_can(user, 'import')
+    return _can_project_perm(handler, user, 'project_import')
 
 
 def install_routes(app_mod):
@@ -2487,8 +2497,14 @@ def install_routes(app_mod):
         try:
             init_project_db(c)
             user = self.sess_user(c)
-            if not _can_project_write(self, user):
-                return self.send_json({'error': '无「项目看板导入/管理」权限，请联系管理员开通'}, 403)
+            if u.path in ('/api/project/preview_xlsx', '/api/project/import_xlsx'):
+                need = 'project_import'
+            elif u.path in ('/api/project/config', '/api/project/anomalies/forward', '/api/project/anomalies/status'):
+                need = 'project_manage'
+            else:
+                return self.send_json({'error': '未知接口 ' + u.path}, 404)
+            if not _can_project_perm(self, user, need):
+                return self.send_json({'error': '无「%s」权限，请联系管理员开通' % _auth.PERM_NAMES.get(need, need)}, 403)
             who = user['name'] if user else self.who()
 
             if u.path in ('/api/project/preview_xlsx', '/api/project/import_xlsx'):
