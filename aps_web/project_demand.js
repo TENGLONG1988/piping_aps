@@ -1,5 +1,9 @@
 /* ==========================================================================
-   Piping APS · 项目看板扩展：需求计划导入入口 & 管段台账安装需求日期列
+   Piping APS · 项目看板扩展：
+   1. 需求计划导入入口（按预制托盘号关联安装需求日期与 5 节点结构实际日期）
+   2. 管段台账默认展示「托盘聚合」，按安装需求日期升序排序
+   3. 托盘聚合：新增「结构制作状态」+ 7 道工序累计未完成数（未配齐/未开料/未下料/未组对/未焊接/未放行/未交接），点击直达对应未完成管段明细
+   4. 管段明细：新增「安装需求日期」「结构制作状态」「材料配齐」「已开料」及关联「异常管理」未关闭异常三列（异常大类/异常小类/异常描述）
    ========================================================================== */
 (function () {
   if (typeof window === 'undefined' || window._apsProjectDemandInited) return;
@@ -10,7 +14,19 @@
     .replace(/&/g, '&amp;').replace(/</g, '&lt;')
     .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+  const UN_STAGES = [
+    { key: 'un_mat_ready', label: '未配齐' },
+    { key: 'un_open', label: '未开料' },
+    { key: 'un_cut', label: '未下料' },
+    { key: 'un_fit', label: '未组对' },
+    { key: 'un_weld', label: '未焊接' },
+    { key: 'un_release', label: '未放行' },
+    { key: 'un_handover', label: '未交接' },
+  ];
+
   let lastSpoolsData = null;
+  let lastReqSeq = 0;
+  let defaultedPallet = false;
 
   function canDemandImport() {
     return typeof EXC !== 'undefined' && !!(EXC.perm && EXC.perm('project_demand_import'));
@@ -18,6 +34,13 @@
 
   function toast(msg, bad) {
     if (typeof EXC !== 'undefined' && EXC.toast) EXC.toast(msg, bad);
+  }
+
+  function fmt(v, digits) {
+    if (v === null || v === undefined || v === '' || Number.isNaN(Number(v))) return '—';
+    const n = Number(v);
+    if (digits === 0) return Math.round(n).toLocaleString('zh-CN');
+    return n.toLocaleString('zh-CN', { minimumFractionDigits: 0, maximumFractionDigits: digits == null ? 1 : digits });
   }
 
   function currentProjectNo() {
@@ -34,71 +57,204 @@
     btn.title = ok ? '' : '无「需求计划导入」权限，请联系管理员开通';
   }
 
-  /* 捕获 /api/project/spools 响应，用于向管段明细与托盘聚合表格插入安装需求日期列 */
+  function injectStyles() {
+    if ($('apsProjectDemandStyle')) return;
+    const st = document.createElement('style');
+    st.id = 'apsProjectDemandStyle';
+    st.textContent =
+      '.pj-un-btn{border:0;background:transparent;padding:2px 7px;border-radius:5px;font-weight:700;font-size:inherit;font-variant-numeric:tabular-nums;cursor:pointer;color:var(--blue);transition:background .12s,color .12s}' +
+      '.pj-un-btn:hover{background:var(--blue-soft);text-decoration:underline}' +
+      '.pj-un-btn.urgent{color:var(--orange)}' +
+      '.pj-un-btn.urgent:hover{background:var(--orange-soft)}' +
+      '.pj-un-btn.handover{color:var(--red)}' +
+      '.pj-un-btn.handover:hover{background:var(--red-soft)}' +
+      '.pj-un-zero{color:var(--ink-4);font-weight:400}' +
+      '.pj-pal-link{color:var(--ink);font-weight:700;cursor:pointer;text-decoration:none}' +
+      '.pj-pal-link:hover{color:var(--blue);text-decoration:underline}' +
+      '.pj-struct-sub{font-size:10px;color:var(--ink-3);margin-top:2px;font-variant-numeric:tabular-nums}' +
+      '.pj-exc-desc{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle}';
+    document.head.appendChild(st);
+  }
+
+  /* 捕获 /api/project/spools 响应，确保在 project.js 渲染 DOM 之前拿到最新结构化数据 */
   const rawFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || '';
     const p = rawFetch(input, init);
     if (url.indexOf('/api/project/spools') !== -1 && url.indexOf('/export') === -1) {
-      return p.then(res => {
-        try {
-          res.clone().json().then(d => {
-            if (d && d.ok !== false && Array.isArray(d.items)) {
+      const seq = ++lastReqSeq;
+      return p.then(async res => {
+        if (res && res.ok) {
+          try {
+            const d = await res.clone().json();
+            if (seq >= lastReqSeq && d && d.ok !== false && Array.isArray(d.items)) {
               lastSpoolsData = d;
-              injectInstallReqDateColumn();
             }
-          }).catch(() => {});
-        } catch (_) {}
+          } catch (_) {}
+        }
         return res;
       });
     }
     return p;
   };
 
-  function injectInstallReqDateColumn() {
+  function renderStructCell(item, hasUnfinished) {
+    const st = item.struct_status || '';
+    if (!st) return '<span style="color:var(--ink-4)">—</span>';
+    const step = Number(item.struct_step == null ? -1 : item.struct_step);
+    let cls = 'muted';
+    if (step >= 5) cls = hasUnfinished ? 'bad' : 'ok';
+    else if (step === 4) cls = hasUnfinished ? 'warn' : 'ok';
+    else if (step === 3) cls = 'blue';
+    const dtShort = item.struct_date ? item.struct_date.slice(5) : '';
+    const tip = item.struct_detail || st;
+    return '<span class="pj-pill ' + cls + '" title="' + esc(tip) + '">' + esc(st) + '</span>' +
+      (dtShort ? '<div class="pj-struct-sub">' + esc(dtShort) + '</div>' : '');
+  }
+
+  function renderUnfinishedCell(pal, stKey, cnt, label) {
+    const n = Number(cnt || 0);
+    if (stKey === 'un_handover' && n === 0) {
+      return '<td class="num"><span class="pj-pill ok">齐套</span></td>';
+    }
+    if (n <= 0) {
+      return '<td class="num"><span class="pj-un-zero">0</span></td>';
+    }
+    const extraCls = stKey === 'un_handover' ? ' handover' : ((stKey === 'un_fit' || stKey === 'un_weld' || stKey === 'un_release') ? ' urgent' : '');
+    return '<td class="num"><button type="button" class="pj-un-btn' + extraCls + '" data-un-pal="' + esc(pal) + '" data-un-stage="' + esc(stKey) + '" title="点击查看 ' + esc(pal) + ' 「' + esc(label) + '」的 ' + n + ' 根管段">' + n + '</button></td>';
+  }
+
+  function enhanceSpoolsTable() {
     const wrap = $('pjSpoolsTableWrap');
     if (!wrap || !lastSpoolsData) return;
     const tbl = wrap.querySelector('table.pj-table');
-    if (!tbl || tbl.dataset.demandCol === '1') return;
+    if (!tbl || tbl.dataset.demandEnhanced === '1') return;
 
-    const theadTr = tbl.querySelector('thead tr');
-    const tbody = tbl.querySelector('tbody');
-    if (!theadTr || !tbody) return;
+    const d = lastSpoolsData;
+    const items = d.items || [];
+    tbl.dataset.demandEnhanced = '1';
 
-    const isPallet = lastSpoolsData.mode === 'pallet';
-    const insertIdx = isPallet ? 2 : 3; // 托盘聚合插在「区域/分段」后；管段明细插在「制作托盘」后
-    const ths = theadTr.children;
-    if (ths.length < insertIdx) return;
+    if (d.mode === 'pallet') {
+      const thead = '<thead><tr>' +
+        '<th>制作托盘号</th><th>区域/分段</th><th title="按安装需求日期升序排序（空值置底）">安装需求日期 ↑</th>' +
+        '<th>结构制作状态</th><th class="num">总根数</th><th class="num">总重(t)</th>' +
+        '<th class="num" title="累计未配齐（点击下钻）">未配齐</th>' +
+        '<th class="num" title="累计未开料（点击下钻）">未开料</th>' +
+        '<th class="num" title="累计未下料（点击下钻）">未下料</th>' +
+        '<th class="num" title="累计未组对（点击下钻）">未组对</th>' +
+        '<th class="num" title="累计未焊接（点击下钻）">未焊接</th>' +
+        '<th class="num" title="累计未放行（点击下钻）">未放行</th>' +
+        '<th class="num" title="累计未交接（点击下钻）">未交接</th>' +
+        '<th class="num">齐套率</th>' +
+      '</tr></thead>';
 
-    tbl.dataset.demandCol = '1';
+      const tbodyRows = items.map(p => {
+        const dt = p.install_req_date || '';
+        const hasUn = Number(p.un_handover || 0) > 0;
+        const pal = p.fab_pallet || '';
+        return '<tr>' +
+          '<td><a href="javascript:void(0)" class="pj-pal-link" data-un-pal="' + esc(pal) + '" data-un-stage="' + (hasUn ? 'un_handover' : 'all') + '" title="点击查看该托盘' + (hasUn ? '未交接' : '全部') + '管段">' + esc(pal) + '</a></td>' +
+          '<td>' + esc(p.area1) + '/' + esc(p.block) + '</td>' +
+          '<td style="white-space:nowrap">' + (dt ? ('<b>' + esc(dt) + '</b>') : '<span style="color:var(--ink-4)">—</span>') + '</td>' +
+          '<td>' + renderStructCell(p, hasUn) + '</td>' +
+          '<td class="num"><button type="button" class="pj-un-btn" style="color:var(--ink)" data-un-pal="' + esc(pal) + '" data-un-stage="all" title="查看该托盘全部 ' + p.total + ' 根管段">' + p.total + '</button></td>' +
+          '<td class="num">' + fmt(p.wt_t, 2) + '</td>' +
+          renderUnfinishedCell(pal, 'un_mat_ready', p.un_mat_ready, '未配齐') +
+          renderUnfinishedCell(pal, 'un_open', p.un_open, '未开料') +
+          renderUnfinishedCell(pal, 'un_cut', p.un_cut, '未下料') +
+          renderUnfinishedCell(pal, 'un_fit', p.un_fit, '未组对') +
+          renderUnfinishedCell(pal, 'un_weld', p.un_weld, '未焊接') +
+          renderUnfinishedCell(pal, 'un_release', p.un_release, '未放行') +
+          renderUnfinishedCell(pal, 'un_handover', p.un_handover, '未交接') +
+          '<td class="num">' + fmt(p.handover_pct, 1) + '%</td>' +
+        '</tr>';
+      }).join('') || '<tr><td colspan="14" class="ctr">暂无托盘数据</td></tr>';
 
-    const th = document.createElement('th');
-    th.textContent = '安装需求日期 ↑';
-    th.title = '按安装需求日期升序排序（空值置底）';
-    theadTr.insertBefore(th, ths[insertIdx] || null);
-
-    const items = lastSpoolsData.items || [];
-    const rows = Array.from(tbody.querySelectorAll('tr'));
-    if (!items.length) {
-      rows.forEach(tr => {
-        const td = tr.querySelector('td[colspan]');
-        if (td) {
-          const cs = parseInt(td.getAttribute('colspan') || '0', 10);
-          if (cs > 0) td.setAttribute('colspan', String(cs + 1));
-        }
+      tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
+      tbl.querySelectorAll('[data-un-pal]').forEach(el => {
+        el.addEventListener('click', e => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
+            window.PROJECT.drillToSpools({
+              mode: 'spool',
+              pallet: el.dataset.unPal,
+              stage: el.dataset.unStage || 'un_handover',
+            });
+          }
+        });
       });
       return;
     }
 
-    rows.forEach((tr, idx) => {
-      const item = items[idx];
-      if (!item) return;
-      const td = document.createElement('td');
-      td.style.whiteSpace = 'nowrap';
-      const dt = item.install_req_date || '';
-      td.innerHTML = dt ? ('<b>' + esc(dt) + '</b>') : '<span style="color:var(--ink-3)">—</span>';
-      tr.insertBefore(td, tr.children[insertIdx] || null);
-    });
+    // 管段明细视图（含材料配齐、已开料、结构制作状态及异常明细三列）
+    const thead = '<thead><tr>' +
+      '<th>管段号</th><th>区域/分段</th><th>制作托盘</th>' +
+      '<th title="按安装需求日期升序排序（空值置底）">安装需求日期 ↑</th>' +
+      '<th>结构制作状态</th><th>应属班组</th><th>材质/DN</th><th class="num">重量(kg)</th>' +
+      '<th>当前阶段</th><th class="num">滞留(天)</th>' +
+      '<th>材料配齐</th><th>已开料</th><th>下料</th><th>组对</th><th>焊接</th><th>放行</th><th>交接集配</th>' +
+      '<th>异常大类</th><th>异常小类</th><th>异常描述</th>' +
+    '</tr></thead>';
+
+    const tbodyRows = items.map(s => {
+      const dwellHtml = s.dwell_days != null
+        ? '<span class="pj-pill ' + (s.dwell_days > 14 ? 'bad' : (s.dwell_days > 7 ? 'warn' : 'muted')) + '">' + s.dwell_days + '天</span>'
+        : '—';
+      const dt = s.install_req_date || '';
+      const hasUn = s.current_stage !== 'handover';
+      const hasExc = !!(s.exc_cat1 || s.exc_cat2 || s.exc_descr);
+      const excTip = s.exc_tooltip || '';
+      const cat1Html = hasExc
+        ? '<span class="pj-pill warn" title="' + esc(excTip) + '">' + esc(s.exc_cat1 || '异常') + (s.exc_count > 1 ? ' +' + (s.exc_count - 1) : '') + '</span>'
+        : '<span style="color:var(--ink-4)">—</span>';
+      const cat2Html = s.exc_cat2 ? ('<span title="' + esc(excTip) + '">' + esc(s.exc_cat2) + '</span>') : '<span style="color:var(--ink-4)">—</span>';
+      const descrHtml = s.exc_descr
+        ? ('<span class="pj-exc-desc" title="' + esc(excTip) + '">' + esc(s.exc_descr) + '</span>')
+        : '<span style="color:var(--ink-4)">—</span>';
+
+      return '<tr>' +
+        '<td><b>' + esc(s.spool_no) + '</b>' + (s.is_excluded ? ' <span class="pj-pill muted">' + esc(s.exclude_reason) + '</span>' : '') + '</td>' +
+        '<td>' + esc(s.area1) + '/' + esc(s.block) + '</td>' +
+        '<td>' + esc(s.fab_pallet) + '</td>' +
+        '<td style="white-space:nowrap">' + (dt ? ('<b>' + esc(dt) + '</b>') : '<span style="color:var(--ink-4)">—</span>') + '</td>' +
+        '<td>' + renderStructCell(s, hasUn) + '</td>' +
+        '<td>' + esc(s.assigned_team) + '</td>' +
+        '<td>' + esc(s.material) + ' · DN' + fmt(s.dn_mm, 0) + '</td>' +
+        '<td class="num">' + fmt(s.weight_kg, 1) + '</td>' +
+        '<td><span class="pj-pill ' + (s.current_stage === 'handover' ? 'ok' : (s.current_stage === 'not_started' ? 'muted' : 'blue')) + '">' + esc(s.stage_label) + '</span></td>' +
+        '<td class="num">' + dwellHtml + '</td>' +
+        '<td>' + esc(s.mat_ready_date || '—') + '</td>' +
+        '<td>' + esc(s.open_date || '—') + '</td>' +
+        '<td>' + esc(s.cut_date || '—') + '</td>' +
+        '<td>' + esc(s.fit_date || '—') + '</td>' +
+        '<td>' + esc(s.weld_date || '—') + '</td>' +
+        '<td>' + esc(s.release_date || '—') + '</td>' +
+        '<td>' + esc(s.handover_date || '—') + '</td>' +
+        '<td>' + cat1Html + '</td>' +
+        '<td>' + cat2Html + '</td>' +
+        '<td>' + descrHtml + '</td>' +
+      '</tr>';
+    }).join('') || '<tr><td colspan="20" class="ctr">暂无匹配管段</td></tr>';
+
+    tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
+
+    // 若从托盘下钻而来，在托盘筛选胶囊旁提供一键返回托盘聚合按钮
+    const clrPal = $('pjClrPal');
+    if (clrPal && clrPal.parentElement && !$('pjBackToPallet')) {
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.id = 'pjBackToPallet';
+      backBtn.className = 'btn';
+      backBtn.style.cssText = 'margin-left:8px;margin-bottom:8px;height:26px;padding:0 10px;font-size:12px';
+      backBtn.textContent = '← 返回托盘聚合';
+      backBtn.addEventListener('click', () => {
+        if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
+          window.PROJECT.drillToSpools({ mode: 'pallet' });
+        }
+      });
+      clrPal.parentElement.insertAdjacentElement('afterend', backBtn);
+    }
   }
 
   function openDemandImportModal() {
@@ -106,7 +262,7 @@
     let selectedFile = null;
     let previewRes = null;
 
-    $('excModalTitle').textContent = '管段需求计划导入（按预制托盘号关联安装需求日期）';
+    $('excModalTitle').textContent = '管段需求计划导入（按预制托盘号关联安装需求日期与分段结构状态）';
     $('excModalBody').innerHTML =
       '<div class="form-grid">' +
         '<div class="field"><label>项目号</label><input id="pjDemProj" type="text" value="' + esc(currentProjectNo()) + '" placeholder="如 S416-1"></div>' +
@@ -117,7 +273,7 @@
           '<input type="checkbox" id="pjDemReplace"> 清空该项目原有需求计划后全量覆盖（默认按预制托盘号合并更新）' +
         '</label>' +
       '</div>' +
-      '<div id="pjDemPreviewBox" style="margin-top:10px;font-size:12px;color:var(--ink-3)">支持《管段需求计划.xlsx》（需含「预制托盘号」与「安装需求日期」列），选择文件后点击「第一步：解析并预览匹配」。</div>';
+      '<div id="pjDemPreviewBox" style="margin-top:10px;font-size:12px;color:var(--ink-3)">支持《管段需求计划.xlsx》（需含「预制托盘号」「安装需求日期」，并自动关联切割开始~分段涂装开始 5 列实际日期生成分段结构状态）。</div>';
     $('excModalFoot').innerHTML =
       '<button class="btn" id="pjDemCancel">取消</button>' +
       '<button class="btn primary" id="pjDemPreviewBtn">第一步：解析并预览匹配</button>' +
@@ -196,7 +352,38 @@
     $('excMask').classList.add('active');
   }
 
+  function ensureStageOptions() {
+    const sel = $('pjSpStage');
+    if (!sel || sel.dataset.unOptsAdded === '1') return;
+    sel.dataset.unOptsAdded = '1';
+    const grp = document.createElement('optgroup');
+    grp.label = '按未完成工序筛选';
+    UN_STAGES.forEach(st => {
+      const opt = document.createElement('option');
+      opt.value = st.key;
+      opt.textContent = st.label;
+      grp.appendChild(opt);
+    });
+    sel.appendChild(grp);
+  }
+
+  function ensureDefaultPalletMode() {
+    if (defaultedPallet) return;
+    const spoolBtn = document.querySelector('#project-view-spools [data-sp-mode="spool"]');
+    const palletBtn = document.querySelector('#project-view-spools [data-sp-mode="pallet"]');
+    if (!spoolBtn || !palletBtn) return;
+    defaultedPallet = true;
+    // 将「托盘聚合」置于「管段明细」左侧并设为默认
+    if (palletBtn.parentElement === spoolBtn.parentElement && spoolBtn.nextSibling === palletBtn) {
+      palletBtn.parentElement.insertBefore(palletBtn, spoolBtn);
+    }
+    if (!palletBtn.classList.contains('active') && !lastSpoolsData) {
+      palletBtn.click();
+    }
+  }
+
   function mountDemandUi() {
+    injectStyles();
     const impBtn = $('pjBtnImport');
     if (impBtn && !$('pjBtnDemandImport')) {
       const btn = document.createElement('button');
@@ -209,12 +396,15 @@
       syncDemandBtnPerm();
     }
 
+    ensureStageOptions();
+    ensureDefaultPalletMode();
+
     const wrap = $('pjSpoolsTableWrap');
     if (wrap && !wrap._demandObsBound) {
       wrap._demandObsBound = true;
-      const mo = new MutationObserver(() => injectInstallReqDateColumn());
+      const mo = new MutationObserver(() => enhanceSpoolsTable());
       mo.observe(wrap, { childList: true });
-      injectInstallReqDateColumn();
+      enhanceSpoolsTable();
     }
 
     if (window.PROJECT && typeof window.PROJECT.applyPerm === 'function' && !window.PROJECT._demandPermWrapped) {
@@ -230,12 +420,12 @@
 
   function scheduleMount() {
     mountDemandUi();
-    if (!$('pjBtnDemandImport') || !$('pjSpoolsTableWrap')) {
+    if (!$('pjBtnDemandImport') || !$('pjSpoolsTableWrap') || !defaultedPallet) {
       let tries = 0;
       const timer = setInterval(() => {
         tries += 1;
         mountDemandUi();
-        if (($('pjBtnDemandImport') && $('pjSpoolsTableWrap')) || tries >= 40) {
+        if (($('pjBtnDemandImport') && $('pjSpoolsTableWrap') && defaultedPallet) || tries >= 40) {
           clearInterval(timer);
         }
       }, 150);
