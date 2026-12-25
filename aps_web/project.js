@@ -54,10 +54,11 @@ window.PROJECT = (function () {
     spData: null,
   };
 
-  function canWrite() {
-    if (typeof EXC === 'undefined') return false;
-    if (EXC.user && (EXC.user.role === 'admin' || EXC.user.role === 'editor')) return true;
-    return !!(EXC.perm && (EXC.perm('project_import') || EXC.perm('import')));
+  function canImportSpools() {
+    return typeof EXC !== 'undefined' && !!(EXC.perm && EXC.perm('project_import'));
+  }
+  function canManageProject() {
+    return typeof EXC !== 'undefined' && !!(EXC.perm && EXC.perm('project_manage'));
   }
 
   function toast(msg, bad) {
@@ -113,13 +114,20 @@ window.PROJECT = (function () {
   }
 
   function applyPerm() {
-    const ok = canWrite();
-    ['pjBtnImport', 'pjBtnConfig', 'pjBtnForwardSel', 'pjBtnForwardAll'].forEach(id => {
-      const b = $(id);
-      if (!b) return;
-      b.disabled = !ok;
-      b.classList.toggle('pj-btn-disabled', !ok);
-      b.title = ok ? '' : '无「项目看板导入/管理」权限，请联系管理员开通';
+    const okImport = canImportSpools();
+    const okManage = canManageProject();
+    const setBtn = (el, ok, label) => {
+      if (!el) return;
+      el.disabled = !ok;
+      el.classList.toggle('pj-btn-disabled', !ok);
+      el.title = ok ? '' : ('无「' + label + '」权限，请联系管理员开通');
+    };
+    setBtn($('pjBtnImport'), okImport, '管段状态导入');
+    ['pjBtnConfig', 'pjBtnForwardSel', 'pjBtnForwardAll'].forEach(id => {
+      setBtn($(id), okManage, '项目规则与异常');
+    });
+    document.querySelectorAll('#app-project [data-an-fwd], #app-project [data-an-close]').forEach(el => {
+      setBtn(el, okManage, '项目规则与异常');
     });
   }
 
@@ -1012,7 +1020,7 @@ window.PROJECT = (function () {
     }).join('') + '</div>';
 
     // 5. 明细工具栏与表格
-    const editable = canWrite();
+    const editable = canManageProject();
     const toolbar = '<div class="pj-toolbar">' +
       '<div class="pj-toolbar-l">' +
         '<select id="pjAnCatSel" class="pj-select">' +
@@ -1146,6 +1154,7 @@ window.PROJECT = (function () {
     });
     wrap.querySelectorAll('[data-an-close]').forEach(b => {
       b.addEventListener('click', async () => {
+        if (!canManageProject()) { toast('无「项目规则与异常」权限', true); return; }
         try {
           await apiPost('anomalies/status', { ids: [Number(b.dataset.anClose)], status: 'closed' });
           toast('已标记闭环');
@@ -1201,7 +1210,7 @@ window.PROJECT = (function () {
   }
 
   function openForwardModal(ids, filterObj) {
-    if (!canWrite()) { toast('无操作权限', true); return; }
+    if (!canManageProject()) { toast('无「项目规则与异常」权限', true); return; }
     const userOpts = ST.users.map(u => '<option value="' + esc(u.name) + '">').join('');
     const defDue = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
     $('excModalTitle').textContent = ids ? ('转发处理（已勾选 ' + ids.length + ' 项异常）') : '按当前筛选批量转发处理';
@@ -1338,7 +1347,7 @@ window.PROJECT = (function () {
      全量导入 2 步安全弹窗 (干跑预览 Diff -> 确认入库)
      ======================================================================== */
   function openImportModal() {
-    if (!canWrite()) { toast('无「项目看板导入/管理」权限', true); return; }
+    if (!canImportSpools()) { toast('无「管段状态导入」权限', true); return; }
     let selectedFile = null;
     let previewRes = null;
 
@@ -1438,7 +1447,7 @@ window.PROJECT = (function () {
      项目班组规则配置弹窗 & 导入历史弹窗
      ======================================================================== */
   function openConfigModal() {
-    if (!canWrite()) { toast('无操作权限', true); return; }
+    if (!canManageProject()) { toast('无「项目规则与异常」权限', true); return; }
     const proj = ST.project || 'S416-1';
     const cur = (ST.ovData && ST.ovData.config) || { project_type: '商船', wip_warn_days: 7, wip_overdue_days: 14, team_rule: { mode: 'cs_dn_threshold', dn_threshold: 100, team_above: '集萃班组', team_other: '惠森班组' } };
     const tr = cur.team_rule || {};
