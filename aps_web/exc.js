@@ -61,12 +61,16 @@ const EXC = (function () {
   const PERM_LIST = [
     'cut_import','cut_run','cut_report','cut_params',
     'plan_edit','plan_delete',
+    'energy_edit',
+    'project_import','project_demand_import','project_manage',
     'add','import','edit','close','delete','revert','rules',
     'users'
   ];
   const PERM_NAMES = {
     cut_import:'导入原始表',cut_run:'执行排程',cut_report:'工人报工',cut_params:'排程参数',
     plan_edit:'计划编辑',plan_delete:'计划删除',
+    energy_edit:'能源管理',
+    project_import:'管段状态导入',project_demand_import:'需求计划导入',project_manage:'项目规则与异常',
     add:'登记异常',import:'导入Excel',edit:'编辑明细',close:'关闭异常',
     delete:'删除异常',revert:'改动回退',rules:'修改规范',
     users:'用户管理'
@@ -74,6 +78,8 @@ const EXC = (function () {
   const PERM_GROUPS = [
     {title:'下料作业', keys:['cut_import','cut_run','cut_report','cut_params']},
     {title:'计划管理', keys:['plan_edit','plan_delete']},
+    {title:'能源管理', keys:['energy_edit']},
+    {title:'项目看板', keys:['project_import','project_demand_import','project_manage']},
     {title:'异常管理', keys:['add','import','edit','close','delete','revert','rules']},
     {title:'系统管理', keys:['users']}
   ];
@@ -262,6 +268,9 @@ const EXC = (function () {
     if (ST.view === 'rules') renderRules();
     if (typeof window.applyCuttingPerm === 'function') window.applyCuttingPerm();
     if (typeof PLAN !== 'undefined' && PLAN.applyPerm) PLAN.applyPerm();
+    if (typeof ENERGY !== 'undefined' && ENERGY.applyPerm) ENERGY.applyPerm();
+    if (typeof PROJECT !== 'undefined' && PROJECT.applyPerm) PROJECT.applyPerm();
+    if (typeof window.UI_PRO !== 'undefined' && window.UI_PRO.applyPermFreeze) window.UI_PRO.applyPermFreeze();
   }
 
   /* ---------- 数据 ---------- */
@@ -941,11 +950,15 @@ const EXC = (function () {
       cut_params:'排程参数编辑/恢复默认、新增车间/设备',
       plan_edit:'新增/编辑/导入日计划明细、标记完工及触发异常联动',
       plan_delete:'删除日计划明细记录',
+      energy_edit:'新增/编辑/删除/导入能源单耗台账',
+      project_import:'项目管段状态表全量导入与 Diff 预览',
+      project_demand_import:'管段需求计划表导入与安装需求日期关联',
+      project_manage:'班组判定规则参数修改、项目数据异常转发与闭环',
       add:'异常登记表单', import:'导入Excel/粘贴导入', edit:'明细表编辑与单条修改',
       close:'批量/单条关闭', delete:'删除明细', revert:'改动记录回退', rules:'填写规范设置',
       users:'用户与权限面板、审批注册'
     };
-    $('excModalBody').innerHTML = '<div class="exc-form-note">权限覆盖全站（下料作业 + 异常管理 + 系统管理）。改角色会整体套用预设；逐项勾选可精确控制每类操作。</div>' +
+    $('excModalBody').innerHTML = '<div class="exc-form-note">权限覆盖全站（下料作业 + 计划管理 + 能源管理 + 项目看板 + 异常管理 + 系统管理）。改角色会整体套用预设；逐项勾选可精确控制每类操作。</div>' +
       PERM_GROUPS.map(g =>
         '<div class="full perm-group">' +
           '<div class="perm-group-h">' + esc(g.title) + '</div>' +
