@@ -83,7 +83,14 @@
       '.pj-dp-btn:hover .pj-pill{filter:brightness(0.95);text-decoration:underline}' +
       '.pj-dp-sub{font-size:11px;color:var(--ink-3);white-space:nowrap;line-height:1.2}' +
       '.pj-dp-cnt{font-size:10px;color:var(--ink-3);margin-left:3px;font-weight:700}' +
-      '.pj-dp-ov{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;background:rgba(220,38,38,.12);color:#dc2626;font-size:10px;font-weight:700}';
+      '.pj-dp-ov{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;background:rgba(220,38,38,.12);color:#dc2626;font-size:10px;font-weight:700}' +
+      '.exc-modal.pj-dp-modal-wide{width:min(1180px,95vw);max-width:95vw;max-height:90vh;display:flex;flex-direction:column}' +
+      '.exc-modal.pj-dp-modal-wide .exc-modal-b{display:block;flex:1 1 auto;overflow:hidden;padding:16px 20px}' +
+      '.exc-modal.pj-dp-modal-wide .pj-dp-hist-meta{font-size:13px;color:var(--ink-3);margin-bottom:10px}' +
+      '.exc-modal.pj-dp-modal-wide .pj-dp-hist-wrap{max-height:calc(90vh - 175px);overflow:auto;border:1px solid var(--line);border-radius:8px}' +
+      '.exc-modal.pj-dp-modal-wide .pj-table{width:100%;min-width:860px;font-size:13px}' +
+      '.exc-modal.pj-dp-modal-wide .pj-table thead th{position:sticky;top:0;z-index:2;background:var(--surface-2)}' +
+      '.exc-modal.pj-dp-modal-wide .pj-dp-hist-desc{min-width:240px;max-width:460px;white-space:normal;word-break:break-word;line-height:1.45}';
     document.head.appendChild(st);
   }
 
@@ -207,30 +214,49 @@
       done + '/' + planned + ovBadge + '</button></td>';
   }
 
+  function bindDpModalCleanup(mask) {
+    if (!mask || mask._dpWideCleanupBound || typeof MutationObserver === 'undefined') return;
+    mask._dpWideCleanupBound = true;
+    new MutationObserver(() => {
+      if (!mask.classList.contains('active')) {
+        const box = mask.querySelector('.exc-modal');
+        if (box) box.classList.remove('pj-dp-modal-wide');
+      }
+    }).observe(mask, { attributes: true, attributeFilter: ['class'] });
+  }
+
   function openDailyPlanHistoryModal(s) {
-    if (!s || !$('excMask')) return;
+    const mask = $('excMask');
+    if (!s || !mask) return;
+    bindDpModalCleanup(mask);
+    const box = mask.querySelector('.exc-modal');
+    if (box) box.classList.add('pj-dp-modal-wide');
     const hist = Array.isArray(s.dp_history) ? s.dp_history : [];
     $('excModalTitle').textContent = '日计划落实记录 · ' + (s.spool_no || '');
     const rowsHtml = hist.map((h, i) => {
       const cls = h.status === 'done' ? 'ok' : (h.status === 'overdue' ? 'bad' : 'blue');
       return '<tr>' +
-        '<td class="ctr">' + (i + 1) + '</td>' +
-        '<td><span class="pj-pill ' + cls + '">' + esc(h.status_label || h.status) + '</span></td>' +
-        '<td><b>' + esc(h.supervisor || '—') + '</b></td>' +
+        '<td class="ctr" style="width:42px">' + (i + 1) + '</td>' +
+        '<td style="white-space:nowrap"><span class="pj-pill ' + cls + '">' + esc(h.status_label || h.status) + '</span></td>' +
+        '<td style="white-space:nowrap"><b>' + esc(h.supervisor || '—') + '</b></td>' +
         '<td style="white-space:nowrap">' + esc(h.plan_date || '—') + '</td>' +
         '<td style="white-space:nowrap">' + esc(h.actual_date || '—') + '</td>' +
-        '<td>' + esc([h.cat1, h.cat2].filter(Boolean).join(' / ') || '—') + '</td>' +
-        '<td>' + esc(h.descr || '—') + '</td>' +
+        '<td style="white-space:nowrap">' + esc([h.cat1, h.cat2].filter(Boolean).join(' / ') || '—') + '</td>' +
+        '<td class="pj-dp-hist-desc">' + esc(h.descr || '—') + '</td>' +
       '</tr>';
     }).join('') || '<tr><td colspan="7" class="ctr">暂无日计划记录</td></tr>';
     $('excModalBody').innerHTML =
-      '<div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">共关联 <b>' + (s.dp_count || hist.length) + '</b> 条日计划（按计划日期倒序，列表默认展示最新一条）：</div>' +
-      '<div class="pj-table-wrap"><table class="pj-table"><thead><tr>' +
+      '<div class="pj-dp-hist-meta">共关联 <b>' + (s.dp_count || hist.length) + '</b> 条日计划（按计划日期倒序，列表默认展示最新一条）：</div>' +
+      '<div class="pj-table-wrap pj-dp-hist-wrap"><table class="pj-table"><thead><tr>' +
         '<th>#</th><th>落实状态</th><th>责任工程师</th><th>计划日期</th><th>实际完成</th><th>分类</th><th>任务/异常描述</th>' +
       '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
     $('excModalFoot').innerHTML = '<button type="button" class="btn primary" id="pjDpHistClose">关闭</button>';
-    $('pjDpHistClose').onclick = () => { if (window.EXC && EXC.closeModal) EXC.closeModal(); else $('excMask').classList.remove('active'); };
-    $('excMask').classList.add('active');
+    $('pjDpHistClose').onclick = () => {
+      if (box) box.classList.remove('pj-dp-modal-wide');
+      if (window.EXC && EXC.closeModal) EXC.closeModal();
+      else mask.classList.remove('active');
+    };
+    mask.classList.add('active');
   }
 
   function bindDailyPlanModalClicks(tbl, items) {

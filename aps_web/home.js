@@ -126,11 +126,36 @@
     render();
   }
 
+  function pushHomeDrillSnapshot() {
+    if (!window.APS_DRILL || typeof window.APS_DRILL.push !== 'function') return;
+    if (typeof window.APS_DRILL.isRestoring === 'function' && window.APS_DRILL.isRestoring()) return;
+    const prevTier = ST.tier || 'exec';
+    const prevProj = ST.midProject || '';
+    const prevTrend = ST.trendMode;
+    const prevScrollY = Math.max(0, Math.round(window.scrollY || document.documentElement.scrollTop || 0));
+    const labels = { exec: '经营总览', mid: '车间调度', front: '我的工作台' };
+    window.APS_DRILL.push({
+      page: 'home',
+      subView: prevTier,
+      scrollY: prevScrollY,
+      label: labels[prevTier] || '首页看板',
+      restore: () => {
+        ST.tier = prevTier;
+        ST.midProject = prevProj;
+        ST.trendMode = prevTrend;
+        try { localStorage.setItem('aps_home_tier', prevTier); } catch (e) {}
+        fetchOverview();
+      },
+    });
+  }
+
   function drillToMid(projectNo) {
+    pushHomeDrillSnapshot();
     ST.midProject = projectNo || '';
     ST.tier = 'mid';
     try { localStorage.setItem('aps_home_tier', 'mid'); } catch (e) {}
     fetchOverview();
+    window.scrollTo({ top: 0, behavior: 'auto' });
   }
 
   function renderHeader() {
@@ -805,6 +830,7 @@
         '<button class="btn btn-primary" type="button" id="homeModalJumpExc">前往异常明细处理 →</button>';
       const jbtn = $('homeModalJumpExc');
       if (jbtn) jbtn.onclick = () => {
+        pushHomeDrillSnapshot();
         if (window.EXC) { window.EXC.closeModal(); window.EXC.switchPage('exception'); window.EXC.switchExcView('detail'); }
       };
     }
