@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 import openpyxl
 
 from . import project as pj
+from . import project_offshore as _pjo
+from . import project_offshore_io as _pio
 
 # 补齐 VLCC 管段状态表「材料齐全」表头别名，确保与「材料配齐」同等解析
 if hasattr(pj, 'HEADER_ALIASES') and isinstance(pj.HEADER_ALIASES, dict):
@@ -127,6 +129,7 @@ CREATE INDEX IF NOT EXISTS idx_proj_demand_batches ON project_demand_batches(pro
                     c.execute(f'ALTER TABLE project_spools ADD COLUMN {col_name} {col_def}')
     except sqlite3.OperationalError:
         pass
+    _pio.init_offshore_columns(c)
     c.commit()
 
 
@@ -495,6 +498,20 @@ def _build_spool_where_aliased(project_no, area1='', area2='', block='', pallet=
             where.append(f"{pfx}current_stage IN ('not_started','cut','fit')")
         elif stage == 'un_release':
             where.append(f"{pfx}current_stage IN ('not_started','cut','fit','weld')")
+        elif stage == 'ndt':
+            where.append(f"COALESCE({pfx}ndt_date, '') != ''")
+        elif stage == 'test':
+            where.append(f"COALESCE({pfx}test_date, '') != ''")
+        elif stage == 'hoist':
+            where.append(f"COALESCE({pfx}hoist_date, '') != ''")
+        elif stage == 'install_done':
+            where.append(f"COALESCE({pfx}install_done_date, '') != ''")
+        elif stage == 'un_hoist':
+            where.append(f"COALESCE({pfx}hoist_date, '') = ''")
+        elif stage == 'un_install':
+            where.append(f"COALESCE({pfx}install_done_date, '') = ''")
+        elif stage == 'has_dcr':
+            where.append(f"COALESCE({pfx}dcr_no, '') != ''")
         else:
             where.append(f'{pfx}current_stage=?')
             params.append(stage)
@@ -503,7 +520,7 @@ def _build_spool_where_aliased(project_no, area1='', area2='', block='', pallet=
         params.append(team)
     if material and material != 'all':
         if material == 'SS_ALL':
-            where.append(f"{pfx}material IN ('SS','DSS')")
+            where.append(f"({pfx}material IN ('SS','DSS','SDSS') OR {pfx}material LIKE '%316%' OR {pfx}material LIKE '%304%' OR {pfx}material LIKE '%SS%')")
         else:
             where.append(f'{pfx}material=?')
             params.append(material)
@@ -518,10 +535,31 @@ def _build_spool_where_aliased(project_no, area1='', area2='', block='', pallet=
             where.append(f'{pfx}dn_mm > 300')
     q = (q or '').strip()
     if q:
-        where.append(f'({pfx}spool_no LIKE ? OR {pfx}fab_pallet LIKE ? OR {pfx}block_no LIKE ? OR {pfx}process_system LIKE ?)')
+        where.append(f"({pfx}spool_no LIKE ? OR {pfx}fab_pallet LIKE ? OR {pfx}block_no LIKE ? OR {pfx}process_system LIKE ? OR COALESCE({pfx}dcr_no,'') LIKE ? OR COALESCE({pfx}install_team,'') LIKE ?)")
         lk = f'%{q}%'
-        params.extend([lk, lk, lk, lk])
+        params.extend([lk, lk, lk, lk, lk, lk])
     return ' AND '.join(where), params
+
+
+def _detect_spools_capabilities(c, project_no):
+    row = c.execute("""
+SELECT COUNT(*),
+       SUM(CASE WHEN COALESCE(fab_pallet,'')!='' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN COALESCE(inch_dia,0)>0 THEN 1 ELSE 0 END),
+       SUM(CASE WHEN COALESCE(hoist_date,'')!='' OR COALESCE(install_done_date,'')!='' OR COALESCE(install_team,'')!='' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN COALESCE(dcr_no,'')!='' THEN 1 ELSE 0 END),
+       SUM(CASE WHEN COALESCE(test_report,'')!='' OR COALESCE(release_report,'')!='' THEN 1 ELSE 0 END)
+FROM project_spools
+WHERE project_no=? AND is_active=1 AND is_excluded=0
+""", (project_no,)).fetchone()
+    tot = row[0] or 0
+    return {
+        'has_pallet': bool(row[1]) if tot > 0 else True,
+        'has_inch_dia': bool(row[2]),
+        'has_field_data': bool(row[3]),
+        'has_dcr_data': bool(row[4]),
+        'has_report_data': bool(row[5]),
+    }
 
 
 def _spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj, dwell_override=None):
@@ -529,6 +567,16 @@ def _spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_
     d['install_req_date'] = r[22] if len(r) > 22 else ''
     d['mat_ready_date'] = r[23] if len(r) > 23 else ''
     d['open_date'] = r[24] if len(r) > 24 else ''
+    d['inch_dia'] = round(float(r[25] or 0), 2) if len(r) > 25 else 0.0
+    d['revision'] = r[26] if len(r) > 26 else ''
+    d['dcr_no'] = r[27] if len(r) > 27 else ''
+    d['test_date'] = r[28] if len(r) > 28 else ''
+    d['test_pressure_actual'] = r[29] if len(r) > 29 else ''
+    d['test_report'] = r[30] if len(r) > 30 else ''
+    d['release_report'] = r[31] if len(r) > 31 else ''
+    d['hoist_date'] = r[32] if len(r) > 32 else ''
+    d['install_team'] = r[33] if len(r) > 33 else ''
+    d['install_done_date'] = r[34] if len(r) > 34 else ''
     d.update(_resolve_struct_status(d['fab_pallet'], r[2], by_pallet, by_block))
     d.update(_resolve_spool_exc(d['spool_no'], exc_proj_pipe, exc_empty_proj))
     return d
@@ -540,8 +588,63 @@ def query_spools_with_demand(c, project_no, mode='spool', page=1, page_size=50, 
     ref_date = (b[0] if b and b[0] else pj.today_str())
     where, params = _build_spool_where_aliased(project_no, alias='s', **flt)
     by_pallet, by_block = _load_struct_maps(c, project_no)
+    caps = _detect_spools_capabilities(c, project_no)
+    flt_opts = pj._project_filter_options(c, project_no)
 
     if mode == 'pallet':
+        if not caps['has_pallet']:
+            # 无制作托盘号项目（如海工 F502HULL）：自动降级为「分段聚合」
+            rows = c.execute(f"""
+SELECT s.block_no, MAX(s.area1),
+       COUNT(*), ROUND(SUM(s.weight_kg)/1000.0, 2), ROUND(SUM(COALESCE(s.inch_dia, 0)), 1),
+       SUM(CASE WHEN s.current_stage='not_started' THEN 1 ELSE 0 END) AS un_cut,
+       SUM(CASE WHEN s.current_stage IN ('not_started','cut') THEN 1 ELSE 0 END) AS un_fit,
+       SUM(CASE WHEN s.current_stage IN ('not_started','cut','fit') THEN 1 ELSE 0 END) AS un_weld,
+       SUM(CASE WHEN s.current_stage IN ('not_started','cut','fit','weld') THEN 1 ELSE 0 END) AS un_release,
+       SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) AS un_handover,
+       SUM(CASE WHEN s.cut_date!='' THEN 1 ELSE 0 END) AS cut_cnt,
+       SUM(CASE WHEN s.fit_date!='' THEN 1 ELSE 0 END) AS fit_cnt,
+       SUM(CASE WHEN s.weld_date!='' THEN 1 ELSE 0 END) AS weld_cnt,
+       SUM(CASE WHEN s.release_date!='' THEN 1 ELSE 0 END) AS release_cnt,
+       SUM(CASE WHEN s.handover_date!='' THEN 1 ELSE 0 END) AS handover_cnt,
+       SUM(CASE WHEN COALESCE(s.hoist_date,'')!='' THEN 1 ELSE 0 END) AS hoist_cnt,
+       SUM(CASE WHEN COALESCE(s.install_done_date,'')!='' THEN 1 ELSE 0 END) AS install_done_cnt
+FROM project_spools s
+WHERE {where}
+GROUP BY s.block_no
+ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) = 0 THEN 1 ELSE 0 END ASC,
+         SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) ASC,
+         s.block_no ASC
+""", params).fetchall()
+            total = len(rows)
+            page = max(1, int(page or 1))
+            page_size = min(200, max(10, int(page_size or 50)))
+            sliced = rows[(page - 1) * page_size: page * page_size]
+            items = []
+            for r in sliced:
+                tot = r[2]
+                un_hand = r[9]
+                done_hand = tot - un_hand
+                blk_short = pj._short_block(r[0]) or r[0]
+                items.append({
+                    'fab_pallet': '', 'area1': r[1], 'block': blk_short, 'block_raw': r[0],
+                    'install_req_date': '',
+                    'struct_status': '', 'struct_date': '', 'struct_step': -1, 'struct_detail': '',
+                    'total': tot, 'wt_t': r[3], 'total_inch': r[4],
+                    'un_mat_ready': 0, 'un_open': 0,
+                    'un_cut': r[5], 'un_fit': r[6], 'un_weld': r[7], 'un_release': r[8], 'un_handover': un_hand,
+                    'cut': r[10], 'fit': r[11], 'weld': r[12], 'release': r[13], 'handover': r[14],
+                    'hoist': r[15], 'install_done': r[16],
+                    'remaining': un_hand,
+                    'handover_pct': round(done_hand * 100.0 / tot, 1) if tot else 0.0,
+                    'hoist_pct': round(r[15] * 100.0 / tot, 1) if tot else 0.0,
+                    'install_pct': round(r[16] * 100.0 / tot, 1) if tot else 0.0,
+                })
+            return {
+                'mode': 'pallet', 'group_by_block': True, 'capabilities': caps, 'filter_options': flt_opts,
+                'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
+            }
+
         rows = c.execute(f"""
 SELECT s.fab_pallet, MAX(s.area1), MAX(s.block_no),
        COALESCE(MAX(d.install_req_date), '') AS install_req_date,
@@ -589,25 +692,42 @@ ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END 
                 'remaining': un_hand,
                 'handover_pct': round(done_hand * 100.0 / tot, 1) if tot else 0.0,
             })
-        return {'mode': 'pallet', 'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date}
+        return {
+            'mode': 'pallet', 'group_by_block': False, 'capabilities': caps, 'filter_options': flt_opts,
+            'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
+        }
 
     exc_proj_pipe, exc_empty_proj = _load_open_exceptions_map(c, project_no)
 
-    wip_over = flt.get('wip_overdue') or ''
-    if wip_over in ('7', '14'):
-        thr = int(wip_over)
-        all_rows = c.execute(f"""
+    spool_cols_sql = """
 SELECT s.spool_no, s.area1, s.block_no, s.fab_pallet, s.material, s.dn_mm, s.length_mm, s.weight_kg,
        s.process_system, s.pipe_grade, s.working_stage, s.surface_route, s.assigned_team, s.current_stage,
        s.cut_date, s.fit_date, s.weld_date, s.release_date, s.handover_date, s.is_excluded, s.exclude_reason, s.remark,
        COALESCE(d.install_req_date, '') AS install_req_date,
        COALESCE(s.mat_ready_date, '') AS mat_ready_date,
-       COALESCE(s.open_date, '') AS open_date
+       COALESCE(s.open_date, '') AS open_date,
+       COALESCE(s.inch_dia, 0) AS inch_dia,
+       COALESCE(s.revision, '') AS revision,
+       COALESCE(s.dcr_no, '') AS dcr_no,
+       COALESCE(s.test_date, '') AS test_date,
+       COALESCE(s.test_pressure_actual, '') AS test_pressure_actual,
+       COALESCE(s.test_report, '') AS test_report,
+       COALESCE(s.release_report, '') AS release_report,
+       COALESCE(s.hoist_date, '') AS hoist_date,
+       COALESCE(s.install_team, '') AS install_team,
+       COALESCE(s.install_done_date, '') AS install_done_date
 FROM project_spools s
 LEFT JOIN project_demand_plans d
   ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
-WHERE {where} AND s.current_stage IN ('cut','fit','weld','release')
-""", params).fetchall()
+"""
+
+    wip_over = flt.get('wip_overdue') or ''
+    if wip_over in ('7', '14'):
+        thr = int(wip_over)
+        all_rows = c.execute(
+            f"{spool_cols_sql} WHERE {where} AND s.current_stage IN ('cut','fit','weld','release')",
+            params,
+        ).fetchall()
         filtered = []
         for r in all_rows:
             st = r[13]
@@ -621,30 +741,28 @@ WHERE {where} AND s.current_stage IN ('cut','fit','weld','release')
         page_size = min(200, max(10, int(page_size or 50)))
         sliced = filtered[(page - 1) * page_size: page * page_size]
         items = [_spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj, age) for age, r in sliced]
-        return {'mode': 'spool', 'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date}
+        return {
+            'mode': 'spool', 'capabilities': caps, 'filter_options': flt_opts,
+            'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
+        }
 
     total = c.execute(f'SELECT COUNT(*) FROM project_spools s WHERE {where}', params).fetchone()[0]
     page = max(1, int(page or 1))
     page_size = min(200, max(10, int(page_size or 50)))
     offset = (page - 1) * page_size
     cur = c.execute(f"""
-SELECT s.spool_no, s.area1, s.block_no, s.fab_pallet, s.material, s.dn_mm, s.length_mm, s.weight_kg,
-       s.process_system, s.pipe_grade, s.working_stage, s.surface_route, s.assigned_team, s.current_stage,
-       s.cut_date, s.fit_date, s.weld_date, s.release_date, s.handover_date, s.is_excluded, s.exclude_reason, s.remark,
-       COALESCE(d.install_req_date, '') AS install_req_date,
-       COALESCE(s.mat_ready_date, '') AS mat_ready_date,
-       COALESCE(s.open_date, '') AS open_date
-FROM project_spools s
-LEFT JOIN project_demand_plans d
-  ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
+{spool_cols_sql}
 WHERE {where}
 ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
          COALESCE(d.install_req_date, '') ASC,
-         s.area1 ASC, s.fab_pallet ASC, s.spool_no ASC
+         s.area1 ASC, s.block_no ASC, s.fab_pallet ASC, s.spool_no ASC
 LIMIT ? OFFSET ?
 """, params + [page_size, offset])
     items = [_spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj) for r in cur.fetchall()]
-    return {'mode': 'spool', 'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date}
+    return {
+        'mode': 'spool', 'capabilities': caps, 'filter_options': flt_opts,
+        'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
+    }
 
 
 def export_spools_with_demand(c, project_no, **flt):
@@ -652,6 +770,8 @@ def export_spools_with_demand(c, project_no, **flt):
     where, params = _build_spool_where_aliased(project_no, alias='s', **flt)
     by_pallet, by_block = _load_struct_maps(c, project_no)
     exc_proj_pipe, exc_empty_proj = _load_open_exceptions_map(c, project_no)
+    caps = _detect_spools_capabilities(c, project_no)
+    has_offshore = caps['has_inch_dia'] or caps['has_field_data'] or caps['has_dcr_data'] or caps['has_report_data']
 
     rows = c.execute(f"""
 SELECT s.spool_no, s.area1, s.block_no, s.fab_pallet,
@@ -659,14 +779,18 @@ SELECT s.spool_no, s.area1, s.block_no, s.fab_pallet,
        s.assigned_team, s.material, s.dn_mm, s.length_mm, s.weight_kg,
        s.process_system, s.pipe_grade, s.working_stage, s.surface_route, s.current_stage,
        COALESCE(s.mat_ready_date, ''), COALESCE(s.open_date, ''),
-       s.cut_date, s.fit_date, s.weld_date, s.release_date, s.handover_date, s.remark
+       s.cut_date, s.fit_date, s.weld_date, s.release_date, s.handover_date, s.remark,
+       COALESCE(s.inch_dia, 0), COALESCE(s.revision, ''), COALESCE(s.dcr_no, ''),
+       COALESCE(s.test_date, ''), COALESCE(s.test_pressure_actual, ''),
+       COALESCE(s.test_report, ''), COALESCE(s.release_report, ''),
+       COALESCE(s.hoist_date, ''), COALESCE(s.install_team, ''), COALESCE(s.install_done_date, '')
 FROM project_spools s
 LEFT JOIN project_demand_plans d
   ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
 WHERE {where}
 ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
          COALESCE(d.install_req_date, '') ASC,
-         s.area1 ASC, s.fab_pallet ASC, s.spool_no ASC
+         s.area1 ASC, s.block_no ASC, s.fab_pallet ASC, s.spool_no ASC
 """, params).fetchall()
 
     wb = openpyxl.Workbook()
@@ -680,18 +804,24 @@ ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
         '异常大类', '异常小类', '异常描述', '备注',
     ]
     widths = [28, 9, 9, 26, 13, 14, 11, 8, 9, 10, 10, 10, 9, 12, 10, 14, 12, 12, 12, 12, 12, 12, 12, 14, 16, 30, 16]
+    if has_offshore:
+        headers.extend(['寸径', '管段版本', '变更单号', '试压日期', '实际试压压力', '试压报告', '预制放行报告', '吊装日期', '安装班组', '安装完成日期'])
+        widths.extend([8, 9, 26, 12, 12, 22, 22, 12, 18, 12])
     pj._apply_sheet_header(ws, headers, widths)
     for r in rows:
         st_info = _resolve_struct_status(r[3], r[2], by_pallet, by_block)
         st_text = st_info['struct_status'] + (f'({st_info["struct_date"]})' if st_info['struct_date'] else '')
         ex_info = _resolve_spool_exc(r[0], exc_proj_pipe, exc_empty_proj)
-        ws.append([
+        row_out = [
             r[0], r[1], pj._short_block(r[2]), r[3], r[4], st_text,
             r[5], r[6], r[7], r[8], r[9],
             r[10], r[11], r[12], r[13], pj.STAGE_LABEL.get(r[14], r[14]),
             r[15], r[16], r[17], r[18], r[19], r[20], r[21],
             ex_info['exc_cat1'], ex_info['exc_cat2'], ex_info['exc_descr'], r[22],
-        ])
+        ]
+        if has_offshore:
+            row_out.extend([r[23], r[24], r[25], r[26], r[27], r[28], r[29], r[30], r[31], r[32]])
+        ws.append(row_out)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
