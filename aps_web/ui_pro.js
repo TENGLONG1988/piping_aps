@@ -519,7 +519,22 @@ window.UI_PRO = (function () {
     setTimeout(applyPermFreeze, 1200);
 
     if (typeof MutationObserver !== 'undefined' && document.body) {
-      new MutationObserver(schedulePermFreeze).observe(document.body, {
+      const SKIP_ATTR_TAGS = new Set(['TR', 'TD', 'TH', 'SPAN', 'SVG', 'PATH', 'RECT', 'LINE', 'CIRCLE', 'TEXT']);
+      new MutationObserver(muts => {
+        for (let i = 0; i < muts.length; i++) {
+          const m = muts[i];
+          if (m.type === 'childList') {
+            if (m.target && m.target.id === 'utblFltPanel') continue;
+            if (m.addedNodes && m.addedNodes.length) { schedulePermFreeze(); return; }
+          } else if (m.type === 'attributes') {
+            const t = m.target;
+            if (!t || SKIP_ATTR_TAGS.has(t.tagName)) continue;
+            if (t.id === 'ganttTip' || t.id === 'utblFltPanel') continue;
+            schedulePermFreeze();
+            return;
+          }
+        }
+      }).observe(document.body, {
         childList: true,
         subtree: true,
         attributes: true,
@@ -833,9 +848,12 @@ window.UI_PRO = (function () {
 
     function normCellText(el) {
       if (!el) return '';
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll('.utbl-flt, .exc-flt, script, style').forEach(n => n.remove());
-      return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      if (el.tagName === 'TH' && el.querySelector('.utbl-flt, .exc-flt')) {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('.utbl-flt, .exc-flt, script, style').forEach(n => n.remove());
+        return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      }
+      return (el.textContent || '').replace(/\s+/g, ' ').trim();
     }
 
     function headerCellsOf(table) {
