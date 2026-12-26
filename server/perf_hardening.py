@@ -38,6 +38,7 @@ _EXTRA_INDEX_SQL = (
     'CREATE INDEX IF NOT EXISTS idx_proj_spools_ws ON project_spools(project_no, is_active, is_excluded, working_stage)',
     'CREATE INDEX IF NOT EXISTS idx_proj_spools_dcr ON project_spools(project_no, is_active, is_excluded, dcr_no)',
     'CREATE INDEX IF NOT EXISTS idx_proj_anom_team ON project_anomalies(project_no, is_active, status, assigned_team)',
+    'CREATE INDEX IF NOT EXISTS idx_plan_items_proj_pipe ON plan_items(project_no, pipe_no)',
 )
 
 
@@ -257,6 +258,7 @@ def install_routes(app_mod):
                         wip_overdue=(q.get('wip_overdue') or [''])[0],
                         excluded=(q.get('excluded') or ['0'])[0],
                         q=(q.get('q') or [''])[0],
+                        daily_plan=(q.get('daily_plan') or [''])[0],
                     )
                     ck = ('/api/project/spools', proj, tuple(kw.items()), tok)
                     return self.send_cached_json(ck, lambda: {'ok': True, **pj.query_spools(c, proj, **kw)})
@@ -268,7 +270,7 @@ def install_routes(app_mod):
     def _perf_post_inner(self):
         u = urlparse(self.path)
         res = orig_post_inner(self)
-        if u.path.startswith('/api/project/') and not u.path.endswith('/preview_xlsx'):
+        if (u.path.startswith('/api/project/') or u.path.startswith('/api/plan/')) and not u.path.endswith(('/preview_xlsx', '/report_xlsx')):
             app_mod.bump_data_ver()
         return res
 

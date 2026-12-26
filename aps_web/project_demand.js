@@ -27,6 +27,7 @@
   let lastSpoolsData = null;
   let lastReqSeq = 0;
   let defaultedPallet = false;
+  let dailyPlanFilter = '';
 
   function canDemandImport() {
     return typeof EXC !== 'undefined' && !!(EXC.perm && EXC.perm('project_demand_import'));
@@ -72,15 +73,27 @@
       '.pj-pal-link{color:var(--ink);font-weight:700;cursor:pointer;text-decoration:none}' +
       '.pj-pal-link:hover{color:var(--blue);text-decoration:underline}' +
       '.pj-struct-sub{font-size:10px;color:var(--ink-3);margin-top:2px;font-variant-numeric:tabular-nums}' +
-      '.pj-exc-desc{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle}';
+      '.pj-exc-desc{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:middle}' +
+      '.pj-dp-btn{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px;background:none;border:0;padding:0;cursor:pointer;text-align:left;font:inherit}' +
+      '.pj-dp-btn:hover .pj-pill{filter:brightness(0.95);text-decoration:underline}' +
+      '.pj-dp-sub{font-size:11px;color:var(--ink-3);white-space:nowrap;line-height:1.2}' +
+      '.pj-dp-cnt{font-size:10px;color:var(--ink-3);margin-left:3px;font-weight:700}' +
+      '.pj-dp-ov{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;background:rgba(220,38,38,.12);color:#dc2626;font-size:10px;font-weight:700}';
     document.head.appendChild(st);
   }
 
   /* 捕获 /api/project/spools 响应，确保在 project.js 渲染 DOM 之前拿到最新结构化数据 */
   const rawFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
-    const url = typeof input === 'string' ? input : (input && input.url) || '';
-    const p = rawFetch(input, init);
+    let url = typeof input === 'string' ? input : (input && input.url) || '';
+    let reqInput = input;
+    if (dailyPlanFilter && url.indexOf('/api/project/spools') !== -1 && url.indexOf('daily_plan=') === -1) {
+      const sep = url.indexOf('?') !== -1 ? '&' : '?';
+      const nextUrl = url + sep + 'daily_plan=' + encodeURIComponent(dailyPlanFilter);
+      url = nextUrl;
+      reqInput = typeof input === 'string' ? nextUrl : new Request(nextUrl, input);
+    }
+    const p = rawFetch(reqInput, init);
     if (url.indexOf('/api/project/spools') !== -1 && url.indexOf('/export') === -1) {
       const seq = ++lastReqSeq;
       return p.then(async res => {
@@ -124,6 +137,92 @@
     return '<td class="num"><button type="button" class="pj-un-btn' + extraCls + '" data-un-pal="' + esc(pal) + '" data-un-stage="' + esc(stKey) + '" title="点击查看 ' + esc(pal) + ' 「' + esc(label) + '」的 ' + n + ' 根管段">' + n + '</button></td>';
   }
 
+  function renderDailyPlanCell(s, idx) {
+    const st = s.dp_status || 'none';
+    if (st === 'none' || !s.dp_count) {
+      return '<span style="color:var(--ink-4);font-size:12px">未排计划</span>';
+    }
+    let cls = 'blue';
+    let pillTxt = s.dp_status_label || '计划中';
+    let subTxt = (s.dp_supervisor || '未填主管');
+    if (st === 'done') {
+      cls = 'ok';
+      pillTxt = '已落实';
+      if (s.dp_actual_date) subTxt += ' · ' + s.dp_actual_date.slice(5);
+    } else if (st === 'overdue') {
+      cls = 'bad';
+      pillTxt = s.dp_overdue_days > 0 ? ('逾' + s.dp_overdue_days + '天') : '已逾期';
+      if (s.dp_plan_date) subTxt += ' · 计' + s.dp_plan_date.slice(5);
+    } else {
+      cls = 'blue';
+      pillTxt = '计划中';
+      if (s.dp_plan_date) subTxt += ' · ' + s.dp_plan_date.slice(5);
+    }
+    const cntHtml = s.dp_count > 1 ? '<span class="pj-dp-cnt">×' + s.dp_count + '</span>' : '';
+    const tip = s.dp_tooltip || (pillTxt + ' · ' + subTxt);
+    return '<button type="button" class="pj-dp-btn" data-dp-idx="' + idx + '" title="' + esc(tip) + '（点击查看日计划记录）">' +
+      '<span><span class="pj-pill ' + cls + '">' + esc(pillTxt) + '</span>' + cntHtml + '</span>' +
+      '<span class="pj-dp-sub">' + esc(subTxt) + '</span></button>';
+  }
+
+  function renderGroupDailyPlanCell(attrName, keyVal, item) {
+    const planned = Number(item.dp_planned || 0);
+    const done = Number(item.dp_done || 0);
+    const ov = Number(item.dp_overdue || 0);
+    if (planned <= 0) {
+      return '<td class="num"><span class="pj-un-zero">0</span></td>';
+    }
+    const color = done >= planned ? 'var(--green)' : (ov > 0 ? '#dc2626' : 'var(--blue)');
+    const ovBadge = ov > 0 ? '<span class="pj-dp-ov">逾' + ov + '</span>' : '';
+    return '<td class="num"><button type="button" class="pj-un-btn" style="color:' + color + '" ' +
+      attrName + '="' + esc(keyVal) + '" data-dp-drill="has" ' +
+      'title="点击查看已排日计划的 ' + planned + ' 根管段（已落实 ' + done + '，逾期 ' + ov + '）">' +
+      done + '/' + planned + ovBadge + '</button></td>';
+  }
+
+  function openDailyPlanHistoryModal(s) {
+    if (!s || !$('excMask')) return;
+    const hist = Array.isArray(s.dp_history) ? s.dp_history : [];
+    $('excModalTitle').textContent = '日计划落实记录 · ' + (s.spool_no || '');
+    const rowsHtml = hist.map((h, i) => {
+      const cls = h.status === 'done' ? 'ok' : (h.status === 'overdue' ? 'bad' : 'blue');
+      return '<tr>' +
+        '<td class="ctr">' + (i + 1) + '</td>' +
+        '<td><span class="pj-pill ' + cls + '">' + esc(h.status_label || h.status) + '</span></td>' +
+        '<td><b>' + esc(h.supervisor || '—') + '</b></td>' +
+        '<td style="white-space:nowrap">' + esc(h.plan_date || '—') + '</td>' +
+        '<td style="white-space:nowrap">' + esc(h.actual_date || '—') + '</td>' +
+        '<td>' + esc([h.cat1, h.cat2].filter(Boolean).join(' / ') || '—') + '</td>' +
+        '<td>' + esc(h.descr || '—') + '</td>' +
+      '</tr>';
+    }).join('') || '<tr><td colspan="7" class="ctr">暂无日计划记录</td></tr>';
+    $('excModalBody').innerHTML =
+      '<div style="font-size:12px;color:var(--ink-3);margin-bottom:8px">共关联 <b>' + (s.dp_count || hist.length) + '</b> 条日计划（按计划日期倒序，列表默认展示最新一条）：</div>' +
+      '<div class="pj-table-wrap"><table class="pj-table"><thead><tr>' +
+        '<th>#</th><th>落实状态</th><th>责任工程师</th><th>计划日期</th><th>实际完成</th><th>分类</th><th>任务/异常描述</th>' +
+      '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>';
+    $('excModalFoot').innerHTML = '<button type="button" class="btn primary" id="pjDpHistClose">关闭</button>';
+    $('pjDpHistClose').onclick = () => { if (window.EXC && EXC.closeModal) EXC.closeModal(); else $('excMask').classList.remove('active'); };
+    $('excMask').classList.add('active');
+  }
+
+  function bindDailyPlanModalClicks(tbl, items) {
+    tbl.querySelectorAll('[data-dp-idx]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const it = items[Number(btn.dataset.dpIdx)];
+        if (it) openDailyPlanHistoryModal(it);
+      });
+    });
+  }
+
+  function setDailyPlanFilter(val) {
+    dailyPlanFilter = val || '';
+    const sel = $('pjSpDailyPlan');
+    if (sel) sel.value = dailyPlanFilter;
+  }
+
   function enhanceSpoolsTable() {
     const wrap = $('pjSpoolsTableWrap');
     if (!wrap || !lastSpoolsData) return;
@@ -157,7 +256,7 @@
         '<th class="num" title="累计未焊接（点击下钻）">未焊接</th>' +
         '<th class="num" title="累计未放行（点击下钻）">未放行</th>' +
         '<th class="num" title="累计未交接（点击下钻）">未交接</th>' +
-        '<th class="num">已吊装</th><th class="num">已安装</th><th class="num">交接齐套率</th>' +
+        '<th class="num">已吊装</th><th class="num">已安装</th><th class="num" title="已落实 / 已排日计划管段数（点击下钻）">日计划(落实/已排)</th><th class="num">交接齐套率</th>' +
       '</tr></thead>';
       const tbodyRows = items.map(b => {
         const blk = b.block || b.block_raw || '';
@@ -175,19 +274,21 @@
           renderBlkUn(blk, 'un_handover', b.un_handover, '未交接') +
           '<td class="num"><button type="button" class="pj-un-btn" style="color:#7c3aed" data-un-blk="' + esc(blk) + '" data-un-stage="hoist">' + fmt(b.hoist, 0) + ' (' + fmt(b.hoist_pct, 0) + '%)</button></td>' +
           '<td class="num"><button type="button" class="pj-un-btn" style="color:var(--green)" data-un-blk="' + esc(blk) + '" data-un-stage="install_done">' + fmt(b.install_done, 0) + ' (' + fmt(b.install_pct, 0) + '%)</button></td>' +
+          renderGroupDailyPlanCell('data-un-blk', blk, b) +
           '<td class="num"><b>' + fmt(b.handover_pct, 1) + '%</b></td>' +
         '</tr>';
-      }).join('') || '<tr><td colspan="13" class="ctr">暂无分段数据</td></tr>';
+      }).join('') || '<tr><td colspan="14" class="ctr">暂无分段数据</td></tr>';
       tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
       tbl.querySelectorAll('[data-un-blk]').forEach(el => {
         el.addEventListener('click', e => {
           e.preventDefault();
           e.stopPropagation();
+          setDailyPlanFilter(el.dataset.dpDrill || '');
           if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
             window.PROJECT.drillToSpools({
               mode: 'spool',
               block: el.dataset.unBlk,
-              stage: el.dataset.unStage || 'un_handover',
+              stage: el.dataset.dpDrill ? 'all' : (el.dataset.unStage || 'un_handover'),
             });
           }
         });
@@ -206,6 +307,7 @@
         '<th class="num" title="累计未焊接（点击下钻）">未焊接</th>' +
         '<th class="num" title="累计未放行（点击下钻）">未放行</th>' +
         '<th class="num" title="累计未交接（点击下钻）">未交接</th>' +
+        '<th class="num" title="已落实 / 已排日计划管段数（点击下钻）">日计划(落实/已排)</th>' +
         '<th class="num">齐套率</th>' +
       '</tr></thead>';
 
@@ -227,20 +329,22 @@
           renderUnfinishedCell(pal, 'un_weld', p.un_weld, '未焊接') +
           renderUnfinishedCell(pal, 'un_release', p.un_release, '未放行') +
           renderUnfinishedCell(pal, 'un_handover', p.un_handover, '未交接') +
+          renderGroupDailyPlanCell('data-un-pal', pal, p) +
           '<td class="num">' + fmt(p.handover_pct, 1) + '%</td>' +
         '</tr>';
-      }).join('') || '<tr><td colspan="14" class="ctr">暂无托盘数据</td></tr>';
+      }).join('') || '<tr><td colspan="15" class="ctr">暂无托盘数据</td></tr>';
 
       tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
       tbl.querySelectorAll('[data-un-pal]').forEach(el => {
         el.addEventListener('click', e => {
           e.preventDefault();
           e.stopPropagation();
+          setDailyPlanFilter(el.dataset.dpDrill || '');
           if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
             window.PROJECT.drillToSpools({
               mode: 'spool',
               pallet: el.dataset.unPal,
-              stage: el.dataset.unStage || 'un_handover',
+              stage: el.dataset.dpDrill ? 'all' : (el.dataset.unStage || 'un_handover'),
             });
           }
         });
@@ -251,11 +355,11 @@
     if (isOffshoreSpool) {
       const thead = '<thead><tr>' +
         '<th>管段号</th><th>区域/分段</th><th>内场班组</th><th>材质 · 寸径(DN)</th><th class="num">重量(kg)</th>' +
-        '<th>当前阶段</th><th class="num">滞留(天)</th>' +
+        '<th>当前阶段</th><th class="num">滞留(天)</th><th>日计划落实</th>' +
         '<th>下料</th><th>组对</th><th>焊接</th><th>试压 / 报告</th><th>放行 / 报告</th><th>交接集配</th>' +
         '<th>吊装日期</th><th>安装班组</th><th>安装完成</th><th>变更单 / 版本</th><th>现场异常</th>' +
       '</tr></thead>';
-      const tbodyRows = items.map(s => {
+      const tbodyRows = items.map((s, idx) => {
         const dwellHtml = s.dwell_days != null
           ? '<span class="pj-pill ' + (s.dwell_days > 14 ? 'bad' : (s.dwell_days > 7 ? 'warn' : 'muted')) + '">' + s.dwell_days + '天</span>'
           : '—';
@@ -280,6 +384,7 @@
           '<td class="num">' + fmt(s.weight_kg, 1) + '</td>' +
           '<td><span class="pj-pill ' + (s.current_stage === 'handover' ? 'ok' : (s.current_stage === 'not_started' ? 'muted' : 'blue')) + '">' + esc(s.stage_label) + '</span></td>' +
           '<td class="num">' + dwellHtml + '</td>' +
+          '<td>' + renderDailyPlanCell(s, idx) + '</td>' +
           '<td>' + esc(s.cut_date || '—') + '</td>' +
           '<td>' + esc(s.fit_date || '—') + '</td>' +
           '<td>' + esc(s.weld_date || '—') + '</td>' +
@@ -292,8 +397,9 @@
           '<td>' + dcrCell + '</td>' +
           '<td>' + excHtml + '</td>' +
         '</tr>';
-      }).join('') || '<tr><td colspan="18" class="ctr">暂无匹配管段</td></tr>';
+      }).join('') || '<tr><td colspan="19" class="ctr">暂无匹配管段</td></tr>';
       tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
+      bindDailyPlanModalClicks(tbl, items);
       const clrBlk = $('pjClrBlk');
       if (clrBlk && clrBlk.parentElement && !$('pjBackToPallet')) {
         const backBtn = document.createElement('button');
@@ -317,12 +423,12 @@
       '<th>管段号</th><th>区域/分段</th><th>制作托盘</th>' +
       '<th title="按安装需求日期升序排序（空值置底）">安装需求日期 ↑</th>' +
       '<th>结构制作状态</th><th>应属班组</th><th>材质/DN</th><th class="num">重量(kg)</th>' +
-      '<th>当前阶段</th><th class="num">滞留(天)</th>' +
+      '<th>当前阶段</th><th class="num">滞留(天)</th><th>日计划落实</th>' +
       '<th>材料配齐</th><th>已开料</th><th>下料</th><th>组对</th><th>焊接</th><th>放行</th><th>交接集配</th>' +
       '<th>异常大类</th><th>异常小类</th><th>异常描述</th>' +
     '</tr></thead>';
 
-    const tbodyRows = items.map(s => {
+    const tbodyRows = items.map((s, idx) => {
       const dwellHtml = s.dwell_days != null
         ? '<span class="pj-pill ' + (s.dwell_days > 14 ? 'bad' : (s.dwell_days > 7 ? 'warn' : 'muted')) + '">' + s.dwell_days + '天</span>'
         : '—';
@@ -349,6 +455,7 @@
         '<td class="num">' + fmt(s.weight_kg, 1) + '</td>' +
         '<td><span class="pj-pill ' + (s.current_stage === 'handover' ? 'ok' : (s.current_stage === 'not_started' ? 'muted' : 'blue')) + '">' + esc(s.stage_label) + '</span></td>' +
         '<td class="num">' + dwellHtml + '</td>' +
+        '<td>' + renderDailyPlanCell(s, idx) + '</td>' +
         '<td>' + esc(s.mat_ready_date || '—') + '</td>' +
         '<td>' + esc(s.open_date || '—') + '</td>' +
         '<td>' + esc(s.cut_date || '—') + '</td>' +
@@ -360,9 +467,10 @@
         '<td>' + cat2Html + '</td>' +
         '<td>' + descrHtml + '</td>' +
       '</tr>';
-    }).join('') || '<tr><td colspan="20" class="ctr">暂无匹配管段</td></tr>';
+    }).join('') || '<tr><td colspan="21" class="ctr">暂无匹配管段</td></tr>';
 
     tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
+    bindDailyPlanModalClicks(tbl, items);
 
     // 若从托盘下钻而来，在托盘筛选胶囊旁提供一键返回托盘聚合按钮
     const clrPal = $('pjClrPal');
@@ -479,17 +587,66 @@
 
   function ensureStageOptions() {
     const sel = $('pjSpStage');
-    if (!sel || sel.dataset.unOptsAdded === '1') return;
-    sel.dataset.unOptsAdded = '1';
-    const grp = document.createElement('optgroup');
-    grp.label = '按未完成工序筛选';
-    UN_STAGES.forEach(st => {
-      const opt = document.createElement('option');
-      opt.value = st.key;
-      opt.textContent = st.label;
-      grp.appendChild(opt);
-    });
-    sel.appendChild(grp);
+    if (sel && sel.dataset.unOptsAdded !== '1') {
+      sel.dataset.unOptsAdded = '1';
+      const grp = document.createElement('optgroup');
+      grp.label = '按未完成工序筛选';
+      UN_STAGES.forEach(st => {
+        const opt = document.createElement('option');
+        opt.value = st.key;
+        opt.textContent = st.label;
+        grp.appendChild(opt);
+      });
+      sel.appendChild(grp);
+    }
+    const excl = $('pjSpExcl');
+    if (excl && !$('pjSpDailyPlan')) {
+      const dpSel = document.createElement('select');
+      dpSel.id = 'pjSpDailyPlan';
+      dpSel.className = 'pj-select';
+      dpSel.title = '按日计划落实状态筛选';
+      dpSel.innerHTML =
+        '<option value="">日计划：全部</option>' +
+        '<option value="none">未排日计划</option>' +
+        '<option value="overdue">日计划已逾期</option>' +
+        '<option value="planned">日计划进行中</option>' +
+        '<option value="done">日计划已落实</option>' +
+        '<option value="has">已排日计划(全部)</option>';
+      dpSel.value = dailyPlanFilter;
+      dpSel.addEventListener('change', () => {
+        dailyPlanFilter = dpSel.value || '';
+        const modeSpoolBtn = document.querySelector('#project-view-spools [data-sp-mode="spool"]');
+        if (dailyPlanFilter && modeSpoolBtn && !modeSpoolBtn.classList.contains('active')) {
+          modeSpoolBtn.click();
+          return;
+        }
+        excl.dispatchEvent(new Event('change'));
+      });
+      excl.insertAdjacentElement('afterend', dpSel);
+    }
+    const expBtn = $('pjSpExport');
+    if (expBtn && !expBtn.dataset.dpExportBound) {
+      expBtn.dataset.dpExportBound = '1';
+      expBtn.addEventListener('click', e => {
+        if (!dailyPlanFilter) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const proj = currentProjectNo();
+        if (!proj) return;
+        const qs = new URLSearchParams({
+          project: proj,
+          area1: ($('pjSpArea1') && $('pjSpArea1').value) || '',
+          stage: ($('pjSpStage') && $('pjSpStage').value) || '',
+          team: ($('pjSpTeam') && $('pjSpTeam').value) || '',
+          material: ($('pjSpMat') && $('pjSpMat').value) || '',
+          dn_band: ($('pjSpDn') && $('pjSpDn').value) || '',
+          excluded: ($('pjSpExcl') && $('pjSpExcl').value) || '0',
+          q: ($('pjSpSearch') && $('pjSpSearch').value) || '',
+          daily_plan: dailyPlanFilter,
+        });
+        window.location.href = '/api/project/spools/export?' + qs.toString();
+      }, true);
+    }
   }
 
   function ensureDefaultPalletMode() {
