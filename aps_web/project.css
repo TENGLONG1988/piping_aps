@@ -809,3 +809,68 @@
   background: var(--red);
   color: #fff;
 }
+
+/* ---------- 海工 / 外场 / 质检报告 / DCR 变更专项看板样式 ---------- */
+.pj-pbar-fill.qa {
+  background: linear-gradient(180deg, #06b6d4 0%, #0891b2 100%);
+}
+.pj-pbar-fill.field {
+  background: linear-gradient(180deg, #a855f7 0%, #7c3aed 100%);
+}
+.pj-bar-fill.purple { background: #7c3aed; }
+
+.pj-field-strip,
+.pj-dcr-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+@media (max-width: 900px) {
+  .pj-field-strip,
+  .pj-dcr-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.pj-mini-kpi {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.pj-mini-kpi .k { font-size: 11px; color: var(--ink-3); font-weight: 600; }
+.pj-mini-kpi .v { font-size: 18px; font-weight: 700; color: var(--ink); line-height: 1.2; }
+.pj-mini-kpi .sub { font-size: 11px; color: var(--ink-3); }
+.pj-mini-kpi.is-purple { border-left: 3px solid #7c3aed; }
+.pj-mini-kpi.is-green { border-left: 3px solid var(--green); }
+.pj-mini-kpi.is-orange { border-left: 3px solid var(--orange); }
+.pj-mini-kpi.is-blue { border-left: 3px solid var(--blue); }
+
+.pj-qa-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 14px;
+}
+@media (max-width: 960px) {
+  .pj-qa-grid { grid-template-columns: 1fr; }
+}
+.pj-rev-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.pj-dcr-row {
+  display: grid;
+  grid-template-columns: 195px 1fr 130px;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 680px) {
+  .pj-dcr-row { grid-template-columns: 130px 1fr 95px; }
+}

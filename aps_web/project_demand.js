@@ -132,7 +132,68 @@
 
     const d = lastSpoolsData;
     const items = d.items || [];
+    const caps = d.capabilities || {};
+    const isBlockMode = !!(d.group_by_block || (d.mode === 'pallet' && caps.has_pallet === false));
+    const isOffshoreSpool = d.mode !== 'pallet' && caps.has_pallet === false && (caps.has_field_data || caps.has_inch_dia);
     tbl.dataset.demandEnhanced = '1';
+
+    const palTabBtn = document.querySelector('#project-view-spools [data-sp-mode="pallet"]');
+    if (palTabBtn) {
+      palTabBtn.textContent = (caps.has_pallet === false || d.group_by_block) ? '分段聚合' : '托盘聚合';
+    }
+
+    if (d.mode === 'pallet' && isBlockMode) {
+      const renderBlkUn = (blk, stKey, cnt, label) => {
+        const n = Number(cnt || 0);
+        if (stKey === 'un_handover' && n === 0) return '<td class="num"><span class="pj-pill ok">齐套</span></td>';
+        if (n <= 0) return '<td class="num"><span class="pj-un-zero">0</span></td>';
+        const extraCls = stKey === 'un_handover' ? ' handover' : ((stKey === 'un_fit' || stKey === 'un_weld' || stKey === 'un_release') ? ' urgent' : '');
+        return '<td class="num"><button type="button" class="pj-un-btn' + extraCls + '" data-un-blk="' + esc(blk) + '" data-un-stage="' + esc(stKey) + '" title="点击查看分段 ' + esc(blk) + ' 「' + esc(label) + '」的 ' + n + ' 根管段">' + n + '</button></td>';
+      };
+      const thead = '<thead><tr>' +
+        '<th>分段号</th><th>所属区域</th><th class="num">总根数</th><th class="num">总寸径</th><th class="num">总重(t)</th>' +
+        '<th class="num" title="累计未下料（点击下钻）">未下料</th>' +
+        '<th class="num" title="累计未组对（点击下钻）">未组对</th>' +
+        '<th class="num" title="累计未焊接（点击下钻）">未焊接</th>' +
+        '<th class="num" title="累计未放行（点击下钻）">未放行</th>' +
+        '<th class="num" title="累计未交接（点击下钻）">未交接</th>' +
+        '<th class="num">已吊装</th><th class="num">已安装</th><th class="num">交接齐套率</th>' +
+      '</tr></thead>';
+      const tbodyRows = items.map(b => {
+        const blk = b.block || b.block_raw || '';
+        const hasUn = Number(b.un_handover || 0) > 0;
+        return '<tr>' +
+          '<td><a href="javascript:void(0)" class="pj-pal-link" data-un-blk="' + esc(blk) + '" data-un-stage="' + (hasUn ? 'un_handover' : 'all') + '" title="点击查看分段 ' + esc(blk) + ' 管段明细">' + esc(blk) + '</a></td>' +
+          '<td>' + esc(b.area1) + '</td>' +
+          '<td class="num"><button type="button" class="pj-un-btn" style="color:var(--ink)" data-un-blk="' + esc(blk) + '" data-un-stage="all">' + b.total + '</button></td>' +
+          '<td class="num">' + fmt(b.total_inch, 1) + '</td>' +
+          '<td class="num">' + fmt(b.wt_t, 2) + '</td>' +
+          renderBlkUn(blk, 'un_cut', b.un_cut, '未下料') +
+          renderBlkUn(blk, 'un_fit', b.un_fit, '未组对') +
+          renderBlkUn(blk, 'un_weld', b.un_weld, '未焊接') +
+          renderBlkUn(blk, 'un_release', b.un_release, '未放行') +
+          renderBlkUn(blk, 'un_handover', b.un_handover, '未交接') +
+          '<td class="num"><button type="button" class="pj-un-btn" style="color:#7c3aed" data-un-blk="' + esc(blk) + '" data-un-stage="hoist">' + fmt(b.hoist, 0) + ' (' + fmt(b.hoist_pct, 0) + '%)</button></td>' +
+          '<td class="num"><button type="button" class="pj-un-btn" style="color:var(--green)" data-un-blk="' + esc(blk) + '" data-un-stage="install_done">' + fmt(b.install_done, 0) + ' (' + fmt(b.install_pct, 0) + '%)</button></td>' +
+          '<td class="num"><b>' + fmt(b.handover_pct, 1) + '%</b></td>' +
+        '</tr>';
+      }).join('') || '<tr><td colspan="13" class="ctr">暂无分段数据</td></tr>';
+      tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
+      tbl.querySelectorAll('[data-un-blk]').forEach(el => {
+        el.addEventListener('click', e => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
+            window.PROJECT.drillToSpools({
+              mode: 'spool',
+              block: el.dataset.unBlk,
+              stage: el.dataset.unStage || 'un_handover',
+            });
+          }
+        });
+      });
+      return;
+    }
 
     if (d.mode === 'pallet') {
       const thead = '<thead><tr>' +
@@ -184,6 +245,70 @@
           }
         });
       });
+      return;
+    }
+
+    if (isOffshoreSpool) {
+      const thead = '<thead><tr>' +
+        '<th>管段号</th><th>区域/分段</th><th>内场班组</th><th>材质 · 寸径(DN)</th><th class="num">重量(kg)</th>' +
+        '<th>当前阶段</th><th class="num">滞留(天)</th>' +
+        '<th>下料</th><th>组对</th><th>焊接</th><th>试压 / 报告</th><th>放行 / 报告</th><th>交接集配</th>' +
+        '<th>吊装日期</th><th>安装班组</th><th>安装完成</th><th>变更单 / 版本</th><th>现场异常</th>' +
+      '</tr></thead>';
+      const tbodyRows = items.map(s => {
+        const dwellHtml = s.dwell_days != null
+          ? '<span class="pj-pill ' + (s.dwell_days > 14 ? 'bad' : (s.dwell_days > 7 ? 'warn' : 'muted')) + '">' + s.dwell_days + '天</span>'
+          : '—';
+        const hasExc = !!(s.exc_cat1 || s.exc_cat2 || s.exc_descr);
+        const excHtml = hasExc
+          ? '<span class="pj-pill warn" title="' + esc(s.exc_tooltip || '') + '">' + esc(s.exc_cat1 || '异常') + '</span>'
+          : '<span style="color:var(--ink-4)">—</span>';
+        const testCell = s.test_date
+          ? (esc(s.test_date) + (s.test_report ? ('<div class="pj-struct-sub" title="试压报告：' + esc(s.test_report) + (s.test_pressure_actual ? ' / 压力 ' + esc(s.test_pressure_actual) : '') + '">' + esc(s.test_report.slice(-14)) + '</div>') : ''))
+          : '—';
+        const relCell = s.release_date
+          ? (esc(s.release_date) + (s.release_report ? ('<div class="pj-struct-sub" title="放行报告：' + esc(s.release_report) + '">' + esc(s.release_report.slice(-14)) + '</div>') : ''))
+          : '—';
+        const dcrCell = (s.dcr_no || (s.revision && s.revision !== '00'))
+          ? ((s.dcr_no ? ('<span class="pj-pill warn" title="' + esc(s.dcr_no) + '">' + esc(s.dcr_no.slice(-12)) + '</span>') : '') + (s.revision ? (' <span class="pj-struct-sub">v' + esc(s.revision) + '</span>') : ''))
+          : '<span style="color:var(--ink-4)">' + esc(s.revision ? ('v' + s.revision) : '—') + '</span>';
+        return '<tr>' +
+          '<td><b>' + esc(s.spool_no) + '</b>' + (s.is_excluded ? ' <span class="pj-pill muted">' + esc(s.exclude_reason) + '</span>' : '') + '</td>' +
+          '<td>' + esc(s.area1) + '/' + esc(s.block) + '</td>' +
+          '<td>' + esc(s.assigned_team) + '</td>' +
+          '<td>' + esc(s.material) + ' · <b>' + fmt(s.inch_dia, 2) + '"</b> <span style="color:var(--ink-4)">(DN' + fmt(s.dn_mm, 0) + ')</span></td>' +
+          '<td class="num">' + fmt(s.weight_kg, 1) + '</td>' +
+          '<td><span class="pj-pill ' + (s.current_stage === 'handover' ? 'ok' : (s.current_stage === 'not_started' ? 'muted' : 'blue')) + '">' + esc(s.stage_label) + '</span></td>' +
+          '<td class="num">' + dwellHtml + '</td>' +
+          '<td>' + esc(s.cut_date || '—') + '</td>' +
+          '<td>' + esc(s.fit_date || '—') + '</td>' +
+          '<td>' + esc(s.weld_date || '—') + '</td>' +
+          '<td>' + testCell + '</td>' +
+          '<td>' + relCell + '</td>' +
+          '<td>' + esc(s.handover_date || '—') + '</td>' +
+          '<td>' + (s.hoist_date ? ('<span style="color:#7c3aed;font-weight:600">' + esc(s.hoist_date) + '</span>') : '—') + '</td>' +
+          '<td>' + esc(s.install_team || '—') + '</td>' +
+          '<td>' + (s.install_done_date ? ('<span style="color:var(--green);font-weight:600">' + esc(s.install_done_date) + '</span>') : '—') + '</td>' +
+          '<td>' + dcrCell + '</td>' +
+          '<td>' + excHtml + '</td>' +
+        '</tr>';
+      }).join('') || '<tr><td colspan="18" class="ctr">暂无匹配管段</td></tr>';
+      tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
+      const clrBlk = $('pjClrBlk');
+      if (clrBlk && clrBlk.parentElement && !$('pjBackToPallet')) {
+        const backBtn = document.createElement('button');
+        backBtn.type = 'button';
+        backBtn.id = 'pjBackToPallet';
+        backBtn.className = 'btn';
+        backBtn.style.cssText = 'margin-left:8px;margin-bottom:8px;height:26px;padding:0 10px;font-size:12px';
+        backBtn.textContent = '← 返回分段聚合';
+        backBtn.addEventListener('click', () => {
+          if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
+            window.PROJECT.drillToSpools({ mode: 'pallet' });
+          }
+        });
+        clrBlk.parentElement.insertAdjacentElement('afterend', backBtn);
+      }
       return;
     }
 
