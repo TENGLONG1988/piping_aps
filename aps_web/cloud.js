@@ -202,3 +202,13 @@ function addEventCloud(type, text) {
   sc.src = 'energy.js';
   document.head.appendChild(sc);
 })();
+
+/* 管段台账下钻精准筛选补丁按需挂载（project_drill_fix.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsProjectDrillFixJs')) return;
+  var sc = document.createElement('script');
+  sc.id = 'apsProjectDrillFixJs';
+  sc.defer = true;
+  sc.src = 'project_drill_fix.js';
+  document.head.appendChild(sc);
+})();
