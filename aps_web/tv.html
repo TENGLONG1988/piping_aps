@@ -90,6 +90,24 @@
     <a class="tv-btn" href="/">返回</a>
   </div>
 
+  <script>
+    (function () {
+      var tok = new URLSearchParams(location.search).get('tv_token') || '';
+      if (!tok || typeof window.fetch !== 'function') return;
+      var raw = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        var url = typeof input === 'string' ? input : (input && input.url) || '';
+        if (url.indexOf('/api/') !== -1) {
+          var opt = Object.assign({}, init || {});
+          var h = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
+          h.set('X-TV-Token', tok);
+          opt.headers = h;
+          return input instanceof Request ? raw(new Request(input, opt)) : raw(input, opt);
+        }
+        return raw(input, init);
+      };
+    })();
+  </script>
   <script defer src="tv.js"></script>
 </body>
 </html>
