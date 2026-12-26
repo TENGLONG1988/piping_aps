@@ -28,6 +28,9 @@
   let lastReqSeq = 0;
   let defaultedPallet = false;
   let dailyPlanFilter = '';
+  let pendingRestorePage = 0;
+  let pendingRestoreScrollY = null;
+  let skipDrillPush = false;
 
   function canDemandImport() {
     return typeof EXC !== 'undefined' && !!(EXC.perm && EXC.perm('project_demand_import'));
@@ -87,11 +90,23 @@
   window.fetch = function (input, init) {
     let url = typeof input === 'string' ? input : (input && input.url) || '';
     let reqInput = input;
-    if (dailyPlanFilter && url.indexOf('/api/project/spools') !== -1 && url.indexOf('daily_plan=') === -1) {
-      const sep = url.indexOf('?') !== -1 ? '&' : '?';
-      const nextUrl = url + sep + 'daily_plan=' + encodeURIComponent(dailyPlanFilter);
-      url = nextUrl;
-      reqInput = typeof input === 'string' ? nextUrl : new Request(nextUrl, input);
+    if (url.indexOf('/api/project/spools') !== -1 && url.indexOf('/export') === -1) {
+      let nextUrl = url;
+      if (pendingRestorePage > 1) {
+        if (/[?&]page=\d+/.test(nextUrl)) {
+          nextUrl = nextUrl.replace(/([?&]page=)\d+/, '$1' + pendingRestorePage);
+        } else {
+          nextUrl += (nextUrl.indexOf('?') !== -1 ? '&' : '?') + 'page=' + pendingRestorePage;
+        }
+        pendingRestorePage = 0;
+      }
+      if (dailyPlanFilter && nextUrl.indexOf('daily_plan=') === -1) {
+        nextUrl += (nextUrl.indexOf('?') !== -1 ? '&' : '?') + 'daily_plan=' + encodeURIComponent(dailyPlanFilter);
+      }
+      if (nextUrl !== url) {
+        url = nextUrl;
+        reqInput = typeof input === 'string' ? nextUrl : new Request(nextUrl, input);
+      }
     }
     const p = rawFetch(reqInput, init);
     if (url.indexOf('/api/project/spools') !== -1 && url.indexOf('/export') === -1) {
@@ -102,6 +117,11 @@
             const d = await res.clone().json();
             if (seq >= lastReqSeq && d && d.ok !== false && Array.isArray(d.items)) {
               lastSpoolsData = d;
+              if (pendingRestoreScrollY != null && window.APS_DRILL && window.APS_DRILL.restoreScroll) {
+                const targetY = pendingRestoreScrollY;
+                pendingRestoreScrollY = null;
+                setTimeout(() => window.APS_DRILL.restoreScroll(targetY), 60);
+              }
             }
           } catch (_) {}
         }
@@ -221,6 +241,79 @@
     dailyPlanFilter = val || '';
     const sel = $('pjSpDailyPlan');
     if (sel) sel.value = dailyPlanFilter;
+  }
+
+  function currentProjectSubView() {
+    const v = document.querySelector('#app-project .view.active');
+    return v ? v.id.replace(/^project-view-/, '') : 'overview';
+  }
+
+  function captureProjectSnapshot() {
+    const subView = currentProjectSubView();
+    const scrollY = Math.max(0, Math.round(window.scrollY || document.documentElement.scrollTop || 0));
+    const snap = {
+      subView,
+      scrollY,
+      dailyPlanFilter,
+    };
+    const VIEW_LABELS = {
+      overview: '项目总览',
+      profile: '项目画像',
+      anomalies: '数据异常',
+      spools: '管段台账',
+      batches: '导入记录',
+    };
+    let label = VIEW_LABELS[subView] || '项目看板';
+    if (subView === 'spools') {
+      const activeModeBtn = document.querySelector('#project-view-spools [data-sp-mode].active');
+      const mode = (activeModeBtn && activeModeBtn.dataset.spMode) || (lastSpoolsData && lastSpoolsData.mode) || 'spool';
+      const isBlk = !!(lastSpoolsData && (lastSpoolsData.group_by_block || (lastSpoolsData.capabilities && lastSpoolsData.capabilities.has_pallet === false)));
+      label = mode === 'pallet' ? (isBlk ? '分段聚合' : '托盘聚合') : '管段明细';
+      snap.spoolsOpts = {
+        mode,
+        area1: ($('pjSpArea1') && $('pjSpArea1').value) || 'all',
+        stage: ($('pjSpStage') && $('pjSpStage').value) || 'all',
+        team: ($('pjSpTeam') && $('pjSpTeam').value) || 'all',
+        material: ($('pjSpMat') && $('pjSpMat').value) || 'all',
+        dn_band: ($('pjSpDn') && $('pjSpDn').value) || 'all',
+        wip_overdue: ($('pjSpWipOver') && $('pjSpWipOver').value) || '',
+        excluded: ($('pjSpExcl') && $('pjSpExcl').value) || '0',
+        q: ($('pjSpSearch') && $('pjSpSearch').value) || '',
+        pallet: '',
+        block: '',
+      };
+      snap.page = (lastSpoolsData && Number(lastSpoolsData.page)) || 1;
+    }
+    snap.label = label;
+    return snap;
+  }
+
+  function restoreProjectSnapshot(snap) {
+    if (!snap) return;
+    setDailyPlanFilter(snap.dailyPlanFilter || '');
+    if (snap.subView === 'spools' && snap.spoolsOpts && window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
+      pendingRestorePage = snap.page > 1 ? snap.page : 0;
+      pendingRestoreScrollY = snap.scrollY;
+      window.PROJECT.drillToSpools(snap.spoolsOpts);
+    } else if (window.PROJECT && typeof window.PROJECT.switchView === 'function') {
+      window.PROJECT.switchView(snap.subView || 'overview');
+    }
+  }
+
+  function handleBackToPallet() {
+    if (window.APS_DRILL && typeof window.APS_DRILL.depth === 'function' && window.APS_DRILL.depth() > 0) {
+      window.APS_DRILL.back();
+      return;
+    }
+    setDailyPlanFilter('');
+    if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
+      skipDrillPush = true;
+      try {
+        window.PROJECT.drillToSpools({ mode: 'pallet' });
+      } finally {
+        skipDrillPush = false;
+      }
+    }
   }
 
   function enhanceSpoolsTable() {
@@ -408,11 +501,7 @@
         backBtn.className = 'btn';
         backBtn.style.cssText = 'margin-left:8px;margin-bottom:8px;height:26px;padding:0 10px;font-size:12px';
         backBtn.textContent = '← 返回分段聚合';
-        backBtn.addEventListener('click', () => {
-          if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
-            window.PROJECT.drillToSpools({ mode: 'pallet' });
-          }
-        });
+        backBtn.addEventListener('click', handleBackToPallet);
         clrBlk.parentElement.insertAdjacentElement('afterend', backBtn);
       }
       return;
@@ -481,11 +570,7 @@
       backBtn.className = 'btn';
       backBtn.style.cssText = 'margin-left:8px;margin-bottom:8px;height:26px;padding:0 10px;font-size:12px';
       backBtn.textContent = '← 返回托盘聚合';
-      backBtn.addEventListener('click', () => {
-        if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
-          window.PROJECT.drillToSpools({ mode: 'pallet' });
-        }
-      });
+      backBtn.addEventListener('click', handleBackToPallet);
       clrPal.parentElement.insertAdjacentElement('afterend', backBtn);
     }
   }
@@ -687,6 +772,25 @@
       const mo = new MutationObserver(() => enhanceSpoolsTable());
       mo.observe(wrap, { childList: true });
       enhanceSpoolsTable();
+    }
+
+    if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function' && !window.PROJECT._demandDrillWrapped) {
+      window.PROJECT._demandDrillWrapped = true;
+      const origDrill = window.PROJECT.drillToSpools;
+      window.PROJECT.drillToSpools = function (opts) {
+        const restoring = !!(window.APS_DRILL && typeof window.APS_DRILL.isRestoring === 'function' && window.APS_DRILL.isRestoring());
+        if (!restoring && !skipDrillPush && window.APS_DRILL && typeof window.APS_DRILL.push === 'function') {
+          const snap = captureProjectSnapshot();
+          window.APS_DRILL.push({
+            page: 'project',
+            subView: snap.subView,
+            scrollY: snap.scrollY,
+            label: snap.label,
+            restore: () => restoreProjectSnapshot(snap),
+          });
+        }
+        return origDrill(opts || {});
+      };
     }
 
     if (window.PROJECT && typeof window.PROJECT.applyPerm === 'function' && !window.PROJECT._demandPermWrapped) {

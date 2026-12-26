@@ -544,12 +544,15 @@ window.UI_PRO = (function () {
   }
 
 
-  /* ---------- 5. Global Drill-Back Stack (Top-Right Prominent Back Button + Scroll Restore) ---------- */
+  /* ---------- 5. Global Drill-Back Stack (Top-Right Prominent Back Button + Scroll & State Restore) ---------- */
   function initDrillBack() {
     const stack = [];
     let pending = null;
     let restoring = false;
     let restoreTimers = [];
+    let lastExplicitPushTs = 0;
+    const observedEls = new WeakSet();
+    let viewObs = null;
 
     function cancelRestoreTimers() {
       while (restoreTimers.length) clearTimeout(restoreTimers.pop());
@@ -658,6 +661,14 @@ window.UI_PRO = (function () {
         const v = document.querySelector('#app-cutting .view.active');
         return v ? v.id.replace(/^view-/, '') : 'dashboard';
       }
+      if (page === 'project') {
+        const v = document.querySelector('#app-project .view.active');
+        return v ? v.id.replace(/^project-view-/, '') : 'overview';
+      }
+      if (page === 'energy') {
+        const v = document.querySelector('#app-energy .view.active');
+        return v ? v.id.replace(/^energy-view-/, '') : 'overview';
+      }
       return '';
     }
 
@@ -674,6 +685,12 @@ window.UI_PRO = (function () {
       if (page === 'cutting') {
         return ({ dashboard: '下料看板', import: '原始表导入', output: '交付表输出', report: '工人报工', history: '历史记录', pipeline: '工序管道' })[subView] || '下料作业';
       }
+      if (page === 'project') {
+        return ({ overview: '项目总览', profile: '项目画像', anomalies: '数据异常', spools: '管段台账', batches: '导入记录' })[subView] || '项目看板';
+      }
+      if (page === 'energy') {
+        return ({ overview: '能源看板', detail: '能耗明细', meters: '表计台账' })[subView] || '能源管理';
+      }
       if (page === 'todo') return '我的待办';
       if (page === 'rules') return '系统设置';
       return '上级页面';
@@ -686,6 +703,15 @@ window.UI_PRO = (function () {
       return { page, subView, scrollY, label: labelFor(page, subView), ts: Date.now() };
     }
 
+    function bindDynamicObservers() {
+      if (!viewObs) return;
+      document.querySelectorAll('.app, .view, #homeTierSeg').forEach(el => {
+        if (observedEls.has(el)) return;
+        observedEls.add(el);
+        viewObs.observe(el, { attributes: true, attributeFilter: ['class'], subtree: el.id === 'homeTierSeg' });
+      });
+    }
+
     function syncBtn() {
       const btn = ensureBtn();
       if (!btn) return;
@@ -696,7 +722,7 @@ window.UI_PRO = (function () {
       const top = stack[stack.length - 1];
       const lbl = $id('drillBackLabel');
       const dep = $id('drillBackDepth');
-      if (lbl) lbl.textContent = '返回' + top.label;
+      if (lbl) lbl.textContent = '返回' + (top.label || labelFor(top.page, top.subView));
       if (dep) {
         if (stack.length > 1) {
           dep.textContent = stack.length + '层';
@@ -705,8 +731,33 @@ window.UI_PRO = (function () {
           dep.style.display = 'none';
         }
       }
-      btn.title = '返回「' + top.label + '」上次浏览位置 (Alt+←)';
+      btn.title = '返回「' + (top.label || labelFor(top.page, top.subView)) + '」上次浏览位置 (Alt+←)';
       btn.style.display = 'inline-flex';
+    }
+
+    function push(customEntry) {
+      if (restoring) return;
+      const base = captureState();
+      const e = customEntry || {};
+      const entry = {
+        page: e.page != null ? e.page : base.page,
+        subView: e.subView != null ? e.subView : base.subView,
+        scrollY: e.scrollY != null ? Math.max(0, Math.round(Number(e.scrollY) || 0)) : base.scrollY,
+        label: e.label || labelFor(e.page != null ? e.page : base.page, e.subView != null ? e.subView : base.subView),
+        restore: typeof e.restore === 'function' ? e.restore : null,
+        ts: Date.now(),
+      };
+      pending = null;
+      lastExplicitPushTs = entry.ts;
+      const prev = stack[stack.length - 1];
+      if (prev && prev.page === entry.page && prev.subView === entry.subView && prev.label === entry.label && (entry.ts - prev.ts) < 280) {
+        prev.scrollY = entry.scrollY;
+        if (entry.restore) prev.restore = entry.restore;
+      } else {
+        stack.push(entry);
+        if (stack.length > 12) stack.shift();
+      }
+      syncBtn();
     }
 
     function clear() {
@@ -721,6 +772,10 @@ window.UI_PRO = (function () {
 
     function checkTransition() {
       if (restoring || !pending) return;
+      if (Date.now() - lastExplicitPushTs < 400) {
+        pending = null;
+        return;
+      }
       if (Date.now() - pending.ts > 1600) {
         pending = null;
         return;
@@ -730,11 +785,11 @@ window.UI_PRO = (function () {
         const entry = pending;
         pending = null;
         const prev = stack[stack.length - 1];
-        if (prev && prev.page === entry.page && prev.subView === entry.subView && (entry.ts - prev.ts) < 300) {
+        if (prev && prev.page === entry.page && prev.subView === entry.subView && prev.label === entry.label && (entry.ts - prev.ts) < 300) {
           prev.scrollY = entry.scrollY;
         } else {
           stack.push(entry);
-          if (stack.length > 10) stack.shift();
+          if (stack.length > 12) stack.shift();
         }
         syncBtn();
         window.scrollTo({ top: 0, behavior: 'auto' });
@@ -744,10 +799,13 @@ window.UI_PRO = (function () {
     function restoreScroll(y) {
       cancelRestoreTimers();
       const targetY = Math.max(0, Number(y) || 0);
-      const apply = () => window.scrollTo({ top: targetY, behavior: 'auto' });
+      const apply = () => {
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+      };
       requestAnimationFrame(() => requestAnimationFrame(apply));
-      restoreTimers.push(setTimeout(apply, 140));
-      restoreTimers.push(setTimeout(apply, 380));
+      [120, 320, 650, 1100].forEach(ms => {
+        restoreTimers.push(setTimeout(apply, ms));
+      });
     }
 
     function back() {
@@ -776,12 +834,25 @@ window.UI_PRO = (function () {
           if (typeof window.switchView === 'function' && entry.subView) {
             window.switchView(entry.subView);
           }
+        } else if (entry.page === 'project') {
+          if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('project');
+          if (!entry.restore && window.PROJECT && typeof window.PROJECT.switchView === 'function' && entry.subView) {
+            window.PROJECT.switchView(entry.subView);
+          }
+        } else if (entry.page === 'energy') {
+          if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('energy');
+          if (!entry.restore && window.ENERGY && typeof window.ENERGY.switchView === 'function' && entry.subView) {
+            window.ENERGY.switchView(entry.subView);
+          }
         } else if (window.EXC && window.EXC.switchPage) {
           window.EXC.switchPage(entry.page);
         }
+        if (entry.restore) {
+          entry.restore(entry);
+        }
         restoreScroll(entry.scrollY);
       } finally {
-        restoring = false;
+        setTimeout(() => { restoring = false; }, 0);
         syncBtn();
       }
       return true;
@@ -794,14 +865,19 @@ window.UI_PRO = (function () {
       if (restoring) return;
       const t = e.target;
       if (!t || !t.closest) return;
-      if (t.closest('#drillBackBtn')) return;
+      if (t.closest('#drillBackBtn, #pjBackToPallet')) return;
       if (t.closest('.tree-l1, .nav-item, .home-tier-btn, .cmdk-item')) {
         clear();
         return;
       }
+      // 忽略输入框、弹窗、表头筛选、分页等非下钻点击，避免误压栈
+      if (t.closest('input, select, textarea, .modal-mask, .exc-mask, #utblFltPanel, .exc-flt-panel, .pj-pager')) {
+        return;
+      }
+      bindDynamicObservers();
       pending = captureState();
       Promise.resolve().then(checkTransition);
-      setTimeout(checkTransition, 60);
+      setTimeout(checkTransition, 80);
     }, true);
 
     window.addEventListener('keydown', (e) => {
@@ -818,15 +894,20 @@ window.UI_PRO = (function () {
     });
 
     if (typeof MutationObserver !== 'undefined') {
-      const obs = new MutationObserver(() => {
+      viewObs = new MutationObserver(() => {
         if (pending && !restoring) checkTransition();
       });
-      document.querySelectorAll('.app, .view, #homeTierSeg').forEach(el => {
-        obs.observe(el, { attributes: true, attributeFilter: ['class'], subtree: el.id === 'homeTierSeg' });
-      });
+      bindDynamicObservers();
     }
 
-    window.APS_DRILL = { back, clear, depth: () => stack.length };
+    window.APS_DRILL = {
+      push,
+      back,
+      clear,
+      restoreScroll,
+      depth: () => stack.length,
+      isRestoring: () => restoring,
+    };
   }
 
 
