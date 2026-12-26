@@ -696,11 +696,115 @@ window.UI_PRO = (function () {
       return '上级页面';
     }
 
+    function captureExcState() {
+      const qEl = $id('excQ');
+      const cEl = $id('excFilterCat1');
+      const sEl = $id('excFilterSolver');
+      const dEl = document.querySelector('#excRangeTabs .seg-tab.active');
+      return {
+        q: qEl ? qEl.value : '',
+        cat1: cEl ? cEl.value : '',
+        solver: sEl ? sEl.value : '',
+        days: dEl ? (dEl.dataset.days || '') : '',
+      };
+    }
+
+    function restoreExcState(st, subView) {
+      if (!st) return;
+      if (window.EXC && typeof window.EXC.switchExcView === 'function' && subView) {
+        window.EXC.switchExcView(subView);
+      }
+      const cEl = $id('excFilterCat1');
+      if (cEl && st.cat1 !== undefined && cEl.value !== st.cat1) {
+        cEl.value = st.cat1;
+        cEl.dispatchEvent(new Event('change'));
+      }
+      const sEl = $id('excFilterSolver');
+      if (sEl && st.solver !== undefined && sEl.value !== st.solver) {
+        sEl.value = st.solver;
+        sEl.dispatchEvent(new Event('change'));
+      }
+      if (st.days) {
+        const tab = document.querySelector('#excRangeTabs .seg-tab[data-days="' + CSS.escape(String(st.days)) + '"]');
+        if (tab && !tab.classList.contains('active')) tab.click();
+      }
+      const qEl = $id('excQ');
+      if (qEl && st.q !== undefined && qEl.value !== st.q) {
+        qEl.value = st.q;
+        qEl.dispatchEvent(new Event('input'));
+      }
+    }
+
+    function capturePlanState() {
+      const dEl = document.querySelector('#planRangeTabs .seg-tab.active');
+      const pcEl = $id('planPrioCycle');
+      const wqEl = $id('planWeeklyQ');
+      const wcEl = $id('planWeeklyCycle');
+      const woEl = $id('planWeeklyOwner');
+      const wpEl = $id('planWeeklyPriority');
+      const wsEl = document.querySelector('#planWeeklyStatusPills .gantt-pill.active');
+      return {
+        days: dEl ? (dEl.dataset.days || '') : '',
+        prioCycle: pcEl ? pcEl.value : '',
+        weeklyQ: wqEl ? wqEl.value : '',
+        weeklyCycle: wcEl ? wcEl.value : '',
+        weeklyOwner: woEl ? woEl.value : '',
+        weeklyPriority: wpEl ? wpEl.value : '',
+        weeklyStatus: wsEl ? (wsEl.dataset.wpill || '') : '',
+      };
+    }
+
+    function restorePlanState(st, subView) {
+      if (!st) return;
+      if (window.PLAN && typeof window.PLAN.switchView === 'function' && subView) {
+        window.PLAN.switchView(subView);
+      }
+      if (subView === 'board') {
+        if (st.days) {
+          const tab = document.querySelector('#planRangeTabs .seg-tab[data-days="' + CSS.escape(String(st.days)) + '"]');
+          if (tab && !tab.classList.contains('active')) tab.click();
+        }
+        const pcEl = $id('planPrioCycle');
+        if (pcEl && st.prioCycle !== undefined && pcEl.value !== st.prioCycle) {
+          pcEl.value = st.prioCycle;
+          pcEl.dispatchEvent(new Event('change'));
+        }
+      } else if (subView === 'weekly') {
+        const wcEl = $id('planWeeklyCycle');
+        if (wcEl && st.weeklyCycle !== undefined && wcEl.value !== st.weeklyCycle) {
+          wcEl.value = st.weeklyCycle;
+          wcEl.dispatchEvent(new Event('change'));
+        }
+        const woEl = $id('planWeeklyOwner');
+        if (woEl && st.weeklyOwner !== undefined && woEl.value !== st.weeklyOwner) {
+          woEl.value = st.weeklyOwner;
+          woEl.dispatchEvent(new Event('change'));
+        }
+        const wpEl = $id('planWeeklyPriority');
+        if (wpEl && st.weeklyPriority !== undefined && wpEl.value !== st.weeklyPriority) {
+          wpEl.value = st.weeklyPriority;
+          wpEl.dispatchEvent(new Event('change'));
+        }
+        if (st.weeklyStatus) {
+          const pBtn = document.querySelector('#planWeeklyStatusPills .gantt-pill[data-wpill="' + CSS.escape(String(st.weeklyStatus)) + '"]');
+          if (pBtn && !pBtn.classList.contains('active')) pBtn.click();
+        }
+        const wqEl = $id('planWeeklyQ');
+        if (wqEl && st.weeklyQ !== undefined && wqEl.value !== st.weeklyQ) {
+          wqEl.value = st.weeklyQ;
+          wqEl.dispatchEvent(new Event('input'));
+        }
+      }
+    }
+
     function captureState() {
       const page = currentPage();
       const subView = currentSubView(page);
       const scrollY = Math.max(0, Math.round(window.scrollY || document.documentElement.scrollTop || 0));
-      return { page, subView, scrollY, label: labelFor(page, subView), ts: Date.now() };
+      const snap = { page, subView, scrollY, label: labelFor(page, subView), ts: Date.now() };
+      if (page === 'exception') snap.excState = captureExcState();
+      else if (page === 'plan') snap.planState = capturePlanState();
+      return snap;
     }
 
     function bindDynamicObservers() {
@@ -744,6 +848,8 @@ window.UI_PRO = (function () {
         subView: e.subView != null ? e.subView : base.subView,
         scrollY: e.scrollY != null ? Math.max(0, Math.round(Number(e.scrollY) || 0)) : base.scrollY,
         label: e.label || labelFor(e.page != null ? e.page : base.page, e.subView != null ? e.subView : base.subView),
+        excState: e.excState || base.excState || null,
+        planState: e.planState || base.planState || null,
         restore: typeof e.restore === 'function' ? e.restore : null,
         ts: Date.now(),
       };
@@ -821,12 +927,16 @@ window.UI_PRO = (function () {
           }
         } else if (entry.page === 'plan') {
           if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('plan');
-          if (!entry.restore && window.PLAN && typeof window.PLAN.switchView === 'function' && entry.subView) {
+          if (!entry.restore && entry.planState) {
+            restorePlanState(entry.planState, entry.subView);
+          } else if (!entry.restore && window.PLAN && typeof window.PLAN.switchView === 'function' && entry.subView) {
             window.PLAN.switchView(entry.subView);
           }
         } else if (entry.page === 'exception') {
           if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('exception');
-          if (!entry.restore && window.EXC && typeof window.EXC.switchExcView === 'function' && entry.subView) {
+          if (!entry.restore && entry.excState) {
+            restoreExcState(entry.excState, entry.subView);
+          } else if (!entry.restore && window.EXC && typeof window.EXC.switchExcView === 'function' && entry.subView) {
             window.EXC.switchExcView(entry.subView);
           }
         } else if (entry.page === 'cutting') {
@@ -898,6 +1008,35 @@ window.UI_PRO = (function () {
         if (pending && !restoring) checkTransition();
       });
       bindDynamicObservers();
+    }
+
+    function wrapProgrammaticDrills() {
+      if (window.EXC && !window.EXC.__drillWrapped) {
+        window.EXC.__drillWrapped = true;
+        ['jumpToPipe', 'jumpToFilter'].forEach(fn => {
+          const orig = window.EXC[fn];
+          if (typeof orig === 'function') {
+            window.EXC[fn] = function () {
+              if (!restoring) push(captureState());
+              return orig.apply(this, arguments);
+            };
+          }
+        });
+      }
+      if (window.PLAN && !window.PLAN.__drillWrapped) {
+        window.PLAN.__drillWrapped = true;
+        const origWeekly = window.PLAN.openWeekly;
+        if (typeof origWeekly === 'function') {
+          window.PLAN.openWeekly = function () {
+            if (!restoring) push(captureState());
+            return origWeekly.apply(this, arguments);
+          };
+        }
+      }
+    }
+    wrapProgrammaticDrills();
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', wrapProgrammaticDrills);
     }
 
     window.APS_DRILL = {
