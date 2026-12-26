@@ -292,8 +292,10 @@
         if (el.textContent.indexOf('托盘齐套') !== -1) el.textContent = '分段齐套与“临门一脚”尾项督办';
       });
       wrap.querySelectorAll('[data-drill-pallet]').forEach(tr => {
+        if (tr.dataset.offBlockBound === '1') return;
         const blk = tr.dataset.drillPallet;
         const clone = tr.cloneNode(true);
+        clone.dataset.offBlockBound = '1';
         clone.addEventListener('click', () => drill({ block: blk, stage: 'unfinished' }));
         tr.replaceWith(clone);
       });
@@ -337,7 +339,7 @@
     const caps = d.capabilities || {};
     const s = d.summary || {};
 
-    if (caps.has_surface_data === false && (caps.has_field_data || caps.has_dcr_data)) {
+    if (caps.has_surface_data === false && (caps.has_field_data || caps.has_dcr_data) && !$('pjOffshoreProfPanel')) {
       const mkBars = (arr, col) => {
         if (!arr || !arr.length) return '<div style="font-size:var(--fs-xs);color:var(--ink-4);padding:8px 0">暂无数据</div>';
         return arr.map(x =>
@@ -417,11 +419,21 @@
       const el = $(id);
       if (el && !el._offObsBound) {
         el._offObsBound = true;
-        new MutationObserver(() => {
-          el.dataset.offshoreEnhanced = '0';
-          fn();
-        }).observe(el, { childList: true });
-        fn();
+        let busy = false;
+        const obs = new MutationObserver(() => {
+          if (busy) return;
+          busy = true;
+          try {
+            el.dataset.offshoreEnhanced = '0';
+            fn();
+          } finally {
+            obs.takeRecords();
+            busy = false;
+          }
+        });
+        obs.observe(el, { childList: true });
+        busy = true;
+        try { fn(); } finally { obs.takeRecords(); busy = false; }
       }
     };
     bindObs('pjOverviewBody', enhanceOverview);

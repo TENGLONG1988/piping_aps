@@ -1,0 +1,276 @@
+# -*- coding: utf-8 -*-
+"""全站速度、安全与稳定性加固模块（非侵入式挂载于 server/__main__.py）。
+
+1. 速度（项目看板 & F502HULL 重点优化）：
+   - 按 SQLite 数据库文件路径做一次性 init_project_db 幂等守护，消除每次 GET/POST 请求重复执行 DDL、24 条异常表 UPDATE 与 3 次写事务提交；
+   - 自动补建 5 条大表复合索引（block_no / material / working_stage / dcr_no / anomalies.assigned_team）；
+   - 将 _project_filter_options 的 4 次全表扫描合并为 1 次单遍扫描；
+   - 为 /api/project/projects、/api/project/anomalies、/api/project/spools、/api/project/batches 补齐 send_cached_json 内存预压缩缓存，写入接口自动 bump_data_ver() 失效；
+   - 为 /cloud.js 补齐内存缓存、ETag (304) 与 Gzip 压缩。
+2. 安全：
+   - 强化 _sec_headers：增加 Content-Security-Policy、Permissions-Policy、X-Permitted-Cross-Domain-Policies，HTTPS 下自动附加 HSTS；
+   - 兜底校验非法 Content-Length 返回 400 而非 500。
+3. 稳定性：
+   - 为 Handler 设置 socket 超时（timeout = 30s），防止慢连接/半开连接泄漏工作线程；
+   - 将 ThreadingHTTPServer.request_queue_size 提升至 128，消除高并发看板突发请求时的连接复位。
+"""
+import gzip
+import hashlib
+import os
+import threading
+from collections import Counter
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+
+from . import project as pj
+from . import project_offshore as pjo
+from . import project_demand as pjd
+
+_INIT_LOCK = threading.Lock()
+_INITED_DBS = set()
+_CLOUD_CACHE_LOCK = threading.Lock()
+_CLOUD_CACHE = {'sig': None, 'etag': '', 'raw': b'', 'gz': b''}
+
+_EXTRA_INDEX_SQL = (
+    'CREATE INDEX IF NOT EXISTS idx_proj_spools_block ON project_spools(project_no, is_active, is_excluded, block_no)',
+    'CREATE INDEX IF NOT EXISTS idx_proj_spools_mat ON project_spools(project_no, is_active, is_excluded, material)',
+    'CREATE INDEX IF NOT EXISTS idx_proj_spools_ws ON project_spools(project_no, is_active, is_excluded, working_stage)',
+    'CREATE INDEX IF NOT EXISTS idx_proj_spools_dcr ON project_spools(project_no, is_active, is_excluded, dcr_no)',
+    'CREATE INDEX IF NOT EXISTS idx_proj_anom_team ON project_anomalies(project_no, is_active, status, assigned_team)',
+)
+
+
+def _sqlite_db_file(c):
+    try:
+        for row in c.execute('PRAGMA database_list').fetchall():
+            if row[1] == 'main':
+                return os.path.abspath(row[2]) if row[2] else ''
+    except Exception:
+        pass
+    return ''
+
+
+def _fast_filter_options(c, project_no):
+    team_set = set()
+    mat_cnt = Counter()
+    stg_cnt = Counter()
+    area_cnt = Counter()
+    for tm, mat, stg, a1 in c.execute(
+        'SELECT assigned_team, material, working_stage, area1 '
+        'FROM project_spools WHERE project_no=? AND is_active=1 AND is_excluded=0',
+        (project_no,),
+    ):
+        if tm:
+            team_set.add(tm)
+        if mat:
+            mat_cnt[mat] += 1
+        if stg:
+            stg_cnt[stg] += 1
+        if a1:
+            area_cnt[a1] += 1
+    return {
+        'teams': sorted(team_set),
+        'materials': [k for k, _ in mat_cnt.most_common()],
+        'working_stages': [k for k, _ in stg_cnt.most_common()],
+        'areas': [k for k, _ in area_cnt.most_common()],
+    }
+
+
+def _build_cloud_js_cached(cloud_js_path):
+    st = os.stat(cloud_js_path)
+    sig = (st.st_mtime_ns, st.st_size, len(getattr(pj, '_CLOUD_LOADER_SNIPPET', '')), len(getattr(pjd, '_DEMAND_CLOUD_LOADER_SNIPPET', '')))
+    with _CLOUD_CACHE_LOCK:
+        if _CLOUD_CACHE['sig'] == sig and _CLOUD_CACHE['raw']:
+            return _CLOUD_CACHE['etag'], _CLOUD_CACHE['raw'], _CLOUD_CACHE['gz']
+    raw_txt = cloud_js_path.read_text(encoding='utf-8')
+    if 'apsProjectCss' not in raw_txt:
+        raw_txt = raw_txt + '\n' + getattr(pj, '_CLOUD_LOADER_SNIPPET', '')
+    if 'apsProjectDemandJs' not in raw_txt:
+        raw_txt = raw_txt + '\n' + getattr(pjd, '_DEMAND_CLOUD_LOADER_SNIPPET', '')
+    raw_b = raw_txt.encode('utf-8')
+    gz_b = gzip.compress(raw_b, compresslevel=6) if len(raw_b) > 512 else b''
+    etag = '"%s"' % hashlib.md5(raw_b).hexdigest()[:16]
+    with _CLOUD_CACHE_LOCK:
+        _CLOUD_CACHE.update({'sig': sig, 'etag': etag, 'raw': raw_b, 'gz': gz_b})
+    return etag, raw_b, gz_b
+
+
+def install_routes(app_mod):
+    if getattr(app_mod, '_perf_hardening_installed', False):
+        return
+    app_mod._perf_hardening_installed = True
+
+    # 1. 一次性 init_project_db 守护 + 补齐复合索引
+    orig_init_project_db = pj.init_project_db
+
+    def _guarded_init_project_db(c):
+        db_file = _sqlite_db_file(c)
+        if db_file:
+            with _INIT_LOCK:
+                if db_file in _INITED_DBS:
+                    return
+        orig_init_project_db(c)
+        for sql in _EXTRA_INDEX_SQL:
+            try:
+                c.execute(sql)
+            except Exception:
+                pass
+        c.commit()
+        if db_file:
+            with _INIT_LOCK:
+                _INITED_DBS.add(db_file)
+
+    pj.init_project_db = _guarded_init_project_db
+
+    # 2. 单遍扫描筛选项（4 次扫描 → 1 次扫描）
+    pjo._project_filter_options = _fast_filter_options
+    pj._project_filter_options = _fast_filter_options
+
+    # 3. 稳定性：高并发监听队列 + Socket 超时防护
+    ThreadingHTTPServer.request_queue_size = max(128, getattr(ThreadingHTTPServer, 'request_queue_size', 5))
+    Handler = app_mod.Handler
+    Handler.timeout = 30
+
+    # 4. 安全：强化安全响应头（CSP / Permissions-Policy / HSTS）
+    orig_sec_headers = Handler._sec_headers
+
+    def _hardened_sec_headers(self):
+        orig_sec_headers(self)
+        self.send_header('Permissions-Policy', 'geolocation=(), microphone=(), camera=()')
+        self.send_header('X-Permitted-Cross-Domain-Policies', 'none')
+        self.send_header(
+            'Content-Security-Policy',
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
+        if self._is_https():
+            self.send_header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+
+    Handler._sec_headers = _hardened_sec_headers
+
+    # 5. 稳定性：安全解析 Content-Length（畸形头返回 400）
+    orig_body_json = Handler.body_json
+
+    def _safe_body_json(self):
+        raw_cl = self.headers.get('Content-Length')
+        if raw_cl is not None and raw_cl.strip():
+            try:
+                int(raw_cl)
+            except (TypeError, ValueError):
+                raise ValueError('非法的 Content-Length')
+        return orig_body_json(self)
+
+    Handler.body_json = _safe_body_json
+
+    # 6. 速度：缓存 /cloud.js + 项目看板全部读接口（projects / anomalies / spools / batches）
+    orig_do_get = Handler.do_GET
+    orig_post_inner = Handler._do_POST_inner
+    cloud_js_path = Path(__file__).resolve().parent.parent / 'aps_web' / 'cloud.js'
+
+    def _perf_do_get(self):
+        u = urlparse(self.path)
+        p = u.path
+
+        if p == '/cloud.js' and cloud_js_path.is_file():
+            try:
+                etag, raw_b, gz_b = _build_cloud_js_cached(cloud_js_path)
+                inm = (self.headers.get('If-None-Match') or '').strip()
+                if inm and (inm == etag or inm == 'W/' + etag):
+                    self.send_response(304)
+                    self.send_header('ETag', etag)
+                    self.send_header('Cache-Control', 'public, max-age=60, must-revalidate')
+                    self._sec_headers()
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                use_gz = bool(gz_b) and self._accepts_gzip()
+                payload = gz_b if use_gz else raw_b
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/javascript; charset=utf-8')
+                if use_gz:
+                    self.send_header('Content-Encoding', 'gzip')
+                self.send_header('Vary', 'Accept-Encoding')
+                self.send_header('ETag', etag)
+                self.send_header('Cache-Control', 'public, max-age=60, must-revalidate')
+                self._sec_headers()
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            except Exception:
+                return orig_do_get(self)
+
+        if p in ('/api/project/projects', '/api/project/anomalies', '/api/project/spools', '/api/project/batches'):
+            q = parse_qs(u.query)
+            c = app_mod.db()
+            try:
+                pj.init_project_db(c)
+                tok = app_mod._db_cache_token(c)
+                if p == '/api/project/projects':
+                    ck = ('/api/project/projects', tok)
+                    return self.send_cached_json(ck, lambda: {'ok': True, **pj.list_projects(c)})
+
+                proj = (q.get('project') or [''])[0].strip()
+                if not proj:
+                    projs = pj.list_projects(c)['projects']
+                    proj = projs[0]['project_no'] if projs else ''
+                if not proj:
+                    if p == '/api/project/anomalies':
+                        return self.send_json({'ok': True, 'empty': True, 'project_no': '', 'items': [], 'dictionary': [], 'trend': []})
+                    if p == '/api/project/spools':
+                        return self.send_json({'ok': True, 'items': [], 'total': 0, 'page': 1, 'page_size': 50})
+                    return self.send_json({'ok': True, 'batches': []})
+
+                if p == '/api/project/batches':
+                    ck = ('/api/project/batches', proj, tok)
+                    return self.send_cached_json(ck, lambda: {'ok': True, 'batches': pj.list_batches(c, proj)})
+
+                if p == '/api/project/anomalies':
+                    kw = dict(
+                        category=(q.get('category') or ['all'])[0],
+                        code=(q.get('code') or ['all'])[0],
+                        severity=(q.get('severity') or ['all'])[0],
+                        status=(q.get('status') or ['active'])[0],
+                        team=(q.get('team') or ['all'])[0],
+                        q=(q.get('q') or [''])[0],
+                        page=(q.get('page') or ['1'])[0],
+                        page_size=(q.get('page_size') or ['50'])[0],
+                    )
+                    ck = ('/api/project/anomalies', proj, tuple(kw.items()), tok)
+                    return self.send_cached_json(ck, lambda: {'ok': True, **pj.build_anomalies_board(c, proj, **kw)})
+
+                if p == '/api/project/spools':
+                    kw = dict(
+                        mode=(q.get('mode') or ['spool'])[0],
+                        page=(q.get('page') or ['1'])[0],
+                        page_size=(q.get('page_size') or ['50'])[0],
+                        area1=(q.get('area1') or [''])[0],
+                        area2=(q.get('area2') or [''])[0],
+                        block=(q.get('block') or [''])[0],
+                        pallet=(q.get('pallet') or [''])[0],
+                        stage=(q.get('stage') or [''])[0],
+                        team=(q.get('team') or [''])[0],
+                        material=(q.get('material') or [''])[0],
+                        dn_band=(q.get('dn_band') or [''])[0],
+                        wip_overdue=(q.get('wip_overdue') or [''])[0],
+                        excluded=(q.get('excluded') or ['0'])[0],
+                        q=(q.get('q') or [''])[0],
+                    )
+                    ck = ('/api/project/spools', proj, tuple(kw.items()), tok)
+                    return self.send_cached_json(ck, lambda: {'ok': True, **pj.query_spools(c, proj, **kw)})
+            finally:
+                c.close()
+
+        return orig_do_get(self)
+
+    def _perf_post_inner(self):
+        u = urlparse(self.path)
+        res = orig_post_inner(self)
+        if u.path.startswith('/api/project/') and not u.path.endswith('/preview_xlsx'):
+            app_mod.bump_data_ver()
+        return res
+
+    Handler.do_GET = _perf_do_get
+    Handler._do_POST_inner = _perf_post_inner
