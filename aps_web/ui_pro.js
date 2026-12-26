@@ -667,7 +667,7 @@ window.UI_PRO = (function () {
       }
       if (page === 'energy') {
         const v = document.querySelector('#app-energy .view.active');
-        return v ? v.id.replace(/^energy-view-/, '') : 'overview';
+        return v ? v.id.replace(/^energy-view-/, '') : 'board';
       }
       return '';
     }
@@ -689,7 +689,7 @@ window.UI_PRO = (function () {
         return ({ overview: '项目总览', profile: '项目画像', anomalies: '数据异常', spools: '管段台账', batches: '导入记录' })[subView] || '项目看板';
       }
       if (page === 'energy') {
-        return ({ overview: '能源看板', detail: '能耗明细', meters: '表计台账' })[subView] || '能源管理';
+        return ({ board: '能源看板', ledger: '单耗台账' })[subView] || '能源管理';
       }
       if (page === 'todo') return '我的待办';
       if (page === 'rules') return '系统设置';
@@ -816,22 +816,22 @@ window.UI_PRO = (function () {
       try {
         if (entry.page === 'home') {
           if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('home');
-          if (window.HOME && typeof window.HOME.setTier === 'function' && entry.subView) {
+          if (!entry.restore && window.HOME && typeof window.HOME.setTier === 'function' && entry.subView) {
             window.HOME.setTier(entry.subView);
           }
         } else if (entry.page === 'plan') {
           if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('plan');
-          if (window.PLAN && typeof window.PLAN.switchView === 'function' && entry.subView) {
+          if (!entry.restore && window.PLAN && typeof window.PLAN.switchView === 'function' && entry.subView) {
             window.PLAN.switchView(entry.subView);
           }
         } else if (entry.page === 'exception') {
           if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('exception');
-          if (window.EXC && typeof window.EXC.switchExcView === 'function' && entry.subView) {
+          if (!entry.restore && window.EXC && typeof window.EXC.switchExcView === 'function' && entry.subView) {
             window.EXC.switchExcView(entry.subView);
           }
         } else if (entry.page === 'cutting') {
           if (window.EXC && window.EXC.switchPage) window.EXC.switchPage('cutting');
-          if (typeof window.switchView === 'function' && entry.subView) {
+          if (!entry.restore && typeof window.switchView === 'function' && entry.subView) {
             window.switchView(entry.subView);
           }
         } else if (entry.page === 'project') {

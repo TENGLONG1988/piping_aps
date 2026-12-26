@@ -31,6 +31,8 @@
   let pendingRestorePage = 0;
   let pendingRestoreScrollY = null;
   let skipDrillPush = false;
+  let lastReqPallet = '';
+  let lastReqBlock = '';
 
   function canDemandImport() {
     return typeof EXC !== 'undefined' && !!(EXC.perm && EXC.perm('project_demand_import'));
@@ -107,6 +109,11 @@
         url = nextUrl;
         reqInput = typeof input === 'string' ? nextUrl : new Request(nextUrl, input);
       }
+      try {
+        const sp = new URL(nextUrl, window.location.origin).searchParams;
+        lastReqPallet = sp.get('pallet') || '';
+        lastReqBlock = sp.get('block') || '';
+      } catch (_) {}
     }
     const p = rawFetch(reqInput, init);
     if (url.indexOf('/api/project/spools') !== -1 && url.indexOf('/export') === -1) {
@@ -279,8 +286,8 @@
         wip_overdue: ($('pjSpWipOver') && $('pjSpWipOver').value) || '',
         excluded: ($('pjSpExcl') && $('pjSpExcl').value) || '0',
         q: ($('pjSpSearch') && $('pjSpSearch').value) || '',
-        pallet: '',
-        block: '',
+        pallet: mode === 'spool' ? lastReqPallet : '',
+        block: mode === 'spool' ? lastReqBlock : '',
       };
       snap.page = (lastSpoolsData && Number(lastSpoolsData.page)) || 1;
     }
