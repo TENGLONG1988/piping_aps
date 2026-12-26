@@ -814,6 +814,289 @@ window.UI_PRO = (function () {
     window.APS_DRILL = { back, clear, depth: () => stack.length };
   }
 
+
+  /* ---------- 6. Universal Excel-like Header Filter Engine ---------- */
+  function initTableFilters() {
+    const SKIP_IDS = new Set(['excGrid', 'planGrid', 'planWeeklyGrid']);
+    const SKIP_HEADERS = new Set(['', '操作', '选择', '全选', '#']);
+    const TARGET_SELECTOR = [
+      '.table-wrap > table',
+      'table.pj-table',
+      'table.en-table',
+      'table.en-matrix',
+      'table.dev-table',
+      'table.todo-grid',
+      'table.dm-table'
+    ].join(', ');
+    const filterState = new Map(); // tableKey -> Map(colIdx -> Set(values))
+    let scanTimer = null;
+
+    function normCellText(el) {
+      if (!el) return '';
+      const clone = el.cloneNode(true);
+      clone.querySelectorAll('.utbl-flt, .exc-flt, script, style').forEach(n => n.remove());
+      return (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+
+    function headerCellsOf(table) {
+      const thead = table.tHead;
+      if (!thead || !thead.rows.length) return [];
+      const row = thead.rows[thead.rows.length - 1];
+      return [...row.cells].filter(th => th.tagName === 'TH');
+    }
+
+    function dataRowsOf(table) {
+      const tbodies = [...table.tBodies];
+      if (!tbodies.length) return [];
+      const rows = [];
+      tbodies.forEach(tb => {
+        [...tb.rows].forEach(tr => {
+          if (tr.cells.length <= 1 && tr.cells[0] && tr.cells[0].colSpan > 1) return;
+          rows.push(tr);
+        });
+      });
+      return rows;
+    }
+
+    function tableKeyOf(table, ths) {
+      if (table.id) return 'id:' + table.id;
+      const host = table.closest('[id]');
+      const sig = ths.map(normCellText).join('|');
+      return 'sig:' + (host ? host.id : 'root') + ':' + sig;
+    }
+
+    function isEligibleCol(th, idx, rows) {
+      if (th.colSpan > 1) return false;
+      if (th.querySelector('input[type="checkbox"]')) return false;
+      const label = normCellText(th);
+      if (SKIP_HEADERS.has(label)) return false;
+      if (th.dataset && th.dataset.noFilter === '1') return false;
+      if (rows.length > 0) {
+        const sample = rows[0].cells[idx];
+        if (sample && sample.querySelector('input[type="checkbox"]') && normCellText(sample) === '') return false;
+      }
+      return true;
+    }
+
+    function rowVal(tr, colIdx) {
+      const td = tr.cells[colIdx];
+      return td ? normCellText(td) : '';
+    }
+
+    function getState(key) {
+      let m = filterState.get(key);
+      if (!m) {
+        m = new Map();
+        filterState.set(key, m);
+      }
+      return m;
+    }
+
+    function applyFilters(table, key) {
+      const st = filterState.get(key);
+      const rows = dataRowsOf(table);
+      rows.forEach(tr => {
+        let visible = true;
+        if (st && st.size) {
+          for (const [colIdx, allowed] of st.entries()) {
+            if (!allowed.has(rowVal(tr, colIdx))) {
+              visible = false;
+              break;
+            }
+          }
+        }
+        tr.style.display = visible ? '' : 'none';
+      });
+      headerCellsOf(table).forEach((th, idx) => {
+        const btn = th.querySelector('.utbl-flt');
+        if (!btn) return;
+        const on = !!(st && st.has(idx));
+        btn.classList.toggle('on', on);
+        btn.title = on ? '已筛选（点击修改）' : '筛选此列';
+      });
+    }
+
+    function sortVals(vals) {
+      const numRe = /^-?\d+(?:\.\d+)?$/;
+      return vals.sort((a, b) => {
+        if (a === '' && b !== '') return 1;
+        if (b === '' && a !== '') return -1;
+        const an = a.replace(/[% ,t天根]+$/g, '');
+        const bn = b.replace(/[% ,t天根]+$/g, '');
+        if (numRe.test(an) && numRe.test(bn)) return parseFloat(an) - parseFloat(bn);
+        return a.localeCompare(b, 'zh');
+      });
+    }
+
+    function openPanel(table, th, colIdx, key) {
+      let panel = $id('utblFltPanel');
+      if (!panel) {
+        panel = document.createElement('div');
+        panel.id = 'utblFltPanel';
+        panel.className = 'exc-flt-panel utbl-panel';
+        document.body.appendChild(panel);
+      }
+      if (panel._hide) panel._hide();
+
+      const label = normCellText(th) || ('列 ' + (colIdx + 1));
+      const st = getState(key);
+      const cur = st.get(colIdx);
+      const rows = dataRowsOf(table);
+      const baseRows = rows.filter(tr => {
+        for (const [otherIdx, allowed] of st.entries()) {
+          if (otherIdx === colIdx) continue;
+          if (!allowed.has(rowVal(tr, otherIdx))) return false;
+        }
+        return true;
+      });
+      const vals = sortVals([...new Set(baseRows.map(tr => rowVal(tr, colIdx)))]);
+      const disp = v => v === '' ? '(空白)' : v;
+
+      const listHtml = vals.length
+        ? vals.map(v => '<label data-val="' + esc(v.toLowerCase()) + '"><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> <span>' + esc(disp(v)) + '</span></label>').join('')
+        : '<div style="padding:8px 0;color:var(--ink-4);text-align:center">当前筛选条件下无可选值</div>';
+
+      const clearAllHtml = st.size > 1
+        ? '<button type="button" class="flt-clear-all" data-op="clear-all">清除本表全部</button>'
+        : '';
+
+      panel.innerHTML =
+        '<div class="flt-title">筛选：' + esc(label) + '（' + vals.length + '）</div>' +
+        '<div class="flt-search-wrap"><input type="search" class="flt-search" placeholder="搜索筛选值…" autocomplete="off"></div>' +
+        '<div class="flt-ops"><button type="button" class="btn" data-op="all">全选</button><button type="button" class="btn" data-op="none">清空</button></div>' +
+        '<div class="flt-list">' + listHtml + '</div>' +
+        '<div class="flt-foot">' + clearAllHtml +
+          '<button type="button" class="btn btn-primary" data-op="ok">确定</button>' +
+          '<button type="button" class="btn" data-op="clear">清除筛选</button></div>';
+
+      const rect = th.getBoundingClientRect();
+      panel.style.display = 'block';
+      const pw = Math.min(248, window.innerWidth - 16);
+      const ph = Math.min(panel.offsetHeight || 300, 360);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - pw - 8));
+      const top = (rect.bottom + 4 + ph <= window.innerHeight - 8)
+        ? rect.bottom + 4
+        : Math.max(8, rect.top - ph - 4);
+      panel.style.left = left + 'px';
+      panel.style.top = top + 'px';
+
+      const searchEl = panel.querySelector('.flt-search');
+      const labels = [...panel.querySelectorAll('.flt-list label')];
+      const boxes = [...panel.querySelectorAll('.flt-list input[type="checkbox"]')];
+
+      if (searchEl) {
+        searchEl.oninput = () => {
+          const q = searchEl.value.trim().toLowerCase();
+          labels.forEach(lb => {
+            const match = !q || (lb.dataset.val || '').includes(q) || (q === '空白' && lb.dataset.val === '');
+            lb.style.display = match ? '' : 'none';
+          });
+        };
+        setTimeout(() => { try { searchEl.focus(); } catch (e) { /* ignore */ } }, 10);
+      }
+
+      panel.onclick = e => {
+        const btn = e.target.closest('[data-op]');
+        if (!btn) return;
+        const op = btn.dataset.op;
+        const visibleBoxes = boxes.filter(b => b.closest('label').style.display !== 'none');
+        if (op === 'all') {
+          visibleBoxes.forEach(b => { b.checked = true; });
+        } else if (op === 'none') {
+          visibleBoxes.forEach(b => { b.checked = false; });
+        } else if (op === 'ok') {
+          const picked = boxes.filter(b => b.checked).map(b => b.value);
+          if (!vals.length || picked.length === vals.length || !picked.length) st.delete(colIdx);
+          else st.set(colIdx, new Set(picked));
+          hide();
+          applyFilters(table, key);
+        } else if (op === 'clear') {
+          st.delete(colIdx);
+          hide();
+          applyFilters(table, key);
+        } else if (op === 'clear-all') {
+          st.clear();
+          hide();
+          applyFilters(table, key);
+        }
+      };
+
+      function onKey(e) {
+        if (e.key === 'Escape') hide();
+      }
+      function outsideClose(e) {
+        if (!panel.contains(e.target) && !th.contains(e.target)) hide();
+      }
+      function hide() {
+        panel.style.display = 'none';
+        document.removeEventListener('click', outsideClose);
+        document.removeEventListener('keydown', onKey);
+      }
+      setTimeout(() => {
+        document.addEventListener('click', outsideClose);
+        document.addEventListener('keydown', onKey);
+      }, 0);
+      panel._hide = hide;
+    }
+
+    function enhanceTable(table) {
+      if (!table || SKIP_IDS.has(table.id)) return;
+      if (table.closest('.exc-grid-wrap') && (table.id === 'excGrid' || table.id === 'planGrid' || table.id === 'planWeeklyGrid')) return;
+      const ths = headerCellsOf(table);
+      if (!ths.length) return;
+      const rows = dataRowsOf(table);
+      if (rows.length < 2) return;
+      const key = tableKeyOf(table, ths);
+
+      ths.forEach((th, idx) => {
+        if (!isEligibleCol(th, idx, rows)) return;
+        let btn = th.querySelector('.utbl-flt');
+        if (!btn) {
+          btn = document.createElement('span');
+          btn.className = 'utbl-flt';
+          btn.dataset.utblFlt = '1';
+          btn.setAttribute('role', 'button');
+          btn.setAttribute('aria-label', '筛选此列');
+          btn.title = '筛选此列';
+          btn.textContent = '▾';
+          th.appendChild(btn);
+        }
+        btn.onclick = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          openPanel(table, th, idx, key);
+        };
+      });
+
+      const st = filterState.get(key);
+      if (st && st.size) applyFilters(table, key);
+    }
+
+    function scanAll() {
+      document.querySelectorAll(TARGET_SELECTOR).forEach(enhanceTable);
+    }
+
+    function scheduleScan() {
+      if (scanTimer) clearTimeout(scanTimer);
+      scanTimer = setTimeout(scanAll, 120);
+    }
+
+    scanAll();
+    if (typeof MutationObserver !== 'undefined') {
+      const obs = new MutationObserver(muts => {
+        for (const m of muts) {
+          if (m.target && m.target.closest && m.target.closest('#utblFltPanel')) continue;
+          if (m.addedNodes && m.addedNodes.length) {
+            scheduleScan();
+            return;
+          }
+        }
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+    window.APS_TABLE_FILTER = { scan: scanAll };
+  }
+
   /* ---------- Boot & Reactive Hook ---------- */
   function boot() {
     initTheme();
@@ -821,6 +1104,7 @@ window.UI_PRO = (function () {
     renderGantt();
     initPermFreeze();
     initDrillBack();
+    initTableFilters();
     // Observe KPI container updates (triggered by workshop switch or dashboard re-render)
     const kpis = $id('kpis');
     if (kpis && typeof MutationObserver !== 'undefined') {
