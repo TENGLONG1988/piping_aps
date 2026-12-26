@@ -3,7 +3,8 @@
 1. 管段需求计划导入与按「安装需求日期」升序排序（管段明细 / 托盘聚合 / 导出）；
 2. 分段结构制作状态推导（按需求计划 5 列实际日期取最新节点，未命中托盘时按同项目分段号兜底）；
 3. 托盘聚合各工序展示「累计未完成数量」（未配齐/未开料/未下料/未组对/未焊接/未放行/未交接），支持点击下钻对应未完成管段；
-4. 管段明细增加「材料配齐」「已开料」列及关联「异常管理 → 异常明细」未关闭异常三列（异常大类/异常小类/异常描述）。
+4. 管段明细增加「材料配齐」「已开料」列及关联「异常管理 → 异常明细」未关闭异常三列（异常大类/异常小类/异常描述）；
+5. 管段台账实时关联「计划管理 → 日计划明细」(plan_items)，支持状态展示、多条历史弹窗、日计划状态筛选与托盘/分段覆盖统计。
 """
 import hashlib
 import io
@@ -13,7 +14,7 @@ import sqlite3
 import traceback
 from datetime import datetime, date, timedelta
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 import openpyxl
 
@@ -450,6 +451,147 @@ def _resolve_spool_exc(spool_no, by_proj_pipe, by_pipe_empty_proj):
     }
 
 
+def _norm_pipe_key(s):
+    return (s or '').strip().upper()
+
+
+def _load_daily_plan_map(c, project_no):
+    """从同库「计划管理 → 日计划明细」(plan_items 表) 加载该项目日计划。
+    按 (project_no, pipe_no) 去空格+大写匹配，对历史未填 project_no 的记录按 pipe_no 兜底。
+    每根管段按 plan_date DESC, id DESC 排序，hits[0] 即最新一条日计划。
+    """
+    by_proj_pipe = {}
+    by_pipe_empty_proj = {}
+    try:
+        rows = c.execute("""
+SELECT id, COALESCE(project_no, ''), COALESCE(pipe_no, ''),
+       COALESCE(plan_date, ''), COALESCE(actual_date, ''),
+       COALESCE(supervisor, ''), COALESCE(cat1, ''), COALESCE(cat2, ''), COALESCE(descr, '')
+FROM plan_items
+ORDER BY plan_date DESC, id DESC
+""").fetchall()
+    except sqlite3.OperationalError:
+        return by_proj_pipe, by_pipe_empty_proj
+
+    pno_norm = _norm_pipe_key(project_no)
+    for pid, pproj, ppipe, pdt, adt, sup, c1, c2, dsc in rows:
+        pk = _norm_pipe_key(ppipe)
+        if not pk:
+            continue
+        pr = _norm_pipe_key(pproj)
+        item = {
+            'id': pid,
+            'plan_date': (pdt or '').strip()[:10],
+            'actual_date': (adt or '').strip()[:10],
+            'supervisor': (sup or '').strip(),
+            'cat1': (c1 or '').strip(),
+            'cat2': (c2 or '').strip(),
+            'descr': (dsc or '').strip(),
+        }
+        if pr == pno_norm:
+            by_proj_pipe.setdefault(pk, []).append(item)
+        elif not pr:
+            by_pipe_empty_proj.setdefault(pk, []).append(item)
+    return by_proj_pipe, by_pipe_empty_proj
+
+
+def _daily_plan_item_status(item, today_d):
+    adt = item.get('actual_date') or ''
+    pdt = item.get('plan_date') or ''
+    if adt:
+        return 'done', '已落实', 0
+    if pdt and pdt < today_d:
+        od = pj._days_between(pdt, today_d) or 0
+        return 'overdue', (f'已逾期{od}天' if od > 0 else '已逾期'), od
+    return 'planned', '计划中', 0
+
+
+def _resolve_spool_daily_plan(spool_no, by_proj_pipe, by_pipe_empty_proj, today_d):
+    pk = _norm_pipe_key(spool_no)
+    hits = by_proj_pipe.get(pk) or by_pipe_empty_proj.get(pk) or []
+    if not hits:
+        return {
+            'dp_status': 'none',
+            'dp_status_label': '未排计划',
+            'dp_supervisor': '',
+            'dp_plan_date': '',
+            'dp_actual_date': '',
+            'dp_overdue_days': 0,
+            'dp_count': 0,
+            'dp_tooltip': '',
+            'dp_history': [],
+        }
+    top = hits[0]
+    st, lbl, od = _daily_plan_item_status(top, today_d)
+    hist = []
+    tip_lines = []
+    for idx, h in enumerate(hits[:8], start=1):
+        hst, hlbl, _ = _daily_plan_item_status(h, today_d)
+        hist.append({
+            'id': h['id'],
+            'plan_date': h['plan_date'],
+            'actual_date': h['actual_date'],
+            'supervisor': h['supervisor'],
+            'status': hst,
+            'status_label': hlbl,
+            'cat1': h['cat1'],
+            'cat2': h['cat2'],
+            'descr': h['descr'],
+        })
+        dt_part = f"{h['plan_date']} → 实际 {h['actual_date']}" if h['actual_date'] else (h['plan_date'] or '—')
+        extra = f"（{h['descr']}）" if h['descr'] else ''
+        tip_lines.append(f"{idx}. [{hlbl}] {dt_part} · {h['supervisor'] or '未填主管'}{extra}")
+    if len(hits) > 8:
+        tip_lines.append(f"...共 {len(hits)} 条日计划记录")
+    return {
+        'dp_status': st,
+        'dp_status_label': lbl,
+        'dp_supervisor': top['supervisor'],
+        'dp_plan_date': top['plan_date'],
+        'dp_actual_date': top['actual_date'],
+        'dp_overdue_days': od,
+        'dp_count': len(hits),
+        'dp_tooltip': '\n'.join(tip_lines),
+        'dp_history': hist,
+    }
+
+
+def _match_daily_plan_filter(dp_status, daily_plan_flt):
+    if not daily_plan_flt or daily_plan_flt == 'all':
+        return True
+    if daily_plan_flt == 'has':
+        return dp_status != 'none'
+    return dp_status == daily_plan_flt
+
+
+def _compute_group_daily_plan_stats(c, where, params, group_col, group_keys, dp_proj_pipe, dp_empty_proj, today_d):
+    """针对当前页的托盘/分段列表，统计每组的日计划覆盖/落实/逾期管段数。"""
+    stats = {k: {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0} for k in group_keys}
+    if not group_keys or (not dp_proj_pipe and not dp_empty_proj):
+        return stats
+    placeholders = ','.join(['?'] * len(group_keys))
+    rows = c.execute(
+        f'SELECT s.{group_col}, s.spool_no FROM project_spools s '
+        f'WHERE {where} AND s.{group_col} IN ({placeholders})',
+        list(params) + list(group_keys),
+    ).fetchall()
+    for gkey, sp_no in rows:
+        bucket = stats.get(gkey)
+        if bucket is None:
+            continue
+        pk = _norm_pipe_key(sp_no)
+        hits = dp_proj_pipe.get(pk) or dp_empty_proj.get(pk)
+        if not hits:
+            continue
+        bucket['dp_planned'] += 1
+        st, _, _ = _daily_plan_item_status(hits[0], today_d)
+        if st == 'done':
+            bucket['dp_done'] += 1
+        elif st == 'overdue':
+            bucket['dp_overdue'] += 1
+    return stats
+
+
 def _build_spool_where_aliased(project_no, area1='', area2='', block='', pallet='', stage='',
                                team='', material='', dn_band='', wip_overdue='', excluded='0', q='', alias='s'):
     pfx = f'{alias}.' if alias else ''
@@ -562,7 +704,8 @@ WHERE project_no=? AND is_active=1 AND is_excluded=0
     }
 
 
-def _spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj, dwell_override=None):
+def _spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj,
+                           dwell_override=None, dp_proj_pipe=None, dp_empty_proj=None, today_d=None):
     d = pj._spool_row_to_dict(r, ref_date, dwell_override)
     d['install_req_date'] = r[22] if len(r) > 22 else ''
     d['mat_ready_date'] = r[23] if len(r) > 23 else ''
@@ -579,15 +722,24 @@ def _spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_
     d['install_done_date'] = r[34] if len(r) > 34 else ''
     d.update(_resolve_struct_status(d['fab_pallet'], r[2], by_pallet, by_block))
     d.update(_resolve_spool_exc(d['spool_no'], exc_proj_pipe, exc_empty_proj))
+    d.update(_resolve_spool_daily_plan(
+        d['spool_no'],
+        dp_proj_pipe or {},
+        dp_empty_proj or {},
+        today_d or pj.today_str(),
+    ))
     return d
 
 
 def query_spools_with_demand(c, project_no, mode='spool', page=1, page_size=50, **flt):
     init_demand_db(c)
+    today_d = pj.today_str()
     b = c.execute('SELECT ref_date FROM project_import_batches WHERE project_no=? ORDER BY id DESC LIMIT 1', (project_no,)).fetchone()
-    ref_date = (b[0] if b and b[0] else pj.today_str())
+    ref_date = (b[0] if b and b[0] else today_d)
+    daily_plan_flt = (flt.pop('daily_plan', '') or '').strip().lower()
     where, params = _build_spool_where_aliased(project_no, alias='s', **flt)
     by_pallet, by_block = _load_struct_maps(c, project_no)
+    dp_proj_pipe, dp_empty_proj = _load_daily_plan_map(c, project_no)
     caps = _detect_spools_capabilities(c, project_no)
     flt_opts = pj._project_filter_options(c, project_no)
 
@@ -620,14 +772,19 @@ ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) 
             page = max(1, int(page or 1))
             page_size = min(200, max(10, int(page_size or 50)))
             sliced = rows[(page - 1) * page_size: page * page_size]
+            dp_blk_stats = _compute_group_daily_plan_stats(
+                c, where, params, 'block_no', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+            )
             items = []
             for r in sliced:
                 tot = r[2]
                 un_hand = r[9]
                 done_hand = tot - un_hand
                 blk_short = pj._short_block(r[0]) or r[0]
+                dp_st = dp_blk_stats.get(r[0], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0})
                 items.append({
                     'fab_pallet': '', 'area1': r[1], 'block': blk_short, 'block_raw': r[0],
+                    **dp_st,
                     'install_req_date': '',
                     'struct_status': '', 'struct_date': '', 'struct_step': -1, 'struct_detail': '',
                     'total': tot, 'wt_t': r[3], 'total_inch': r[4],
@@ -675,14 +832,19 @@ ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END 
         page = max(1, int(page or 1))
         page_size = min(200, max(10, int(page_size or 50)))
         sliced = rows[(page - 1) * page_size: page * page_size]
+        dp_pal_stats = _compute_group_daily_plan_stats(
+            c, where, params, 'fab_pallet', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+        )
         items = []
         for r in sliced:
             tot = r[4]
             un_hand = r[12]
             done_hand = tot - un_hand
             st_info = _resolve_struct_status(r[0], r[2], by_pallet, by_block)
+            dp_st = dp_pal_stats.get(r[0], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0})
             items.append({
                 'fab_pallet': r[0], 'area1': r[1], 'block': pj._short_block(r[2]),
+                **dp_st,
                 'install_req_date': r[3],
                 **st_info,
                 'total': tot, 'wt_t': r[5],
@@ -722,25 +884,45 @@ LEFT JOIN project_demand_plans d
 """
 
     wip_over = flt.get('wip_overdue') or ''
-    if wip_over in ('7', '14'):
-        thr = int(wip_over)
+    has_dp_filter = daily_plan_flt in ('none', 'planned', 'overdue', 'done', 'has')
+    if wip_over in ('7', '14') or has_dp_filter:
+        extra_w = " AND s.current_stage IN ('cut','fit','weld','release')" if wip_over in ('7', '14') else ''
         all_rows = c.execute(
-            f"{spool_cols_sql} WHERE {where} AND s.current_stage IN ('cut','fit','weld','release')",
+            f"{spool_cols_sql} WHERE {where}{extra_w} "
+            "ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC, "
+            "COALESCE(d.install_req_date, '') ASC, s.area1 ASC, s.block_no ASC, s.fab_pallet ASC, s.spool_no ASC",
             params,
         ).fetchall()
+        thr = int(wip_over) if wip_over in ('7', '14') else None
         filtered = []
         for r in all_rows:
-            st = r[13]
-            st_dt = {'cut': r[14], 'fit': r[15], 'weld': r[16], 'release': r[17]}[st]
-            age = pj._days_between(st_dt, ref_date) or 0
-            if age > thr:
-                filtered.append((age, r))
-        filtered.sort(key=lambda x: (1 if not x[1][22] else 0, x[1][22] or '', -x[0], x[1][0]))
+            age = None
+            if thr is not None:
+                st = r[13]
+                st_dt = {'cut': r[14], 'fit': r[15], 'weld': r[16], 'release': r[17]}[st]
+                age = pj._days_between(st_dt, ref_date) or 0
+                if age <= thr:
+                    continue
+            if has_dp_filter:
+                pk = _norm_pipe_key(r[0])
+                hits = dp_proj_pipe.get(pk) or dp_empty_proj.get(pk)
+                dp_st = _daily_plan_item_status(hits[0], today_d)[0] if hits else 'none'
+                if not _match_daily_plan_filter(dp_st, daily_plan_flt):
+                    continue
+            filtered.append((age, r))
+        if thr is not None:
+            filtered.sort(key=lambda x: (1 if not x[1][22] else 0, x[1][22] or '', -(x[0] or 0), x[1][0]))
         total = len(filtered)
         page = max(1, int(page or 1))
         page_size = min(200, max(10, int(page_size or 50)))
         sliced = filtered[(page - 1) * page_size: page * page_size]
-        items = [_spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj, age) for age, r in sliced]
+        items = [
+            _spool_row_with_demand(
+                r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj,
+                age, dp_proj_pipe, dp_empty_proj, today_d,
+            )
+            for age, r in sliced
+        ]
         return {
             'mode': 'spool', 'capabilities': caps, 'filter_options': flt_opts,
             'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
@@ -758,7 +940,13 @@ ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
          s.area1 ASC, s.block_no ASC, s.fab_pallet ASC, s.spool_no ASC
 LIMIT ? OFFSET ?
 """, params + [page_size, offset])
-    items = [_spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj) for r in cur.fetchall()]
+    items = [
+        _spool_row_with_demand(
+            r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj,
+            None, dp_proj_pipe, dp_empty_proj, today_d,
+        )
+        for r in cur.fetchall()
+    ]
     return {
         'mode': 'spool', 'capabilities': caps, 'filter_options': flt_opts,
         'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
@@ -767,9 +955,12 @@ LIMIT ? OFFSET ?
 
 def export_spools_with_demand(c, project_no, **flt):
     init_demand_db(c)
+    today_d = pj.today_str()
+    daily_plan_flt = (flt.pop('daily_plan', '') or '').strip().lower()
     where, params = _build_spool_where_aliased(project_no, alias='s', **flt)
     by_pallet, by_block = _load_struct_maps(c, project_no)
     exc_proj_pipe, exc_empty_proj = _load_open_exceptions_map(c, project_no)
+    dp_proj_pipe, dp_empty_proj = _load_daily_plan_map(c, project_no)
     caps = _detect_spools_capabilities(c, project_no)
     has_offshore = caps['has_inch_dia'] or caps['has_field_data'] or caps['has_dcr_data'] or caps['has_report_data']
 
@@ -801,14 +992,18 @@ ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
         '应属班组', '材质', '通径(DN)', '长度(mm)', '重量(kg)',
         '工艺系统', '管道级别', '作业阶段', '工艺路线', '当前阶段',
         '材料配齐', '已开料', '下料日期', '组对日期', '焊接日期', '放行日期', '交接集配',
+        '日计划状态', '责任工程师', '日计划日期', '实际完成日',
         '异常大类', '异常小类', '异常描述', '备注',
     ]
-    widths = [28, 9, 9, 26, 13, 14, 11, 8, 9, 10, 10, 10, 9, 12, 10, 14, 12, 12, 12, 12, 12, 12, 12, 14, 16, 30, 16]
+    widths = [28, 9, 9, 26, 13, 14, 11, 8, 9, 10, 10, 10, 9, 12, 10, 14, 12, 12, 12, 12, 12, 12, 12, 13, 11, 12, 12, 14, 16, 30, 16]
     if has_offshore:
         headers.extend(['寸径', '管段版本', '变更单号', '试压日期', '实际试压压力', '试压报告', '预制放行报告', '吊装日期', '安装班组', '安装完成日期'])
         widths.extend([8, 9, 26, 12, 12, 22, 22, 12, 18, 12])
     pj._apply_sheet_header(ws, headers, widths)
     for r in rows:
+        dp_info = _resolve_spool_daily_plan(r[0], dp_proj_pipe, dp_empty_proj, today_d)
+        if not _match_daily_plan_filter(dp_info['dp_status'], daily_plan_flt):
+            continue
         st_info = _resolve_struct_status(r[3], r[2], by_pallet, by_block)
         st_text = st_info['struct_status'] + (f'({st_info["struct_date"]})' if st_info['struct_date'] else '')
         ex_info = _resolve_spool_exc(r[0], exc_proj_pipe, exc_empty_proj)
@@ -817,6 +1012,7 @@ ORDER BY CASE WHEN COALESCE(d.install_req_date, '') = '' THEN 1 ELSE 0 END ASC,
             r[5], r[6], r[7], r[8], r[9],
             r[10], r[11], r[12], r[13], pj.STAGE_LABEL.get(r[14], r[14]),
             r[15], r[16], r[17], r[18], r[19], r[20], r[21],
+            dp_info['dp_status_label'], dp_info['dp_supervisor'], dp_info['dp_plan_date'], dp_info['dp_actual_date'],
             ex_info['exc_cat1'], ex_info['exc_cat2'], ex_info['exc_descr'], r[22],
         ]
         if has_offshore:
@@ -882,6 +1078,33 @@ def install_routes(app_mod):
                 return
             except Exception:
                 return orig_do_get(self)
+        if u.path == '/api/project/spools/export':
+            q = parse_qs(u.query)
+            dp_val = (q.get('daily_plan') or [''])[0].strip()
+            if dp_val:
+                proj = (q.get('project') or [''])[0].strip()
+                if not proj:
+                    return self.send_json({'error': '请先选择项目'}, 400)
+                c = app_mod.db()
+                try:
+                    pj.init_project_db(c)
+                    data = export_spools_with_demand(
+                        c, proj,
+                        area1=(q.get('area1') or [''])[0],
+                        area2=(q.get('area2') or [''])[0],
+                        block=(q.get('block') or [''])[0],
+                        pallet=(q.get('pallet') or [''])[0],
+                        stage=(q.get('stage') or [''])[0],
+                        team=(q.get('team') or [''])[0],
+                        material=(q.get('material') or [''])[0],
+                        dn_band=(q.get('dn_band') or [''])[0],
+                        excluded=(q.get('excluded') or ['0'])[0],
+                        q=(q.get('q') or [''])[0],
+                        daily_plan=dp_val,
+                    )
+                    return self.send_xlsx(data, f'{proj}_管段台账.xlsx')
+                finally:
+                    c.close()
         return orig_do_get(self)
 
     def _demand_post_inner(self):
