@@ -25,6 +25,7 @@ const CLOUD = {
   base: '/api',
   me: null,
   authUser: null,
+  authRequired: false,
   batches: [],
   batch: null
 };
@@ -44,7 +45,7 @@ async function api(method, path, body) {
 async function initCloud() {
   try {
     const me = await api('GET', '/me');
-    CLOUD.enabled = true; CLOUD.me = me;
+    CLOUD.enabled = true; CLOUD.authRequired = false; CLOUD.me = me;
     const [bs, authMe] = await Promise.all([
       api('GET', '/batches').catch(() => []),
       api('GET', '/auth/me').catch(() => null)
@@ -63,13 +64,24 @@ async function initCloud() {
   } catch (e) {
     CLOUD.enabled = false; CLOUD.me = null; CLOUD.authUser = null;
     CLOUD.batches = []; CLOUD.batch = null;
+    try {
+      const authMe = await api('GET', '/auth/me');
+      if (authMe && !authMe.user) {
+        CLOUD.authRequired = true;
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('aps:auth-required'));
+        }
+      }
+    } catch (_) {
+      CLOUD.authRequired = false;
+    }
   }
   return CLOUD.enabled;
 }
 
 /* 批次管理 */
 async function createBatchCloud(name, workshop) {
-  if (!cloudAvailable()) throw new Error('当前为本地演示，需部署到带后端的应用才能新建批次');
+  if (!cloudAvailable()) throw new Error(CLOUD.authRequired ? '请先登录或注册后操作' : '当前为本地演示，需部署到带后端的应用才能新建批次');
   const res = await api('POST', '/batches', { name: name, workshop: workshop || 'ws_carbon' });
   const bs = await api('GET', '/batches').catch(() => CLOUD.batches);
   CLOUD.batches = Array.isArray(bs) ? bs : CLOUD.batches;
@@ -83,7 +95,7 @@ function setCloudBatch(batchId) {
   if (batchId) sessionStorage.setItem('aps_active_batch', batchId);
 }
 async function archiveBatchCloud(batchId, action) {
-  if (!cloudAvailable()) throw new Error('当前为本地演示，无法管理云端批次');
+  if (!cloudAvailable()) throw new Error(CLOUD.authRequired ? '请先登录或注册后操作' : '当前为本地演示，无法管理云端批次');
   const res = await api('POST', '/batches/archive', { batch: batchId || CLOUD.batch, action: action || 'archive' });
   const bs = await api('GET', '/batches').catch(() => []);
   CLOUD.batches = Array.isArray(bs) ? bs : [];
@@ -165,11 +177,11 @@ function importFile(source, file) {
 }
 /* 触发阶段计算（支持 opts，例如 { freeze_completed: true }） */
 function runStage(stage, opts) {
-  if (!cloudAvailable()) return Promise.reject(new Error('当前为本地演示，需部署到带后端的应用才能执行计算'));
+  if (!cloudAvailable()) return Promise.reject(new Error(CLOUD.authRequired ? '请先登录或注册后操作' : '当前为本地演示，需部署到带后端的应用才能执行计算'));
   return api('POST', '/run', Object.assign({ batch: CLOUD.batch, stage: stage }, opts || {}));
 }
 function runAllStages(opts) {
-  if (!cloudAvailable()) return Promise.reject(new Error('当前为本地演示，需部署到带后端的应用才能执行计算'));
+  if (!cloudAvailable()) return Promise.reject(new Error(CLOUD.authRequired ? '请先登录或注册后操作' : '当前为本地演示，需部署到带后端的应用才能执行计算'));
   return api('POST', '/run-all', Object.assign({ batch: CLOUD.batch }, opts || {}));
 }
 /* 交付表清单与打包下载 */
@@ -210,5 +222,15 @@ function addEventCloud(type, text) {
   sc.id = 'apsProjectDrillFixJs';
   sc.defer = true;
   sc.src = 'project_drill_fix.js';
+  document.head.appendChild(sc);
+})();
+
+/* 未登录访问引导与状态文案统一优化（auth_gate.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsAuthGateJs')) return;
+  var sc = document.createElement('script');
+  sc.id = 'apsAuthGateJs';
+  sc.defer = true;
+  sc.src = 'auth_gate.js';
   document.head.appendChild(sc);
 })();
