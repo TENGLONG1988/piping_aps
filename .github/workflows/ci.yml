@@ -28,16 +28,21 @@ jobs:
 
       - name: Check frontend JavaScript syntax
         run: |
+          set -euo pipefail
           for f in aps_web/*.js; do
             echo "Checking $f"
             node --check "$f"
           done
+
+      - name: Check Python syntax
+        run: python3 -m compileall -q server engine tools "APS异常看板"
 
       - name: Run 6 accuracy & caliber gates
         run: python3 tools/check_all.py
 
       - name: Run all automated test suites
         run: |
+          set -euo pipefail
           for t in tools/test_*.py; do
             echo "=== Running $t ==="
             python3 "$t"
