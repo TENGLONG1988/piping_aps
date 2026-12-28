@@ -1267,10 +1267,12 @@ window.PROJECT = (function () {
     document.querySelectorAll('[data-sp-mode]').forEach(b => b.classList.toggle('active', b.dataset.spMode === ST.spMode));
   }
 
+  let spReqSeq = 0;
   async function loadSpools() {
     const wrap = $('pjSpoolsTableWrap');
     if (!wrap) return;
     if (!ST.project) { wrap.innerHTML = emptyGuideHtml(); return; }
+    const mySeq = ++spReqSeq;
     try {
       const qs = new URLSearchParams({
         project: ST.project, mode: ST.spMode, page: String(ST.spPage), page_size: '50',
@@ -1278,9 +1280,11 @@ window.PROJECT = (function () {
         material: ST.spMat, dn_band: ST.spDn, wip_overdue: ST.spWipOver, excluded: ST.spExcluded, q: ST.spQ,
       });
       const d = await apiGet('spools?' + qs.toString());
+      if (mySeq !== spReqSeq) return;
       ST.spData = d;
       renderSpools(d);
     } catch (e) {
+      if (mySeq !== spReqSeq) return;
       toast('加载管段台账失败：' + e.message, true);
     }
   }
