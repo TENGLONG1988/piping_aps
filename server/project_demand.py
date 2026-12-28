@@ -7,6 +7,7 @@
 5. 管段台账实时关联「计划管理 → 日计划明细」(plan_items)，支持状态展示、多条历史弹窗、日计划状态筛选与托盘/分段覆盖统计。
 """
 import hashlib
+import json
 import io
 import os
 import re
@@ -731,12 +732,252 @@ def _spool_row_with_demand(r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_
     return d
 
 
+
+_COL_NUM_RE = re.compile(r'^-?\d+(?:\.\d+)?$')
+
+
+def _parse_col_filters(raw):
+    """解析前端传来的 Excel 表头多列筛选 JSON -> {col_key: set(str)}。"""
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        obj = raw
+    else:
+        try:
+            obj = json.loads(str(raw))
+        except Exception:
+            return {}
+    if not isinstance(obj, dict):
+        return {}
+    out = {}
+    for k, v in obj.items():
+        if not isinstance(k, str) or not k.strip():
+            continue
+        if isinstance(v, (list, tuple, set)):
+            vals = {str(x) for x in v if x is not None}
+            if vals:
+                out[k.strip()] = vals
+    return out
+
+
+def _sort_facet_vals(vals):
+    """按 Excel 习惯排序：数字升序、字符串自然序、空值/— 置底。"""
+    def _key(v):
+        s = str(v or '')
+        if s in ('', '—', '(空白)'):
+            return (2, 0.0, s)
+        cleaned = re.sub(r'[% ,t天根]+$', '', s)
+        if _COL_NUM_RE.match(cleaned):
+            try:
+                return (0, float(cleaned), s)
+            except ValueError:
+                pass
+        return (1, 0.0, s)
+    return sorted(vals, key=_key)
+
+
+def _group_dp_summary(item):
+    planned = int(item.get('dp_planned') or 0)
+    done = int(item.get('dp_done') or 0)
+    ov = int(item.get('dp_overdue') or 0)
+    if planned <= 0:
+        return '0'
+    return f'{done}/{planned}' + (f'逾{ov}' if ov > 0 else '')
+
+
+def _spool_dp_label(item):
+    st = item.get('dp_status') or 'none'
+    cnt = int(item.get('dp_count') or 0)
+    if st == 'none' or not cnt:
+        return '未排计划'
+    if st == 'done':
+        return '已落实'
+    if st == 'overdue':
+        od = int(item.get('dp_overdue_days') or 0)
+        return f'逾{od}天' if od > 0 else '已逾期'
+    return '计划中'
+
+
+def _pallet_col_val(item, col_key):
+    if col_key == 'fab_pallet':
+        return str(item.get('fab_pallet') or '')
+    if col_key == 'block':
+        return str(item.get('block') or '')
+    if col_key == 'area1':
+        return str(item.get('area1') or '')
+    if col_key == 'area_block':
+        return f"{item.get('area1') or ''}/{item.get('block') or ''}"
+    if col_key == 'install_req_date':
+        return str(item.get('install_req_date') or '') or '—'
+    if col_key == 'struct_status':
+        return str(item.get('struct_status') or '') or '未关联'
+    if col_key == 'total':
+        return str(int(item.get('total') or 0))
+    if col_key == 'total_inch':
+        return f"{float(item.get('total_inch') or 0):.1f}"
+    if col_key == 'wt_t':
+        return f"{float(item.get('wt_t') or 0):.2f}"
+    if col_key in ('un_mat_ready', 'un_open', 'un_cut', 'un_fit', 'un_weld', 'un_release', 'cut', 'fit', 'weld', 'release', 'handover', 'remaining'):
+        return str(int(item.get(col_key) or 0))
+    if col_key == 'un_handover':
+        n = int(item.get('un_handover') or 0)
+        return '齐套' if n == 0 else str(n)
+    if col_key == 'hoist':
+        return f"{int(item.get('hoist') or 0)} ({round(float(item.get('hoist_pct') or 0))}%)"
+    if col_key == 'install_done':
+        return f"{int(item.get('install_done') or 0)} ({round(float(item.get('install_pct') or 0))}%)"
+    if col_key == 'dp_summary':
+        return _group_dp_summary(item)
+    if col_key == 'handover_pct':
+        return f"{float(item.get('handover_pct') or 0):.1f}%"
+    return str(item.get(col_key) or '')
+
+
+def _spool_col_val(item, col_key):
+    if col_key == 'spool_no':
+        return str(item.get('spool_no') or '')
+    if col_key == 'area_block':
+        return f"{item.get('area1') or ''}/{item.get('block') or ''}"
+    if col_key == 'fab_pallet':
+        return str(item.get('fab_pallet') or '')
+    if col_key == 'install_req_date':
+        return str(item.get('install_req_date') or '') or '—'
+    if col_key == 'struct_status':
+        return str(item.get('struct_status') or '') or '未关联'
+    if col_key == 'assigned_team':
+        return str(item.get('assigned_team') or '') or '—'
+    if col_key == 'mat_dn':
+        return f"{item.get('material') or ''} · DN{round(float(item.get('dn_mm') or 0))}"
+    if col_key == 'mat_inch_dn':
+        return f"{item.get('material') or ''} · {float(item.get('inch_dia') or 0):.2f}\" (DN{round(float(item.get('dn_mm') or 0))})"
+    if col_key == 'weight_kg':
+        return f"{float(item.get('weight_kg') or 0):.1f}"
+    if col_key == 'stage_label':
+        return str(item.get('stage_label') or '')
+    if col_key == 'dwell_days':
+        dw = item.get('dwell_days')
+        return f"{dw}天" if dw is not None else '—'
+    if col_key == 'dp_status_label':
+        return _spool_dp_label(item)
+    if col_key in ('mat_ready_date', 'open_date', 'cut_date', 'fit_date', 'weld_date',
+                   'test_date', 'release_date', 'handover_date', 'hoist_date',
+                   'install_team', 'install_done_date', 'exc_cat1', 'exc_cat2', 'exc_descr'):
+        return str(item.get(col_key) or '') or '—'
+    if col_key == 'dcr_rev':
+        dcr = str(item.get('dcr_no') or '').strip()
+        rev = str(item.get('revision') or '').strip()
+        if dcr:
+            return dcr + (f' v{rev}' if rev else '')
+        return f'v{rev}' if rev else '—'
+    return str(item.get(col_key) or '')
+
+
+def _anomaly_col_val(item, col_key):
+    if col_key == 'severity':
+        return str(item.get('severity') or '')
+    if col_key == 'anomaly_name':
+        return str(item.get('anomaly_name') or '')
+    if col_key == 'spool_area_pal':
+        return f"{item.get('spool_no') or ''} · {item.get('area1') or ''}/{item.get('block_no') or ''} · {item.get('fab_pallet') or ''}"
+    if col_key == 'assigned_team':
+        return str(item.get('assigned_team') or '') or '—'
+    if col_key == 'detail':
+        return str(item.get('detail') or '') or '—'
+    if col_key == 'status_label':
+        return str(item.get('status_label') or '')
+    if col_key == 'assignee_due':
+        who = str(item.get('assignee') or '') or '—'
+        due = str(item.get('due_date') or '')
+        return f'{who} (截止 {due})' if due else who
+    return str(item.get(col_key) or '')
+
+
+def _apply_col_filters(items, col_filters, val_fn, skip_col=None):
+    if not col_filters:
+        return items
+    active = [(ck, allowed) for ck, allowed in col_filters.items() if ck != skip_col and allowed]
+    if not active:
+        return items
+    out = []
+    for it in items:
+        ok = True
+        for ck, allowed in active:
+            if val_fn(it, ck) not in allowed:
+                ok = False
+                break
+        if ok:
+            out.append(it)
+    return out
+
+
+def _build_facets_result(items, col_key, col_filters, val_fn, limit=1000):
+    base = _apply_col_filters(items, col_filters, val_fn, skip_col=col_key)
+    vals = _sort_facet_vals({val_fn(it, col_key) for it in base})
+    total_distinct = len(vals)
+    return {
+        'col': col_key,
+        'values': vals[:limit],
+        'total_distinct': total_distinct,
+        'truncated': total_distinct > limit,
+    }
+
+
+def query_anomalies_with_col_filters(c, project_no, category='all', code='all', severity='all',
+                                     status='active', team='all', q='', page=1, page_size=50,
+                                     col_filters='', col_facets=''):
+    cf = _parse_col_filters(col_filters)
+    cf_col = (col_facets or '').strip()
+    if not cf and not cf_col:
+        return pj.build_anomalies_board(
+            c, project_no, category=category, code=code, severity=severity,
+            status=status, team=team, q=q, page=page, page_size=page_size,
+        )
+    # 复用基础看板 KPI/趋势/字典，再对全量异常行执行 Excel 多列联动筛选与重算分页
+    base = pj.build_anomalies_board(
+        c, project_no, category=category, code=code, severity=severity,
+        status=status, team=team, q=q, page=1, page_size=10,
+    )
+    where, params = pj._build_anomaly_where(project_no, category, code, severity, status, team, q)
+    cur_r = c.execute(f"""
+SELECT id, spool_no, anomaly_code, category, anomaly_name, severity, dept, detail,
+       area1, block_no, fab_pallet, assigned_team, status, assignee, due_date,
+       forward_note, forwarded_by, forwarded_at, closed_at, closed_by, is_active, updated_at
+FROM project_anomalies
+WHERE {where}
+ORDER BY CASE severity WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END,
+         CASE status WHEN 'open' THEN 0 WHEN 'forwarded' THEN 1 ELSE 2 END,
+         id ASC
+""", params)
+    cols = [d[0] for d in cur_r.description]
+    all_items = []
+    for r in cur_r.fetchall():
+        d = dict(zip(cols, r))
+        d['category_label'] = pj.CATEGORY_LABELS.get(d['category'], d['category'])
+        d['status_label'] = pj.STATUS_LABELS.get(d['status'], d['status'])
+        all_items.append(d)
+    if cf_col:
+        return _build_facets_result(all_items, cf_col, cf, _anomaly_col_val)
+    filtered = _apply_col_filters(all_items, cf, _anomaly_col_val)
+    total_filtered = len(filtered)
+    page_size = min(200, max(10, int(page_size or 50)))
+    max_pg = max(1, (total_filtered + page_size - 1) // page_size)
+    page = min(max(1, int(page or 1)), max_pg)
+    sliced = filtered[(page - 1) * page_size: page * page_size]
+    base['total_filtered'] = total_filtered
+    base['page'] = page
+    base['page_size'] = page_size
+    base['items'] = sliced
+    return base
+
+
 def query_spools_with_demand(c, project_no, mode='spool', page=1, page_size=50, **flt):
     init_demand_db(c)
     today_d = pj.today_str()
     b = c.execute('SELECT ref_date FROM project_import_batches WHERE project_no=? ORDER BY id DESC LIMIT 1', (project_no,)).fetchone()
     ref_date = (b[0] if b and b[0] else today_d)
     daily_plan_flt = (flt.pop('daily_plan', '') or '').strip().lower()
+    col_filters = _parse_col_filters(flt.pop('col_filters', ''))
+    col_facets = (flt.pop('col_facets', '') or '').strip()
     where, params = _build_spool_where_aliased(project_no, alias='s', **flt)
     by_pallet, by_block = _load_struct_maps(c, project_no)
     dp_proj_pipe, dp_empty_proj = _load_daily_plan_map(c, project_no)
@@ -744,6 +985,7 @@ def query_spools_with_demand(c, project_no, mode='spool', page=1, page_size=50, 
     flt_opts = pj._project_filter_options(c, project_no)
 
     if mode == 'pallet':
+        need_all_dp = bool(col_facets == 'dp_summary' or 'dp_summary' in col_filters)
         if not caps['has_pallet']:
             # 无制作托盘号项目（如海工 F502HULL）：自动降级为「分段聚合」
             rows = c.execute(f"""
@@ -768,21 +1010,19 @@ ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) 
          SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) ASC,
          s.block_no ASC
 """, params).fetchall()
-            total = len(rows)
-            page = max(1, int(page or 1))
-            page_size = min(200, max(10, int(page_size or 50)))
-            sliced = rows[(page - 1) * page_size: page * page_size]
-            dp_blk_stats = _compute_group_daily_plan_stats(
-                c, where, params, 'block_no', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+            dp_all_blk = (
+                _compute_group_daily_plan_stats(
+                    c, where, params, 'block_no', [r[0] for r in rows], dp_proj_pipe, dp_empty_proj, today_d
+                ) if need_all_dp else None
             )
-            items = []
-            for r in sliced:
+
+            def _build_blk_item(r, dp_map):
                 tot = r[2]
                 un_hand = r[9]
                 done_hand = tot - un_hand
                 blk_short = pj._short_block(r[0]) or r[0]
-                dp_st = dp_blk_stats.get(r[0], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0})
-                items.append({
+                dp_st = (dp_map or {}).get(r[0], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0})
+                return {
                     'fab_pallet': '', 'area1': r[1], 'block': blk_short, 'block_raw': r[0],
                     **dp_st,
                     'install_req_date': '',
@@ -796,7 +1036,37 @@ ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) 
                     'handover_pct': round(done_hand * 100.0 / tot, 1) if tot else 0.0,
                     'hoist_pct': round(r[15] * 100.0 / tot, 1) if tot else 0.0,
                     'install_pct': round(r[16] * 100.0 / tot, 1) if tot else 0.0,
-                })
+                }
+
+            if col_facets or col_filters:
+                all_items = [_build_blk_item(r, dp_all_blk) for r in rows]
+                if col_facets:
+                    return _build_facets_result(all_items, col_facets, col_filters, _pallet_col_val)
+                filtered_items = _apply_col_filters(all_items, col_filters, _pallet_col_val)
+                total = len(filtered_items)
+                page_size = min(200, max(10, int(page_size or 50)))
+                max_pg = max(1, (total + page_size - 1) // page_size)
+                page = min(max(1, int(page or 1)), max_pg)
+                items = filtered_items[(page - 1) * page_size: page * page_size]
+                if not need_all_dp and items:
+                    dp_page = _compute_group_daily_plan_stats(
+                        c, where, params, 'block_no', [it['block_raw'] for it in items], dp_proj_pipe, dp_empty_proj, today_d
+                    )
+                    for it in items:
+                        it.update(dp_page.get(it['block_raw'], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0}))
+                return {
+                    'mode': 'pallet', 'group_by_block': True, 'capabilities': caps, 'filter_options': flt_opts,
+                    'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
+                }
+
+            total = len(rows)
+            page = max(1, int(page or 1))
+            page_size = min(200, max(10, int(page_size or 50)))
+            sliced = rows[(page - 1) * page_size: page * page_size]
+            dp_blk_stats = _compute_group_daily_plan_stats(
+                c, where, params, 'block_no', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+            )
+            items = [_build_blk_item(r, dp_blk_stats) for r in sliced]
             return {
                 'mode': 'pallet', 'group_by_block': True, 'capabilities': caps, 'filter_options': flt_opts,
                 'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
@@ -828,21 +1098,19 @@ ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END 
          SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) ASC,
          s.fab_pallet ASC
 """, params).fetchall()
-        total = len(rows)
-        page = max(1, int(page or 1))
-        page_size = min(200, max(10, int(page_size or 50)))
-        sliced = rows[(page - 1) * page_size: page * page_size]
-        dp_pal_stats = _compute_group_daily_plan_stats(
-            c, where, params, 'fab_pallet', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+        dp_all_pal = (
+            _compute_group_daily_plan_stats(
+                c, where, params, 'fab_pallet', [r[0] for r in rows], dp_proj_pipe, dp_empty_proj, today_d
+            ) if need_all_dp else None
         )
-        items = []
-        for r in sliced:
+
+        def _build_pal_item(r, dp_map):
             tot = r[4]
             un_hand = r[12]
             done_hand = tot - un_hand
             st_info = _resolve_struct_status(r[0], r[2], by_pallet, by_block)
-            dp_st = dp_pal_stats.get(r[0], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0})
-            items.append({
+            dp_st = (dp_map or {}).get(r[0], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0})
+            return {
                 'fab_pallet': r[0], 'area1': r[1], 'block': pj._short_block(r[2]),
                 **dp_st,
                 'install_req_date': r[3],
@@ -853,7 +1121,37 @@ ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END 
                 'cut': r[13], 'fit': r[14], 'weld': r[15], 'release': r[16], 'handover': r[17],
                 'remaining': un_hand,
                 'handover_pct': round(done_hand * 100.0 / tot, 1) if tot else 0.0,
-            })
+            }
+
+        if col_facets or col_filters:
+            all_items = [_build_pal_item(r, dp_all_pal) for r in rows]
+            if col_facets:
+                return _build_facets_result(all_items, col_facets, col_filters, _pallet_col_val)
+            filtered_items = _apply_col_filters(all_items, col_filters, _pallet_col_val)
+            total = len(filtered_items)
+            page_size = min(200, max(10, int(page_size or 50)))
+            max_pg = max(1, (total + page_size - 1) // page_size)
+            page = min(max(1, int(page or 1)), max_pg)
+            items = filtered_items[(page - 1) * page_size: page * page_size]
+            if not need_all_dp and items:
+                dp_page = _compute_group_daily_plan_stats(
+                    c, where, params, 'fab_pallet', [it['fab_pallet'] for it in items], dp_proj_pipe, dp_empty_proj, today_d
+                )
+                for it in items:
+                    it.update(dp_page.get(it['fab_pallet'], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0}))
+            return {
+                'mode': 'pallet', 'group_by_block': False, 'capabilities': caps, 'filter_options': flt_opts,
+                'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
+            }
+
+        total = len(rows)
+        page = max(1, int(page or 1))
+        page_size = min(200, max(10, int(page_size or 50)))
+        sliced = rows[(page - 1) * page_size: page * page_size]
+        dp_pal_stats = _compute_group_daily_plan_stats(
+            c, where, params, 'fab_pallet', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+        )
+        items = [_build_pal_item(r, dp_pal_stats) for r in sliced]
         return {
             'mode': 'pallet', 'group_by_block': False, 'capabilities': caps, 'filter_options': flt_opts,
             'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
@@ -885,7 +1183,7 @@ LEFT JOIN project_demand_plans d
 
     wip_over = flt.get('wip_overdue') or ''
     has_dp_filter = daily_plan_flt in ('none', 'planned', 'overdue', 'done', 'has')
-    if wip_over in ('7', '14') or has_dp_filter:
+    if wip_over in ('7', '14') or has_dp_filter or col_filters or col_facets:
         extra_w = " AND s.current_stage IN ('cut','fit','weld','release')" if wip_over in ('7', '14') else ''
         all_rows = c.execute(
             f"{spool_cols_sql} WHERE {where}{extra_w} "
@@ -912,6 +1210,28 @@ LEFT JOIN project_demand_plans d
             filtered.append((age, r))
         if thr is not None:
             filtered.sort(key=lambda x: (1 if not x[1][22] else 0, x[1][22] or '', -(x[0] or 0), x[1][0]))
+
+        if col_facets or col_filters:
+            all_items = [
+                _spool_row_with_demand(
+                    r, ref_date, by_pallet, by_block, exc_proj_pipe, exc_empty_proj,
+                    age, dp_proj_pipe, dp_empty_proj, today_d,
+                )
+                for age, r in filtered
+            ]
+            if col_facets:
+                return _build_facets_result(all_items, col_facets, col_filters, _spool_col_val)
+            matched = _apply_col_filters(all_items, col_filters, _spool_col_val)
+            total = len(matched)
+            page_size = min(200, max(10, int(page_size or 50)))
+            max_pg = max(1, (total + page_size - 1) // page_size)
+            page = min(max(1, int(page or 1)), max_pg)
+            items = matched[(page - 1) * page_size: page * page_size]
+            return {
+                'mode': 'spool', 'capabilities': caps, 'filter_options': flt_opts,
+                'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
+            }
+
         total = len(filtered)
         page = max(1, int(page or 1))
         page_size = min(200, max(10, int(page_size or 50)))
@@ -951,7 +1271,6 @@ LIMIT ? OFFSET ?
         'mode': 'spool', 'capabilities': caps, 'filter_options': flt_opts,
         'total': total, 'page': page, 'page_size': page_size, 'items': items, 'ref_date': ref_date,
     }
-
 
 def export_spools_with_demand(c, project_no, **flt):
     init_demand_db(c)

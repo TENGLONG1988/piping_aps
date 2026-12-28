@@ -1050,7 +1050,7 @@ window.UI_PRO = (function () {
   }
 
 
-  /* ---------- 6. Universal Excel-like Header Filter Engine (Full-Dataset Only + Server-Filter Reset) ---------- */
+  /* ---------- 6. Universal Excel-like Header Filter Engine (DOM + Server Full-Dataset Multi-Column Cascading) ---------- */
   function initTableFilters() {
     const SKIP_IDS = new Set(['excGrid', 'planGrid', 'planWeeklyGrid']);
     const SKIP_HEADERS = new Set(['', '操作', '选择', '全选', '#']);
@@ -1063,8 +1063,177 @@ window.UI_PRO = (function () {
       'table.todo-grid',
       'table.dm-table'
     ].join(', ');
-    const filterState = new Map(); // tableKey -> Map(colIdx -> Set(values))
+    const filterState = new Map(); // DOM tableKey -> Map(colIdx -> Set(values))
+    const serverFilterState = new Map(); // serverKey -> Map(colKey -> Set(values))
+    const serverColLabels = new Map(); // serverKey -> Map(colKey -> headerLabel)
+    const lastServerParams = { spools: null, anomalies: null };
+    const forceResetPage = { spools: false, anomalies: false };
     let scanTimer = null;
+
+    const SPOOLS_COL_MAP = {
+      '制作托盘号': 'fab_pallet',
+      '制作托盘': 'fab_pallet',
+      '分段号': 'block',
+      '所属区域': 'area1',
+      '区域/分段': 'area_block',
+      '安装需求日期': 'install_req_date',
+      '结构制作状态': 'struct_status',
+      '总根数': 'total',
+      '总寸径': 'total_inch',
+      '总重(t)': 'wt_t',
+      '未配齐': 'un_mat_ready',
+      '未开料': 'un_open',
+      '未下料': 'un_cut',
+      '未组对': 'un_fit',
+      '未焊接': 'un_weld',
+      '未放行': 'un_release',
+      '未交接': 'un_handover',
+      '已下料': 'cut',
+      '已组对': 'fit',
+      '已焊接': 'weld',
+      '已放行': 'release',
+      '已交接': 'handover',
+      '剩余': 'remaining',
+      '已吊装': 'hoist',
+      '已安装': 'install_done',
+      '日计划(落实/已排)': 'dp_summary',
+      '齐套率': 'handover_pct',
+      '交接齐套率': 'handover_pct',
+      '管段号': 'spool_no',
+      '应属班组': 'assigned_team',
+      '内场班组': 'assigned_team',
+      '材质/DN': 'mat_dn',
+      '材质 · 寸径(DN)': 'mat_inch_dn',
+      '重量(kg)': 'weight_kg',
+      '当前阶段': 'stage_label',
+      '滞留(天)': 'dwell_days',
+      '日计划落实': 'dp_status_label',
+      '材料配齐': 'mat_ready_date',
+      '已开料': 'open_date',
+      '下料': 'cut_date',
+      '组对': 'fit_date',
+      '焊接': 'weld_date',
+      '试压 / 报告': 'test_date',
+      '放行': 'release_date',
+      '放行 / 报告': 'release_date',
+      '交接集配': 'handover_date',
+      '吊装日期': 'hoist_date',
+      '安装班组': 'install_team',
+      '安装完成': 'install_done_date',
+      '变更单 / 版本': 'dcr_rev',
+      '异常大类': 'exc_cat1',
+      '现场异常': 'exc_cat1',
+      '异常小类': 'exc_cat2',
+      '异常描述': 'exc_descr',
+    };
+
+    const ANOMALIES_COL_MAP = {
+      '级别': 'severity',
+      '标准化异常名称': 'anomaly_name',
+      '管段 / 区域 / 托盘': 'spool_area_pal',
+      '应属班组': 'assigned_team',
+      '异常详情': 'detail',
+      '状态': 'status_label',
+      '责任人 / 截止日': 'assignee_due',
+    };
+
+    function serverKeyOf(target, proj, mode) {
+      return target + '@' + (proj || '') + '@' + (mode || (target === 'spools' ? 'spool' : 'anomalies'));
+    }
+
+    function currentServerCtx(target) {
+      const sp = lastServerParams[target];
+      const proj = (sp && sp.get('project')) || ($id('pjProjSel') && $id('pjProjSel').value) || '';
+      let mode = target === 'spools' ? 'spool' : 'anomalies';
+      if (target === 'spools') {
+        const activeBtn = document.querySelector('#project-view-spools [data-sp-mode].active');
+        mode = (activeBtn && activeBtn.dataset.spMode) || (sp && sp.get('mode')) || 'spool';
+      }
+      return { target, proj, mode, key: serverKeyOf(target, proj, mode) };
+    }
+
+    function serializeServerFilters(st, skipCol) {
+      if (!st || !st.size) return '';
+      const obj = {};
+      let cnt = 0;
+      for (const [k, setVal] of st.entries()) {
+        if (k === skipCol || !setVal || !setVal.size) continue;
+        obj[k] = [...setVal];
+        cnt += 1;
+      }
+      return cnt ? JSON.stringify(obj) : '';
+    }
+
+    function getServerState(key) {
+      let m = serverFilterState.get(key);
+      if (!m) {
+        m = new Map();
+        serverFilterState.set(key, m);
+      }
+      return m;
+    }
+
+    function reloadServerTarget(target) {
+      forceResetPage[target] = true;
+      if (target === 'spools') {
+        const activeBtn = document.querySelector('#project-view-spools [data-sp-mode].active');
+        if (activeBtn) { activeBtn.click(); return; }
+      } else if (target === 'anomalies') {
+        const stSel = $id('pjAnStatusSel');
+        if (stSel) { stSel.dispatchEvent(new Event('change')); return; }
+      }
+      const ref = $id('pjBtnRefresh');
+      if (ref) ref.click();
+    }
+
+    // 拦截 /api/project/spools 与 /api/project/anomalies，自动注入服务端全量 col_filters 并记录最新查询参数
+    const rawFetch = window.fetch.bind(window);
+    if (!window.__apsColFilterFetchWrapped) {
+      window.__apsColFilterFetchWrapped = true;
+      window.fetch = function (input, init) {
+        let url = typeof input === 'string' ? input : (input && input.url) || '';
+        const isSpools = url.indexOf('/api/project/spools') !== -1 && url.indexOf('/export') === -1;
+        const isAnom = url.indexOf('/api/project/anomalies') !== -1 && url.indexOf('/export') === -1 && url.indexOf('/forward') === -1 && url.indexOf('/status') === -1;
+        if (isSpools || isAnom) {
+          const target = isSpools ? 'spools' : 'anomalies';
+          try {
+            const uObj = new URL(url, window.location.origin);
+            const sp = uObj.searchParams;
+            const proj = sp.get('project') || ($id('pjProjSel') && $id('pjProjSel').value) || '';
+            const mode = isSpools ? (sp.get('mode') || 'spool') : 'anomalies';
+            const clean = new URLSearchParams(sp.toString());
+            clean.delete('page');
+            clean.delete('page_size');
+            clean.delete('col_filters');
+            lastServerParams[target] = clean;
+
+            const sKey = serverKeyOf(target, proj, mode);
+            const st = serverFilterState.get(sKey);
+            const cfJson = serializeServerFilters(st);
+            let changed = false;
+            if (cfJson) {
+              sp.set('col_filters', cfJson);
+              changed = true;
+            } else if (sp.has('col_filters')) {
+              sp.delete('col_filters');
+              changed = true;
+            }
+            if (forceResetPage[target]) {
+              forceResetPage[target] = false;
+              if (sp.get('page') !== '1') {
+                sp.set('page', '1');
+                changed = true;
+              }
+            }
+            if (changed) {
+              const nextUrl = uObj.pathname + '?' + sp.toString();
+              input = typeof input === 'string' ? nextUrl : new Request(nextUrl, input);
+            }
+          } catch (_) {}
+        }
+        return rawFetch(input, init);
+      };
+    }
 
     function injectFilterBarStyle() {
       if ($id('apsTblFltBarStyle')) return;
@@ -1090,8 +1259,8 @@ window.UI_PRO = (function () {
   line-height: 1.4;
 }
 .utbl-srv-note {
-  margin: 0 0 8px 0;
-  font-size: 12px;
+  padding: 4px 0 6px 0;
+  font-size: 11px;
   color: var(--ink-3, #64748b);
 }
 [data-theme="dark"] .utbl-active-bar {
@@ -1101,11 +1270,15 @@ window.UI_PRO = (function () {
       document.head.appendChild(st);
     }
 
-    function isServerPaginatedTable(table) {
-      if (!table) return false;
-      // 后端分页表（项目看板管段台账/托盘聚合/分段聚合、数据异常明细、工人报工分页等）
-      // 禁止仅过滤当前页 DOM 行（否则会导致“1 页能显示完却分成多页”与跨页漏数据）
-      if (table.closest('#pjSpoolsTableWrap, #pjAnomaliesBody')) return true;
+    function serverTargetOf(table) {
+      if (!table) return null;
+      if (table.closest('#pjSpoolsTableWrap')) return 'spools';
+      if (table.closest('#pjAnomaliesBody')) return 'anomalies';
+      return null;
+    }
+
+    function isNonServerPaginatedTable(table) {
+      if (!table || serverTargetOf(table)) return false;
       const wrap = table.closest('.pj-table-wrap, .table-wrap');
       if (wrap) {
         const next = wrap.nextElementSibling;
@@ -1130,6 +1303,12 @@ window.UI_PRO = (function () {
         return (clone.textContent || '').replace(/\s+/g, ' ').trim();
       }
       return (el.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+
+    function resolveServerColKey(target, th) {
+      const raw = normCellText(th).replace(/[↑↓▲▼]+$/g, '').trim();
+      const map = target === 'anomalies' ? ANOMALIES_COL_MAP : SPOOLS_COL_MAP;
+      return map[raw] || '';
     }
 
     function headerCellsOf(table) {
@@ -1221,6 +1400,36 @@ window.UI_PRO = (function () {
       }
     }
 
+    function syncServerActiveBar(table, ctx) {
+      const host = table.parentElement;
+      if (!host) return;
+      const st = serverFilterState.get(ctx.key);
+      let bar = host.querySelector(':scope > .utbl-active-bar');
+      if (!st || !st.size) {
+        if (bar) bar.remove();
+        return;
+      }
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'utbl-active-bar';
+        host.insertBefore(bar, table);
+      }
+      const lblMap = serverColLabels.get(ctx.key) || new Map();
+      const tags = [...st.keys()].map(ck => esc(lblMap.get(ck) || ck) + '(' + st.get(ck).size + ')').join(' · ');
+      bar.innerHTML =
+        '<span>全量表头筛选：<b>' + tags + '</b></span>' +
+        '<button type="button" class="btn" data-utbl-srv-reset="1">重置表头筛选</button>';
+      const resetBtn = bar.querySelector('[data-utbl-srv-reset]');
+      if (resetBtn) {
+        resetBtn.onclick = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          st.clear();
+          reloadServerTarget(ctx.target);
+        };
+      }
+    }
+
     function applyFilters(table, key) {
       const st = filterState.get(key);
       const rows = dataRowsOf(table);
@@ -1260,7 +1469,7 @@ window.UI_PRO = (function () {
       });
     }
 
-    function openPanel(table, th, colIdx, key) {
+    function mountPanel(th) {
       let panel = $id('utblFltPanel');
       if (!panel) {
         panel = document.createElement('div');
@@ -1269,89 +1478,16 @@ window.UI_PRO = (function () {
         document.body.appendChild(panel);
       }
       if (panel._hide) panel._hide();
-
-      const label = normCellText(th) || ('列 ' + (colIdx + 1));
-      const st = getState(key);
-      const cur = st.get(colIdx);
-      const rows = dataRowsOf(table);
-      const baseRows = rows.filter(tr => {
-        for (const [otherIdx, allowed] of st.entries()) {
-          if (otherIdx === colIdx) continue;
-          if (!allowed.has(rowVal(tr, otherIdx))) return false;
-        }
-        return true;
-      });
-      const vals = sortVals([...new Set(baseRows.map(tr => rowVal(tr, colIdx)))]);
-      const disp = v => v === '' ? '(空白)' : v;
-
-      const listHtml = vals.length
-        ? vals.map(v => '<label data-val="' + esc(v.toLowerCase()) + '"><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> <span>' + esc(disp(v)) + '</span></label>').join('')
-        : '<div style="padding:8px 0;color:var(--ink-4);text-align:center">当前筛选条件下无可选值</div>';
-
-      const clearAllHtml = st.size > 0
-        ? '<button type="button" class="flt-clear-all" data-op="clear-all">重置全部列筛选</button>'
-        : '';
-
-      panel.innerHTML =
-        '<div class="flt-title">筛选：' + esc(label) + '（' + vals.length + '）</div>' +
-        '<div class="flt-search-wrap"><input type="search" class="flt-search" placeholder="搜索筛选值…" autocomplete="off"></div>' +
-        '<div class="flt-ops"><button type="button" class="btn" data-op="all">全选</button><button type="button" class="btn" data-op="none">清空</button></div>' +
-        '<div class="flt-list">' + listHtml + '</div>' +
-        '<div class="flt-foot">' + clearAllHtml +
-          '<button type="button" class="btn btn-primary" data-op="ok">确定</button>' +
-          '<button type="button" class="btn" data-op="clear">清除此列</button></div>';
-
       const rect = th.getBoundingClientRect();
       panel.style.display = 'block';
-      const pw = Math.min(248, window.innerWidth - 16);
-      const ph = Math.min(panel.offsetHeight || 300, 360);
+      const pw = Math.min(260, window.innerWidth - 16);
+      const ph = Math.min(panel.offsetHeight || 320, 380);
       const left = Math.max(8, Math.min(rect.left, window.innerWidth - pw - 8));
       const top = (rect.bottom + 4 + ph <= window.innerHeight - 8)
         ? rect.bottom + 4
         : Math.max(8, rect.top - ph - 4);
       panel.style.left = left + 'px';
       panel.style.top = top + 'px';
-
-      const searchEl = panel.querySelector('.flt-search');
-      const labels = [...panel.querySelectorAll('.flt-list label')];
-      const boxes = [...panel.querySelectorAll('.flt-list input[type="checkbox"]')];
-
-      if (searchEl) {
-        searchEl.oninput = () => {
-          const q = searchEl.value.trim().toLowerCase();
-          labels.forEach(lb => {
-            const match = !q || (lb.dataset.val || '').includes(q) || (q === '空白' && lb.dataset.val === '');
-            lb.style.display = match ? '' : 'none';
-          });
-        };
-        setTimeout(() => { try { searchEl.focus(); } catch (e) { /* ignore */ } }, 10);
-      }
-
-      panel.onclick = e => {
-        const btn = e.target.closest('[data-op]');
-        if (!btn) return;
-        const op = btn.dataset.op;
-        const visibleBoxes = boxes.filter(b => b.closest('label').style.display !== 'none');
-        if (op === 'all') {
-          visibleBoxes.forEach(b => { b.checked = true; });
-        } else if (op === 'none') {
-          visibleBoxes.forEach(b => { b.checked = false; });
-        } else if (op === 'ok') {
-          const picked = boxes.filter(b => b.checked).map(b => b.value);
-          if (!vals.length || picked.length === vals.length || !picked.length) st.delete(colIdx);
-          else st.set(colIdx, new Set(picked));
-          hide();
-          applyFilters(table, key);
-        } else if (op === 'clear') {
-          st.delete(colIdx);
-          hide();
-          applyFilters(table, key);
-        } else if (op === 'clear-all') {
-          st.clear();
-          hide();
-          applyFilters(table, key);
-        }
-      };
 
       function onKey(e) {
         if (e.key === 'Escape') hide();
@@ -1369,6 +1505,150 @@ window.UI_PRO = (function () {
         document.addEventListener('keydown', onKey);
       }, 0);
       panel._hide = hide;
+      return { panel, hide };
+    }
+
+    function renderFilterChecklist(panel, hide, opts) {
+      const { label, vals, cur, hasAnyFilter, noteText, onApply, onClear, onClearAll } = opts;
+      const disp = v => v === '' ? '(空白)' : v;
+      const listHtml = vals.length
+        ? vals.map(v => '<label data-val="' + esc(String(v).toLowerCase()) + '"><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> <span>' + esc(disp(v)) + '</span></label>').join('')
+        : '<div style="padding:8px 0;color:var(--ink-4);text-align:center">当前筛选条件下无可选值</div>';
+      const clearAllHtml = hasAnyFilter
+        ? '<button type="button" class="flt-clear-all" data-op="clear-all">重置全部列筛选</button>'
+        : '';
+      const noteHtml = noteText ? '<div class="utbl-srv-note">' + esc(noteText) + '</div>' : '';
+
+      panel.innerHTML =
+        '<div class="flt-title">筛选：' + esc(label) + '（' + vals.length + '）</div>' +
+        '<div class="flt-search-wrap"><input type="search" class="flt-search" placeholder="搜索筛选值…" autocomplete="off"></div>' +
+        noteHtml +
+        '<div class="flt-ops"><button type="button" class="btn" data-op="all">全选</button><button type="button" class="btn" data-op="none">清空</button></div>' +
+        '<div class="flt-list">' + listHtml + '</div>' +
+        '<div class="flt-foot">' + clearAllHtml +
+          '<button type="button" class="btn btn-primary" data-op="ok">确定</button>' +
+          '<button type="button" class="btn" data-op="clear">清除此列</button></div>';
+
+      const searchEl = panel.querySelector('.flt-search');
+      const labels = [...panel.querySelectorAll('.flt-list label')];
+      const boxes = [...panel.querySelectorAll('.flt-list input[type="checkbox"]')];
+
+      if (searchEl) {
+        searchEl.oninput = () => {
+          const q = searchEl.value.trim().toLowerCase();
+          labels.forEach(lb => {
+            const match = !q || (lb.dataset.val || '').includes(q) || (q === '空白' && (lb.dataset.val === '' || lb.dataset.val === '—'));
+            lb.style.display = match ? '' : 'none';
+          });
+        };
+        setTimeout(() => { try { searchEl.focus(); } catch (e) { /* ignore */ } }, 10);
+      }
+
+      panel.onclick = e => {
+        const btn = e.target.closest('[data-op]');
+        if (!btn) return;
+        const op = btn.dataset.op;
+        const visibleBoxes = boxes.filter(b => b.closest('label').style.display !== 'none');
+        if (op === 'all') {
+          visibleBoxes.forEach(b => { b.checked = true; });
+        } else if (op === 'none') {
+          visibleBoxes.forEach(b => { b.checked = false; });
+        } else if (op === 'ok') {
+          const picked = boxes.filter(b => b.checked).map(b => b.value);
+          hide();
+          onApply(picked, vals);
+        } else if (op === 'clear') {
+          hide();
+          onClear();
+        } else if (op === 'clear-all') {
+          hide();
+          onClearAll();
+        }
+      };
+    }
+
+    function openPanel(table, th, colIdx, key) {
+      const { panel, hide } = mountPanel(th);
+      const label = normCellText(th) || ('列 ' + (colIdx + 1));
+      const st = getState(key);
+      const cur = st.get(colIdx);
+      const rows = dataRowsOf(table);
+      const baseRows = rows.filter(tr => {
+        for (const [otherIdx, allowed] of st.entries()) {
+          if (otherIdx === colIdx) continue;
+          if (!allowed.has(rowVal(tr, otherIdx))) return false;
+        }
+        return true;
+      });
+      const vals = sortVals([...new Set(baseRows.map(tr => rowVal(tr, colIdx)))]);
+      renderFilterChecklist(panel, hide, {
+        label,
+        vals,
+        cur,
+        hasAnyFilter: st.size > 0,
+        noteText: '',
+        onApply: (picked, allVals) => {
+          if (!allVals.length || picked.length === allVals.length || !picked.length) st.delete(colIdx);
+          else st.set(colIdx, new Set(picked));
+          applyFilters(table, key);
+        },
+        onClear: () => { st.delete(colIdx); applyFilters(table, key); },
+        onClearAll: () => { st.clear(); applyFilters(table, key); },
+      });
+    }
+
+    let facetReqSeq = 0;
+    async function openServerPanel(table, th, colKey, ctx) {
+      const { panel, hide } = mountPanel(th);
+      const label = normCellText(th).replace(/[↑↓▲▼]+$/g, '').trim() || colKey;
+      const st = getServerState(ctx.key);
+      const cur = st.get(colKey);
+      const mySeq = ++facetReqSeq;
+      panel.innerHTML =
+        '<div class="flt-title">筛选：' + esc(label) + '</div>' +
+        '<div style="padding:18px 8px;text-align:center;color:var(--ink-3);font-size:12px">正在加载全量筛选项…</div>';
+
+      const qs = new URLSearchParams(lastServerParams[ctx.target] ? lastServerParams[ctx.target].toString() : '');
+      qs.set('target', ctx.target);
+      qs.set('col', colKey);
+      if (ctx.proj && !qs.get('project')) qs.set('project', ctx.proj);
+      if (ctx.target === 'spools' && !qs.get('mode')) qs.set('mode', ctx.mode);
+      const otherCf = serializeServerFilters(st, colKey);
+      if (otherCf) qs.set('col_filters', otherCf);
+      else qs.delete('col_filters');
+
+      try {
+        const res = await rawFetch('/api/project/col_facets?' + qs.toString());
+        if (mySeq !== facetReqSeq || panel.style.display === 'none') return;
+        const data = await res.json();
+        if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+        const vals = Array.isArray(data.values) ? data.values.map(v => String(v)) : [];
+        const noteText = data.truncated
+          ? ('全量共 ' + data.total_distinct + ' 个不同值，当前展示前 ' + vals.length + ' 项')
+          : '';
+        renderFilterChecklist(panel, hide, {
+          label,
+          vals,
+          cur,
+          hasAnyFilter: st.size > 0,
+          noteText,
+          onApply: (picked, allVals) => {
+            if (!allVals.length || (!data.truncated && picked.length === allVals.length) || !picked.length) {
+              st.delete(colKey);
+            } else {
+              st.set(colKey, new Set(picked));
+            }
+            reloadServerTarget(ctx.target);
+          },
+          onClear: () => { st.delete(colKey); reloadServerTarget(ctx.target); },
+          onClearAll: () => { st.clear(); reloadServerTarget(ctx.target); },
+        });
+      } catch (err) {
+        if (mySeq !== facetReqSeq || panel.style.display === 'none') return;
+        panel.innerHTML =
+          '<div class="flt-title">筛选：' + esc(label) + '</div>' +
+          '<div style="padding:12px 8px;color:var(--red,#dc2626);font-size:12px">加载全量筛选项失败：' + esc(err && err.message || '网络错误') + '</div>';
+      }
     }
 
     function ensureProjectResetButtons() {
@@ -1380,8 +1660,12 @@ window.UI_PRO = (function () {
         btn.id = 'pjSpBtnReset';
         btn.className = 'btn';
         btn.textContent = '重置筛选';
-        btn.title = '一键清空区域、阶段、班组、材质、管径、滞留、托盘及搜索词';
+        btn.title = '一键清空区域、阶段、班组、材质、管径、滞留、托盘、搜索词及全部表头筛选';
         btn.addEventListener('click', () => {
+          const ctx = currentServerCtx('spools');
+          const st = serverFilterState.get(ctx.key);
+          if (st) st.clear();
+          forceResetPage.spools = true;
           const defaults = {
             pjSpArea1: 'all', pjSpStage: 'all', pjSpTeam: 'all',
             pjSpMat: 'all', pjSpDn: 'all', pjSpWipOver: '', pjSpExcl: '0',
@@ -1408,7 +1692,6 @@ window.UI_PRO = (function () {
           } else if ($id('pjBtnRefresh')) {
             $id('pjBtnRefresh').click();
           }
-          // 若搜索框有旧关键词，补一次 Enter 触发服务端清词
           if (sEl) {
             sEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
           }
@@ -1416,7 +1699,7 @@ window.UI_PRO = (function () {
         spToolbarR.insertBefore(btn, spToolbarR.firstChild);
       }
 
-      // 2. 数据异常工具栏：若存在搜索或筛选控件，补充「重置筛选」按钮
+      // 2. 数据异常工具栏：补充「重置筛选」按钮
       const anToolbar = document.querySelector('#pjAnomaliesBody .pj-toolbar');
       if (anToolbar && !$id('pjAnBtnReset')) {
         const right = anToolbar.querySelector('.pj-toolbar-r') || anToolbar;
@@ -1425,7 +1708,12 @@ window.UI_PRO = (function () {
         btn.id = 'pjAnBtnReset';
         btn.className = 'btn';
         btn.textContent = '重置筛选';
+        btn.title = '一键清空工具栏筛选与全部表头筛选';
         btn.addEventListener('click', () => {
+          const ctx = currentServerCtx('anomalies');
+          const st = serverFilterState.get(ctx.key);
+          if (st) st.clear();
+          forceResetPage.anomalies = true;
           let lastSel = null;
           anToolbar.querySelectorAll('select').forEach(sel => {
             const want = sel.querySelector('option[value="active"]') ? 'active'
@@ -1438,16 +1726,62 @@ window.UI_PRO = (function () {
             qInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
           }
           if (lastSel) lastSel.dispatchEvent(new Event('change'));
-          else if ($id('pjBtnRefresh')) $id('pjBtnRefresh').click();
+          else reloadServerTarget('anomalies');
         });
         right.insertBefore(btn, right.firstChild);
       }
     }
 
+    function enhanceServerTable(table, target) {
+      const ths = headerCellsOf(table);
+      if (!ths.length) return;
+      const rows = dataRowsOf(table);
+      const ctx = currentServerCtx(target);
+      const st = serverFilterState.get(ctx.key);
+      let lblMap = serverColLabels.get(ctx.key);
+      if (!lblMap) {
+        lblMap = new Map();
+        serverColLabels.set(ctx.key, lblMap);
+      }
+
+      ths.forEach((th, idx) => {
+        if (!isEligibleCol(th, idx, rows)) return;
+        const colKey = resolveServerColKey(target, th);
+        if (!colKey) return;
+        const cleanLabel = normCellText(th).replace(/[↑↓▲▼]+$/g, '').trim();
+        lblMap.set(colKey, cleanLabel);
+        let btn = th.querySelector('.utbl-flt');
+        if (!btn) {
+          btn = document.createElement('span');
+          btn.className = 'utbl-flt';
+          btn.dataset.utblFlt = '1';
+          btn.setAttribute('role', 'button');
+          btn.setAttribute('aria-label', '全量筛选此列');
+          btn.textContent = '▾';
+          th.appendChild(btn);
+        }
+        const on = !!(st && st.has(colKey));
+        btn.classList.toggle('on', on);
+        btn.title = on ? '已全量筛选（点击修改）' : '全量筛选此列';
+        btn.onclick = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          openServerPanel(table, th, colKey, currentServerCtx(target));
+        };
+      });
+
+      syncServerActiveBar(table, ctx);
+    }
+
     function enhanceTable(table) {
       if (!table || SKIP_IDS.has(table.id)) return;
       if (table.closest('.exc-grid-wrap') && (table.id === 'excGrid' || table.id === 'planGrid' || table.id === 'planWeeklyGrid')) return;
-      if (isServerPaginatedTable(table)) {
+      const srvTarget = serverTargetOf(table);
+      if (srvTarget) {
+        enhanceServerTable(table, srvTarget);
+        return;
+      }
+      if (isNonServerPaginatedTable(table)) {
         stripFilterButtons(table);
         return;
       }
@@ -1508,7 +1842,7 @@ window.UI_PRO = (function () {
     }
     window.APS_TABLE_FILTER = {
       scan: scanAll,
-      resetAll: () => { filterState.clear(); scanAll(); },
+      resetAll: () => { filterState.clear(); serverFilterState.clear(); scanAll(); },
     };
   }
 

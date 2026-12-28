@@ -314,7 +314,7 @@ def install_routes(app_mod):
             except Exception:
                 return orig_do_get(self)
 
-        if p in ('/api/project/projects', '/api/project/anomalies', '/api/project/spools', '/api/project/batches'):
+        if p in ('/api/project/projects', '/api/project/anomalies', '/api/project/spools', '/api/project/batches', '/api/project/col_facets'):
             q = parse_qs(u.query)
             c = app_mod.db()
             try:
@@ -329,6 +329,8 @@ def install_routes(app_mod):
                     projs = pj.list_projects(c)['projects']
                     proj = projs[0]['project_no'] if projs else ''
                 if not proj:
+                    if p == '/api/project/col_facets':
+                        return self.send_json({'ok': True, 'col': (q.get('col') or [''])[0], 'values': [], 'total_distinct': 0, 'truncated': False})
                     if p == '/api/project/anomalies':
                         return self.send_json({'ok': True, 'empty': True, 'project_no': '', 'items': [], 'dictionary': [], 'trend': []})
                     if p == '/api/project/spools':
@@ -339,7 +341,47 @@ def install_routes(app_mod):
                     ck = ('/api/project/batches', proj, tok)
                     return self.send_cached_json(ck, lambda: {'ok': True, 'batches': pj.list_batches(c, proj)})
 
+                if p == '/api/project/col_facets':
+                    from . import project_demand as _pd
+                    target = (q.get('target') or ['spools'])[0].strip()
+                    col_key = (q.get('col') or [''])[0].strip()
+                    if not col_key:
+                        return self.send_json({'ok': True, 'col': '', 'values': [], 'total_distinct': 0, 'truncated': False})
+                    if target == 'anomalies':
+                        kw = dict(
+                            category=(q.get('category') or ['all'])[0],
+                            code=(q.get('code') or ['all'])[0],
+                            severity=(q.get('severity') or ['all'])[0],
+                            status=(q.get('status') or ['active'])[0],
+                            team=(q.get('team') or ['all'])[0],
+                            q=(q.get('q') or [''])[0],
+                            col_filters=(q.get('col_filters') or [''])[0],
+                            col_facets=col_key,
+                        )
+                        ck = ('/api/project/col_facets', 'anomalies', proj, tuple(kw.items()), tok)
+                        return self.send_cached_json(ck, lambda: {'ok': True, **_pd.query_anomalies_with_col_filters(c, proj, **kw)})
+                    kw = dict(
+                        mode=(q.get('mode') or ['spool'])[0],
+                        area1=(q.get('area1') or [''])[0],
+                        area2=(q.get('area2') or [''])[0],
+                        block=(q.get('block') or [''])[0],
+                        pallet=(q.get('pallet') or [''])[0],
+                        stage=(q.get('stage') or [''])[0],
+                        team=(q.get('team') or [''])[0],
+                        material=(q.get('material') or [''])[0],
+                        dn_band=(q.get('dn_band') or [''])[0],
+                        wip_overdue=(q.get('wip_overdue') or [''])[0],
+                        excluded=(q.get('excluded') or ['0'])[0],
+                        q=(q.get('q') or [''])[0],
+                        daily_plan=(q.get('daily_plan') or [''])[0],
+                        col_filters=(q.get('col_filters') or [''])[0],
+                        col_facets=col_key,
+                    )
+                    ck = ('/api/project/col_facets', 'spools', proj, tuple(kw.items()), tok)
+                    return self.send_cached_json(ck, lambda: {'ok': True, **pj.query_spools(c, proj, **kw)})
+
                 if p == '/api/project/anomalies':
+                    cf_raw = (q.get('col_filters') or [''])[0]
                     kw = dict(
                         category=(q.get('category') or ['all'])[0],
                         code=(q.get('code') or ['all'])[0],
@@ -350,8 +392,12 @@ def install_routes(app_mod):
                         page=(q.get('page') or ['1'])[0],
                         page_size=(q.get('page_size') or ['50'])[0],
                     )
-                    ck = ('/api/project/anomalies', proj, tuple(kw.items()), tok)
+                    ck = ('/api/project/anomalies', proj, tuple(kw.items()), cf_raw, tok)
                     def _build_anom_clamped():
+                        if cf_raw:
+                            from . import project_demand as _pd
+                            res = _pd.query_anomalies_with_col_filters(c, proj, col_filters=cf_raw, **kw)
+                            return {'ok': True, **res}
                         res = pj.build_anomalies_board(c, proj, **kw)
                         tot = int(res.get('total_filtered') or 0)
                         ps = max(1, int(res.get('page_size') or 50))
@@ -380,6 +426,7 @@ def install_routes(app_mod):
                         excluded=(q.get('excluded') or ['0'])[0],
                         q=(q.get('q') or [''])[0],
                         daily_plan=(q.get('daily_plan') or [''])[0],
+                        col_filters=(q.get('col_filters') or [''])[0],
                     )
                     ck = ('/api/project/spools', proj, tuple(kw.items()), tok)
                     def _build_spools_clamped():
