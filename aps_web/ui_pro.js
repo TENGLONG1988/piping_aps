@@ -1143,7 +1143,7 @@ window.UI_PRO = (function () {
 
     function currentServerCtx(target) {
       const sp = lastServerParams[target];
-      const proj = (sp && sp.get('project')) || ($id('pjProjSel') && $id('pjProjSel').value) || '';
+      const proj = ($id('pjProjSel') && $id('pjProjSel').value) || (sp && sp.get('project')) || '';
       let mode = target === 'spools' ? 'spool' : 'anomalies';
       if (target === 'spools') {
         const activeBtn = document.querySelector('#project-view-spools [data-sp-mode].active');
@@ -1152,13 +1152,77 @@ window.UI_PRO = (function () {
       return { target, proj, mode, key: serverKeyOf(target, proj, mode) };
     }
 
+    function buildLiveServerParams(target, ctx) {
+      const qs = new URLSearchParams(lastServerParams[target] ? lastServerParams[target].toString() : '');
+      if (ctx.proj) qs.set('project', ctx.proj);
+      if (target === 'spools') {
+        qs.set('mode', ctx.mode || 'spool');
+        const map = {
+          area1: 'pjSpArea1',
+          stage: 'pjSpStage',
+          team: 'pjSpTeam',
+          material: 'pjSpMat',
+          dn_band: 'pjSpDn',
+          wip_overdue: 'pjSpWipOver',
+          excluded: 'pjSpExcl',
+          daily_plan: 'pjSpDailyPlan',
+        };
+        Object.keys(map).forEach(param => {
+          const el = $id(map[param]);
+          if (el) qs.set(param, el.value);
+        });
+        const qEl = $id('pjSpSearch');
+        if (qEl) qs.set('q', qEl.value.trim());
+      } else if (target === 'anomalies') {
+        const map = {
+          category: 'pjAnCatSel',
+          code: 'pjAnCodeSel',
+          severity: 'pjAnSevSel',
+          status: 'pjAnStatusSel',
+          team: 'pjAnTeamSel',
+        };
+        Object.keys(map).forEach(param => {
+          const el = $id(map[param]);
+          if (el) qs.set(param, el.value);
+        });
+        const qEl = $id('pjAnSearch');
+        if (qEl) qs.set('q', qEl.value.trim());
+      }
+      return qs;
+    }
+
+    function hasActiveToolbarFilters(target, qs) {
+      if (!qs) return false;
+      if (target === 'spools') {
+        const isSet = (k, def) => {
+          const v = (qs.get(k) || '').trim();
+          return v !== '' && v !== def;
+        };
+        return isSet('area1', 'all') || isSet('stage', 'all') || isSet('team', 'all')
+          || isSet('material', 'all') || isSet('dn_band', 'all') || isSet('wip_overdue', '')
+          || isSet('excluded', '0') || isSet('daily_plan', '') || isSet('q', '')
+          || isSet('pallet', '') || isSet('block', '');
+      }
+      if (target === 'anomalies') {
+        const isSet = (k, def) => {
+          const v = (qs.get(k) || '').trim();
+          return v !== '' && v !== def;
+        };
+        return isSet('category', 'all') || isSet('code', 'all') || isSet('severity', 'all')
+          || isSet('status', 'active') || isSet('team', 'all') || isSet('q', '');
+      }
+      return false;
+    }
+
     function serializeServerFilters(st, skipCol) {
       if (!st || !st.size) return '';
+      const keys = [...st.keys()].filter(k => k !== skipCol).sort();
       const obj = {};
       let cnt = 0;
-      for (const [k, setVal] of st.entries()) {
-        if (k === skipCol || !setVal || !setVal.size) continue;
-        obj[k] = [...setVal];
+      for (const k of keys) {
+        const setVal = st.get(k);
+        if (!setVal || !setVal.size) continue;
+        obj[k] = [...setVal].map(String).sort();
         cnt += 1;
       }
       return cnt ? JSON.stringify(obj) : '';
@@ -1176,9 +1240,20 @@ window.UI_PRO = (function () {
     function reloadServerTarget(target) {
       forceResetPage[target] = true;
       if (target === 'spools') {
+        // 通过搜索框 Enter 提交当前搜索词并重置第 1 页，避免 activeBtn.click() 清空未回车的搜索输入
+        const searchEl = $id('pjSpSearch');
+        if (searchEl) {
+          searchEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          return;
+        }
         const activeBtn = document.querySelector('#project-view-spools [data-sp-mode].active');
         if (activeBtn) { activeBtn.click(); return; }
       } else if (target === 'anomalies') {
+        const qEl = $id('pjAnSearch');
+        if (qEl) {
+          qEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          return;
+        }
         const stSel = $id('pjAnStatusSel');
         if (stSel) { stSel.dispatchEvent(new Event('change')); return; }
       }
@@ -1529,34 +1604,60 @@ window.UI_PRO = (function () {
           '<button type="button" class="btn btn-primary" data-op="ok">确定</button>' +
           '<button type="button" class="btn" data-op="clear">清除此列</button></div>';
 
+      const titleEl = panel.querySelector('.flt-title');
       const searchEl = panel.querySelector('.flt-search');
+      const okBtn = panel.querySelector('[data-op="ok"]');
       const labels = [...panel.querySelectorAll('.flt-list label')];
       const boxes = [...panel.querySelectorAll('.flt-list input[type="checkbox"]')];
 
+      const getSearchQuery = () => (searchEl ? searchEl.value.trim().toLowerCase() : '');
+      const getVisibleBoxes = () => boxes.filter(b => b.closest('label').style.display !== 'none');
+      const updateSelectionStatus = () => {
+        const q = getSearchQuery();
+        const scope = q ? getVisibleBoxes() : boxes;
+        const checkedCnt = scope.filter(b => b.checked).length;
+        if (titleEl) {
+          titleEl.textContent = q
+            ? ('筛选：' + label + '（匹配 ' + scope.length + ' / 已选 ' + checkedCnt + '）')
+            : ('筛选：' + label + '（已选 ' + checkedCnt + ' / ' + vals.length + '）');
+        }
+        if (okBtn) okBtn.disabled = checkedCnt === 0;
+      };
+
+      boxes.forEach(b => b.addEventListener('change', updateSelectionStatus));
+
       if (searchEl) {
         searchEl.oninput = () => {
-          const q = searchEl.value.trim().toLowerCase();
+          const q = getSearchQuery();
           labels.forEach(lb => {
             const match = !q || (lb.dataset.val || '').includes(q) || (q === '空白' && (lb.dataset.val === '' || lb.dataset.val === '—'));
             lb.style.display = match ? '' : 'none';
           });
+          updateSelectionStatus();
         };
         setTimeout(() => { try { searchEl.focus(); } catch (e) { /* ignore */ } }, 10);
       }
+      updateSelectionStatus();
 
       panel.onclick = e => {
         const btn = e.target.closest('[data-op]');
-        if (!btn) return;
+        if (!btn || btn.disabled) return;
         const op = btn.dataset.op;
-        const visibleBoxes = boxes.filter(b => b.closest('label').style.display !== 'none');
+        const q = getSearchQuery();
+        const visibleBoxes = getVisibleBoxes();
         if (op === 'all') {
           visibleBoxes.forEach(b => { b.checked = true; });
+          updateSelectionStatus();
         } else if (op === 'none') {
           visibleBoxes.forEach(b => { b.checked = false; });
+          updateSelectionStatus();
         } else if (op === 'ok') {
-          const picked = boxes.filter(b => b.checked).map(b => b.value);
+          const fromSearch = !!q;
+          const scope = fromSearch ? visibleBoxes : boxes;
+          const picked = scope.filter(b => b.checked).map(b => b.value);
+          if (!picked.length) return;
           hide();
-          onApply(picked, vals);
+          onApply(picked, vals, { fromSearch });
         } else if (op === 'clear') {
           hide();
           onClear();
@@ -1587,9 +1688,18 @@ window.UI_PRO = (function () {
         cur,
         hasAnyFilter: st.size > 0,
         noteText: '',
-        onApply: (picked, allVals) => {
-          if (!allVals.length || picked.length === allVals.length || !picked.length) st.delete(colIdx);
-          else st.set(colIdx, new Set(picked));
+        onApply: (picked, allVals, meta) => {
+          const fromSearch = !!(meta && meta.fromSearch);
+          const hasOtherCols = [...st.keys()].some(k => k !== colIdx);
+          if (!picked.length) return;
+          if (fromSearch) {
+            st.set(colIdx, new Set(picked));
+          } else if (allVals.length && picked.length === allVals.length) {
+            if (!cur || !hasOtherCols) st.delete(colIdx);
+            else st.set(colIdx, new Set([...cur, ...picked]));
+          } else {
+            st.set(colIdx, new Set(picked));
+          }
           applyFilters(table, key);
         },
         onClear: () => { st.delete(colIdx); applyFilters(table, key); },
@@ -1608,14 +1718,13 @@ window.UI_PRO = (function () {
         '<div class="flt-title">筛选：' + esc(label) + '</div>' +
         '<div style="padding:18px 8px;text-align:center;color:var(--ink-3);font-size:12px">正在加载全量筛选项…</div>';
 
-      const qs = new URLSearchParams(lastServerParams[ctx.target] ? lastServerParams[ctx.target].toString() : '');
+      const qs = buildLiveServerParams(ctx.target, ctx);
       qs.set('target', ctx.target);
       qs.set('col', colKey);
-      if (ctx.proj && !qs.get('project')) qs.set('project', ctx.proj);
-      if (ctx.target === 'spools' && !qs.get('mode')) qs.set('mode', ctx.mode);
       const otherCf = serializeServerFilters(st, colKey);
       if (otherCf) qs.set('col_filters', otherCf);
       else qs.delete('col_filters');
+      const otherFiltersActive = !!otherCf || hasActiveToolbarFilters(ctx.target, qs);
 
       try {
         const res = await rawFetch('/api/project/col_facets?' + qs.toString());
@@ -1632,9 +1741,14 @@ window.UI_PRO = (function () {
           cur,
           hasAnyFilter: st.size > 0,
           noteText,
-          onApply: (picked, allVals) => {
-            if (!allVals.length || (!data.truncated && picked.length === allVals.length) || !picked.length) {
-              st.delete(colKey);
+          onApply: (picked, allVals, meta) => {
+            const fromSearch = !!(meta && meta.fromSearch);
+            if (!picked.length) return;
+            if (fromSearch) {
+              st.set(colKey, new Set(picked));
+            } else if (!data.truncated && allVals.length && picked.length === allVals.length) {
+              if (!cur || !otherFiltersActive) st.delete(colKey);
+              else st.set(colKey, new Set([...cur, ...picked]));
             } else {
               st.set(colKey, new Set(picked));
             }
@@ -1663,37 +1777,37 @@ window.UI_PRO = (function () {
         btn.title = '一键清空区域、阶段、班组、材质、管径、滞留、托盘、搜索词及全部表头筛选';
         btn.addEventListener('click', () => {
           const ctx = currentServerCtx('spools');
-          const st = serverFilterState.get(ctx.key);
-          if (st) st.clear();
+          ['spool', 'pallet'].forEach(m => {
+            const st = serverFilterState.get(serverKeyOf('spools', ctx.proj, m));
+            if (st) st.clear();
+          });
           forceResetPage.spools = true;
           const defaults = {
             pjSpArea1: 'all', pjSpStage: 'all', pjSpTeam: 'all',
             pjSpMat: 'all', pjSpDn: 'all', pjSpWipOver: '', pjSpExcl: '0',
           };
-          let lastChanged = null;
           Object.keys(defaults).forEach(id => {
             const el = $id(id);
             if (el && el.value !== defaults[id]) {
               el.value = defaults[id];
-              lastChanged = el;
+              el.dispatchEvent(new Event('change'));
             }
           });
-          const sEl = $id('pjSpSearch');
-          if (sEl) sEl.value = '';
+          const dpSel = $id('pjSpDailyPlan');
+          if (dpSel && dpSel.value !== '') {
+            dpSel.value = '';
+            dpSel.dispatchEvent(new Event('change'));
+          }
           const clrPal = $id('pjClrPal');
           if (clrPal) clrPal.click();
-          const clrDp = $id('pjClrDailyPlan');
-          if (clrDp) clrDp.click();
-          const spModeBtn = document.querySelector('[data-sp-mode].active');
-          if (lastChanged) {
-            lastChanged.dispatchEvent(new Event('change'));
-          } else if (spModeBtn) {
-            spModeBtn.click();
-          } else if ($id('pjBtnRefresh')) {
-            $id('pjBtnRefresh').click();
-          }
+          const clrBlk = $id('pjClrBlk');
+          if (clrBlk) clrBlk.click();
+          const sEl = $id('pjSpSearch');
           if (sEl) {
+            sEl.value = '';
             sEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          } else {
+            reloadServerTarget('spools');
           }
         });
         spToolbarR.insertBefore(btn, spToolbarR.firstChild);
