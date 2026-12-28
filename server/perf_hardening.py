@@ -355,7 +355,7 @@ def install_routes(app_mod):
                             status=(q.get('status') or ['active'])[0],
                             team=(q.get('team') or ['all'])[0],
                             q=(q.get('q') or [''])[0],
-                            col_filters=(q.get('col_filters') or [''])[0],
+                            col_filters=_pd.canonical_col_filters_str((q.get('col_filters') or [''])[0]),
                             col_facets=col_key,
                         )
                         ck = ('/api/project/col_facets', 'anomalies', proj, tuple(kw.items()), tok)
@@ -374,14 +374,15 @@ def install_routes(app_mod):
                         excluded=(q.get('excluded') or ['0'])[0],
                         q=(q.get('q') or [''])[0],
                         daily_plan=(q.get('daily_plan') or [''])[0],
-                        col_filters=(q.get('col_filters') or [''])[0],
+                        col_filters=_pd.canonical_col_filters_str((q.get('col_filters') or [''])[0]),
                         col_facets=col_key,
                     )
                     ck = ('/api/project/col_facets', 'spools', proj, tuple(kw.items()), tok)
                     return self.send_cached_json(ck, lambda: {'ok': True, **pj.query_spools(c, proj, **kw)})
 
                 if p == '/api/project/anomalies':
-                    cf_raw = (q.get('col_filters') or [''])[0]
+                    from . import project_demand as _pd
+                    cf_raw = _pd.canonical_col_filters_str((q.get('col_filters') or [''])[0])
                     kw = dict(
                         category=(q.get('category') or ['all'])[0],
                         code=(q.get('code') or ['all'])[0],
@@ -410,6 +411,7 @@ def install_routes(app_mod):
                     return self.send_cached_json(ck, _build_anom_clamped)
 
                 if p == '/api/project/spools':
+                    from . import project_demand as _pd
                     kw = dict(
                         mode=(q.get('mode') or ['spool'])[0],
                         page=(q.get('page') or ['1'])[0],
@@ -426,7 +428,7 @@ def install_routes(app_mod):
                         excluded=(q.get('excluded') or ['0'])[0],
                         q=(q.get('q') or [''])[0],
                         daily_plan=(q.get('daily_plan') or [''])[0],
-                        col_filters=(q.get('col_filters') or [''])[0],
+                        col_filters=_pd.canonical_col_filters_str((q.get('col_filters') or [''])[0]),
                     )
                     ck = ('/api/project/spools', proj, tuple(kw.items()), tok)
                     def _build_spools_clamped():

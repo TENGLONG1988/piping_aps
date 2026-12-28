@@ -737,7 +737,7 @@ _COL_NUM_RE = re.compile(r'^-?\d+(?:\.\d+)?$')
 
 
 def _parse_col_filters(raw):
-    """解析前端传来的 Excel 表头多列筛选 JSON -> {col_key: set(str)}。"""
+    """解析前端传来的 Excel 表头多列筛选 JSON -> {col_key: set(str)}（键名有序，顺序无关）。"""
     if not raw:
         return {}
     if isinstance(raw, dict):
@@ -750,14 +750,24 @@ def _parse_col_filters(raw):
     if not isinstance(obj, dict):
         return {}
     out = {}
-    for k, v in obj.items():
+    for k in sorted(obj.keys()):
         if not isinstance(k, str) or not k.strip():
             continue
+        v = obj[k]
         if isinstance(v, (list, tuple, set)):
             vals = {str(x) for x in v if x is not None}
             if vals:
                 out[k.strip()] = vals
     return out
+
+
+def canonical_col_filters_str(raw):
+    """将 col_filters 归一化为键与值均升序排列的标准 JSON，消除顺序差异对缓存键的影响。"""
+    cf = _parse_col_filters(raw)
+    if not cf:
+        return ''
+    norm = {k: sorted(cf[k]) for k in sorted(cf.keys())}
+    return json.dumps(norm, ensure_ascii=False, separators=(',', ':'))
 
 
 def _sort_facet_vals(vals):
@@ -985,6 +995,45 @@ def query_spools_with_demand(c, project_no, mode='spool', page=1, page_size=50, 
     flt_opts = pj._project_filter_options(c, project_no)
 
     if mode == 'pallet':
+        # 与 mode='spool' 保持完全一致：支持 wip_overdue 与 daily_plan 工具栏筛选
+        wip_over_p = flt.get('wip_overdue') or ''
+        has_dp_p = daily_plan_flt in ('none', 'planned', 'overdue', 'done', 'has')
+        pal_where = where
+        pal_params = list(params)
+        if wip_over_p in ('7', '14') or has_dp_p:
+            extra_pw = " AND s.current_stage IN ('cut','fit','weld','release')" if wip_over_p in ('7', '14') else ''
+            cand_rows = c.execute(
+                f"SELECT s.id, s.spool_no, s.current_stage, s.cut_date, s.fit_date, s.weld_date, s.release_date "
+                f"FROM project_spools s WHERE {where}{extra_pw}",
+                params,
+            ).fetchall()
+            thr_p = int(wip_over_p) if wip_over_p in ('7', '14') else None
+            matched_ids = []
+            for cr in cand_rows:
+                if thr_p is not None:
+                    st_dt = {'cut': cr[3], 'fit': cr[4], 'weld': cr[5], 'release': cr[6]}[cr[2]]
+                    age = pj._days_between(st_dt, ref_date) or 0
+                    if age <= thr_p:
+                        continue
+                if has_dp_p:
+                    pk = _norm_pipe_key(cr[1])
+                    hits = dp_proj_pipe.get(pk) or dp_empty_proj.get(pk)
+                    dp_st = _daily_plan_item_status(hits[0], today_d)[0] if hits else 'none'
+                    if not _match_daily_plan_filter(dp_st, daily_plan_flt):
+                        continue
+                matched_ids.append(int(cr[0]))
+            if not matched_ids:
+                if col_facets:
+                    return {'col': col_facets, 'values': [], 'total_distinct': 0, 'truncated': False}
+                return {
+                    'mode': 'pallet', 'group_by_block': not caps['has_pallet'],
+                    'capabilities': caps, 'filter_options': flt_opts,
+                    'total': 0, 'page': 1, 'page_size': min(200, max(10, int(page_size or 50))),
+                    'items': [], 'ref_date': ref_date,
+                }
+            id_csv = ','.join(str(x) for x in matched_ids)
+            pal_where = f"({where}) AND s.id IN ({id_csv})"
+
         need_all_dp = bool(col_facets == 'dp_summary' or 'dp_summary' in col_filters)
         if not caps['has_pallet']:
             # 无制作托盘号项目（如海工 F502HULL）：自动降级为「分段聚合」
@@ -1004,15 +1053,15 @@ SELECT s.block_no, MAX(s.area1),
        SUM(CASE WHEN COALESCE(s.hoist_date,'')!='' THEN 1 ELSE 0 END) AS hoist_cnt,
        SUM(CASE WHEN COALESCE(s.install_done_date,'')!='' THEN 1 ELSE 0 END) AS install_done_cnt
 FROM project_spools s
-WHERE {where}
+WHERE {pal_where}
 GROUP BY s.block_no
 ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) = 0 THEN 1 ELSE 0 END ASC,
          SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) ASC,
          s.block_no ASC
-""", params).fetchall()
+""", pal_params).fetchall()
             dp_all_blk = (
                 _compute_group_daily_plan_stats(
-                    c, where, params, 'block_no', [r[0] for r in rows], dp_proj_pipe, dp_empty_proj, today_d
+                    c, pal_where, pal_params, 'block_no', [r[0] for r in rows], dp_proj_pipe, dp_empty_proj, today_d
                 ) if need_all_dp else None
             )
 
@@ -1050,7 +1099,7 @@ ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) 
                 items = filtered_items[(page - 1) * page_size: page * page_size]
                 if not need_all_dp and items:
                     dp_page = _compute_group_daily_plan_stats(
-                        c, where, params, 'block_no', [it['block_raw'] for it in items], dp_proj_pipe, dp_empty_proj, today_d
+                        c, pal_where, pal_params, 'block_no', [it['block_raw'] for it in items], dp_proj_pipe, dp_empty_proj, today_d
                     )
                     for it in items:
                         it.update(dp_page.get(it['block_raw'], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0}))
@@ -1064,7 +1113,7 @@ ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) 
             page_size = min(200, max(10, int(page_size or 50)))
             sliced = rows[(page - 1) * page_size: page * page_size]
             dp_blk_stats = _compute_group_daily_plan_stats(
-                c, where, params, 'block_no', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+                c, pal_where, pal_params, 'block_no', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
             )
             items = [_build_blk_item(r, dp_blk_stats) for r in sliced]
             return {
@@ -1091,16 +1140,16 @@ SELECT s.fab_pallet, MAX(s.area1), MAX(s.block_no),
 FROM project_spools s
 LEFT JOIN project_demand_plans d
   ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
-WHERE {where}
+WHERE {pal_where}
 GROUP BY s.fab_pallet
 ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END ASC,
          COALESCE(MAX(d.install_req_date), '') ASC,
          SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) ASC,
          s.fab_pallet ASC
-""", params).fetchall()
+""", pal_params).fetchall()
         dp_all_pal = (
             _compute_group_daily_plan_stats(
-                c, where, params, 'fab_pallet', [r[0] for r in rows], dp_proj_pipe, dp_empty_proj, today_d
+                c, pal_where, pal_params, 'fab_pallet', [r[0] for r in rows], dp_proj_pipe, dp_empty_proj, today_d
             ) if need_all_dp else None
         )
 
@@ -1135,7 +1184,7 @@ ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END 
             items = filtered_items[(page - 1) * page_size: page * page_size]
             if not need_all_dp and items:
                 dp_page = _compute_group_daily_plan_stats(
-                    c, where, params, 'fab_pallet', [it['fab_pallet'] for it in items], dp_proj_pipe, dp_empty_proj, today_d
+                    c, pal_where, pal_params, 'fab_pallet', [it['fab_pallet'] for it in items], dp_proj_pipe, dp_empty_proj, today_d
                 )
                 for it in items:
                     it.update(dp_page.get(it['fab_pallet'], {'dp_planned': 0, 'dp_done': 0, 'dp_overdue': 0}))
@@ -1149,7 +1198,7 @@ ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END 
         page_size = min(200, max(10, int(page_size or 50)))
         sliced = rows[(page - 1) * page_size: page * page_size]
         dp_pal_stats = _compute_group_daily_plan_stats(
-            c, where, params, 'fab_pallet', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
+            c, pal_where, pal_params, 'fab_pallet', [r[0] for r in sliced], dp_proj_pipe, dp_empty_proj, today_d
         )
         items = [_build_pal_item(r, dp_pal_stats) for r in sliced]
         return {
