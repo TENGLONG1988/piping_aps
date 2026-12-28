@@ -30,6 +30,7 @@
   let lastSp = null;
   let lastPrev = null;
   let activeBlockFilter = '';
+  const fetchSeq = { ov: 0, pf: 0, an: 0, sp: 0, prev: 0 };
 
   const OFFSHORE_STAGES = [
     { key: 'ndt', label: '已完成NDT检验' },
@@ -51,13 +52,14 @@
       if (typeof input === 'string') input = url;
     }
     const p = origFetch(input, init);
-    const capture = (pathPart, setter) => {
+    const capture = (pathPart, seqKey, setter) => {
       if (url.indexOf(pathPart) !== -1 && url.indexOf('/export') === -1) {
+        const mySeq = ++fetchSeq[seqKey];
         return p.then(async res => {
-          if (res && res.ok) {
+          if (res && res.ok && mySeq === fetchSeq[seqKey]) {
             try {
               const j = await res.clone().json();
-              if (j && j.ok !== false) setter(j);
+              if (j && j.ok !== false && mySeq === fetchSeq[seqKey]) setter(j);
             } catch (_) {}
           }
           return res;
@@ -65,16 +67,27 @@
       }
       return null;
     };
-    return capture('/api/project/overview', j => { lastOv = j; })
-      || capture('/api/project/profile', j => { lastPf = j; })
-      || capture('/api/project/anomalies', j => { lastAn = j; })
-      || capture('/api/project/spools', j => { lastSp = j; })
-      || capture('/api/project/preview_xlsx', j => { lastPrev = j; })
+    return capture('/api/project/overview', 'ov', j => { lastOv = j; })
+      || capture('/api/project/profile', 'pf', j => { lastPf = j; })
+      || capture('/api/project/anomalies', 'an', j => { lastAn = j; })
+      || capture('/api/project/spools', 'sp', j => { lastSp = j; })
+      || capture('/api/project/preview_xlsx', 'prev', j => { lastPrev = j; })
       || p;
   };
 
-  function drill(opts) {
-    const o = opts || {};
+  function drill(opts, fromOverview) {
+    const o = Object.assign({}, opts || {});
+    if (fromOverview) {
+      if (!o.team) {
+        const activeTeamBtn = document.querySelector('#pjOvTeamSeg .pj-seg-btn.active');
+        const ovTeam = activeTeamBtn && activeTeamBtn.dataset.team;
+        if (ovTeam && ovTeam !== 'all') o.team = ovTeam;
+      }
+      if (!o.material) {
+        const ovMat = $('pjOvMatSel') && $('pjOvMatSel').value;
+        if (ovMat && ovMat !== 'all') o.material = ovMat;
+      }
+    }
     activeBlockFilter = o.block || '';
     if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
       window.PROJECT.drillToSpools(o);
@@ -101,7 +114,7 @@
     const teams = opts.teams || [];
     const mats = opts.materials || [];
     const stages = opts.working_stages || [];
-    const area1s = opts.area1s || [];
+    const area1s = opts.areas || opts.area1s || [];
 
     const fillSel = (id, allLabel, list, extraBase) => {
       const el = $(id);
@@ -115,6 +128,7 @@
       el.dataset.dynKey = key;
       const next = seen.has(cur) ? cur : 'all';
       el.innerHTML = items.map(o => '<option value="' + esc(o.v) + '"' + (o.v === next ? ' selected' : '') + '>' + esc(o.l) + '</option>').join('');
+      if (next !== cur) el.dispatchEvent(new Event('change'));
     };
 
     fillSel('pjOvMatSel', '全部材质', mats, [{ v: 'C.S', l: '碳钢 (C.S)' }, { v: 'SS_ALL', l: '不锈钢全系 (SS/DSS/316)' }]);
@@ -124,24 +138,24 @@
     fillSel('pjSpTeam', '全部班组', teams);
 
     const teamSeg = $('pjOvTeamSeg');
-    if (teamSeg && teams.length) {
-      const key = teams.slice(0, 6).join('|');
+    if (teamSeg && Array.isArray(opts.teams)) {
+      const shownTeams = teams.slice(0, 6);
+      const key = shownTeams.join('|');
       if (teamSeg.dataset.dynKey !== key) {
         teamSeg.dataset.dynKey = key;
         const activeBtn = teamSeg.querySelector('.pj-seg-btn.active');
         const curTeam = (activeBtn && activeBtn.dataset.team) || 'all';
-        const validCur = (curTeam === 'all' || teams.includes(curTeam)) ? curTeam : 'all';
+        const validCur = (curTeam === 'all' || shownTeams.includes(curTeam)) ? curTeam : 'all';
         teamSeg.innerHTML = '<button type="button" class="pj-seg-btn' + (validCur === 'all' ? ' active' : '') + '" data-team="all">全部班组</button>' +
-          teams.slice(0, 6).map(t =>
+          shownTeams.map(t =>
             '<button type="button" class="pj-seg-btn' + (validCur === t ? ' active' : '') + '" data-team="' + esc(t) + '">' + esc(t) + '</button>'
           ).join('');
-        teamSeg.querySelectorAll('.pj-seg-btn').forEach(b => {
-          b.addEventListener('click', () => {
-            teamSeg.querySelectorAll('.pj-seg-btn').forEach(x => x.classList.toggle('active', x === b));
-            const sel = $('pjOvMatSel');
-            if (sel) sel.dispatchEvent(new Event('change'));
-          });
-        });
+        // 点击事件由 project.js 在 #pjOvTeamSeg 上的事件委托统一处理，此处不再重复绑定；
+        // 若旧选中班组已不在新项目中，触发一次委托点击以同步重置 ST.ovTeam
+        if (validCur !== curTeam) {
+          const allBtn = teamSeg.querySelector('.pj-seg-btn[data-team="all"]');
+          if (allBtn) allBtn.click();
+        }
       }
     }
   }
@@ -296,7 +310,7 @@
         const blk = tr.dataset.drillPallet;
         const clone = tr.cloneNode(true);
         clone.dataset.offBlockBound = '1';
-        clone.addEventListener('click', () => drill({ block: blk, stage: 'unfinished' }));
+        clone.addEventListener('click', () => drill({ block: blk, stage: 'unfinished' }, true));
         tr.replaceWith(clone);
       });
     }
@@ -321,10 +335,10 @@
         wrap.appendChild(box);
       }
       box.querySelectorAll('[data-off-stage]').forEach(el => {
-        el.addEventListener('click', () => drill({ stage: el.dataset.offStage }));
+        el.addEventListener('click', () => drill({ stage: el.dataset.offStage }, true));
       });
       box.querySelectorAll('[data-off-q]').forEach(el => {
-        el.addEventListener('click', () => drill({ q: el.dataset.offQ }));
+        el.addEventListener('click', () => drill({ q: el.dataset.offQ }, true));
       });
     }
   }

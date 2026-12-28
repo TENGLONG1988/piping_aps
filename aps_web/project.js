@@ -188,6 +188,7 @@ window.PROJECT = (function () {
   /* ========================================================================
      视图 1：项目总览 (Overview)
      ======================================================================== */
+  let ovReqSeq = 0;
   async function loadOverview() {
     const wrap = $('pjOverviewBody');
     if (!wrap) return;
@@ -195,15 +196,18 @@ window.PROJECT = (function () {
       wrap.innerHTML = emptyGuideHtml();
       return;
     }
+    const mySeq = ++ovReqSeq;
     try {
       const qs = new URLSearchParams({
         project: ST.project, team: ST.ovTeam, material: ST.ovMat, working_stage: ST.ovStage,
       });
       const d = await apiGet('overview?' + qs.toString());
+      if (mySeq !== ovReqSeq) return;
       ST.ovData = d;
       if (d.empty) { wrap.innerHTML = emptyGuideHtml(); return; }
       renderOverview(d);
     } catch (e) {
+      if (mySeq !== ovReqSeq) return;
       toast('加载项目总览失败：' + e.message, true);
     }
   }
@@ -468,11 +472,17 @@ window.PROJECT = (function () {
 
     // 事件绑定
     const on = (id, fn) => { const el = $(id); if (el) el.addEventListener('click', fn); };
+    const ovDrill = extra => {
+      const base = {};
+      if (ST.ovTeam && ST.ovTeam !== 'all') base.team = ST.ovTeam;
+      if (ST.ovMat && ST.ovMat !== 'all') base.material = ST.ovMat;
+      drillToSpools(Object.assign(base, extra || {}));
+    };
     on('pjOvGoAnom', () => switchView('anomalies'));
-    on('pjKpiTotal', () => drillToSpools({}));
-    on('pjKpiHand', () => drillToSpools({ stage: 'handover' }));
-    on('pjKpiWip', () => drillToSpools({ stage: 'wip', wip_overdue: '7' }));
-    on('pjKpiPal', () => drillToSpools({ mode: 'pallet' }));
+    on('pjKpiTotal', () => ovDrill({}));
+    on('pjKpiHand', () => ovDrill({ stage: 'handover' }));
+    on('pjKpiWip', () => ovDrill({ stage: 'wip', wip_overdue: '7' }));
+    on('pjKpiPal', () => ovDrill({ mode: 'pallet' }));
     wrap.querySelectorAll('[data-ov-metric]').forEach(btn => {
       btn.addEventListener('click', () => { ST.ovMetric = btn.dataset.ovMetric; renderOverview(ST.ovData); });
     });
@@ -482,11 +492,11 @@ window.PROJECT = (function () {
     wrap.querySelectorAll('[data-drill-stage]').forEach(el => {
       el.addEventListener('click', () => {
         const st = el.dataset.drillStage;
-        drillToSpools(st === 'issued' ? {} : { stage: st });
+        ovDrill(st === 'issued' ? {} : { stage: st });
       });
     });
     wrap.querySelectorAll('[data-drill-team]').forEach(el => {
-      el.addEventListener('click', () => drillToSpools({ team: el.dataset.drillTeam }));
+      el.addEventListener('click', () => ovDrill({ team: el.dataset.drillTeam }));
     });
     wrap.querySelectorAll('[data-ov-chart]').forEach(btn => {
       btn.addEventListener('click', () => { ST.ovChartMode = btn.dataset.ovChart; renderOverview(ST.ovData); });
@@ -500,10 +510,10 @@ window.PROJECT = (function () {
       });
     });
     wrap.querySelectorAll('[data-drill-area]').forEach(btn => {
-      btn.addEventListener('click', () => drillToSpools({ area1: btn.dataset.drillArea }));
+      btn.addEventListener('click', () => ovDrill({ area1: btn.dataset.drillArea }));
     });
     wrap.querySelectorAll('[data-drill-pallet]').forEach(tr => {
-      tr.addEventListener('click', () => drillToSpools({ pallet: tr.dataset.drillPallet, stage: 'unfinished' }));
+      tr.addEventListener('click', () => ovDrill({ pallet: tr.dataset.drillPallet, stage: 'unfinished' }));
     });
   }
 
@@ -659,16 +669,20 @@ window.PROJECT = (function () {
   /* ========================================================================
      视图 2：项目特征大数据 (Profile)
      ======================================================================== */
+  let pfReqSeq = 0;
   async function loadProfile() {
     const wrap = $('pjProfileBody');
     if (!wrap) return;
     if (!ST.project) { wrap.innerHTML = emptyGuideHtml(); return; }
+    const mySeq = ++pfReqSeq;
     try {
       const d = await apiGet('profile?project=' + encodeURIComponent(ST.project));
+      if (mySeq !== pfReqSeq) return;
       ST.pfData = d;
       if (d.empty) { wrap.innerHTML = emptyGuideHtml(); return; }
       renderProfile(d);
     } catch (e) {
+      if (mySeq !== pfReqSeq) return;
       toast('加载项目特征失败：' + e.message, true);
     }
   }
@@ -943,20 +957,24 @@ window.PROJECT = (function () {
   /* ========================================================================
      视图 3：数据异常与整改闭环 (Anomalies)
      ======================================================================== */
+  let anReqSeq = 0;
   async function loadAnomalies() {
     const wrap = $('pjAnomaliesBody');
     if (!wrap) return;
     if (!ST.project) { wrap.innerHTML = emptyGuideHtml(); return; }
+    const mySeq = ++anReqSeq;
     try {
       const qs = new URLSearchParams({
         project: ST.project, category: ST.anCat, code: ST.anCode, severity: ST.anSev,
         status: ST.anStatus, team: ST.anTeam, q: ST.anQ, page: String(ST.anPage), page_size: '50',
       });
       const d = await apiGet('anomalies?' + qs.toString());
+      if (mySeq !== anReqSeq) return;
       ST.anData = d;
       ST.anSelected.clear();
       renderAnomalies(d);
     } catch (e) {
+      if (mySeq !== anReqSeq) return;
       toast('加载数据异常看板失败：' + e.message, true);
     }
   }
@@ -1043,8 +1061,11 @@ window.PROJECT = (function () {
         '</select>' +
         '<select id="pjAnTeamSel" class="pj-select">' +
           '<option value="all"' + (ST.anTeam === 'all' ? ' selected' : '') + '>全部班组</option>' +
-          '<option value="集萃班组"' + (ST.anTeam === '集萃班组' ? ' selected' : '') + '>集萃班组</option>' +
-          '<option value="惠森班组"' + (ST.anTeam === '惠森班组' ? ' selected' : '') + '>惠森班组</option>' +
+          (() => {
+            const list = (Array.isArray(d.teams) && d.teams.length) ? d.teams.slice() : ['集萃班组', '惠森班组'];
+            if (ST.anTeam && ST.anTeam !== 'all' && !list.includes(ST.anTeam)) list.unshift(ST.anTeam);
+            return list.map(t => '<option value="' + esc(t) + '"' + (ST.anTeam === t ? ' selected' : '') + '>' + esc(t) + '</option>').join('');
+          })() +
         '</select>' +
         '<input id="pjAnSearch" class="pj-input" placeholder="搜管段/托盘/详情/责任人…" value="' + esc(ST.anQ) + '">' +
         (ST.anCode !== 'all' ? '<button type="button" class="btn" id="pjAnClearCode">清除单项筛选</button>' : '') +
@@ -1674,16 +1695,40 @@ window.PROJECT = (function () {
     on('pjBtnBatches', openBatchesModal);
     on('pjBtnRefresh', () => loadProjects().then(loadCurrentView));
 
-    if ($('pjProjSel')) $('pjProjSel').addEventListener('change', e => { ST.project = e.target.value; loadCurrentView(); });
+    const syncOverviewFilterControls = () => {
+      const seg = $('pjOvTeamSeg');
+      if (seg) {
+        seg.querySelectorAll('.pj-seg-btn').forEach(x => {
+          x.classList.toggle('active', (x.dataset.team || 'all') === ST.ovTeam);
+        });
+      }
+      if ($('pjOvMatSel')) $('pjOvMatSel').value = ST.ovMat;
+      if ($('pjOvStageSel')) $('pjOvStageSel').value = ST.ovStage;
+    };
+
+    if ($('pjProjSel')) $('pjProjSel').addEventListener('change', e => {
+      const nextProj = e.target.value;
+      if (nextProj !== ST.project) {
+        ST.project = nextProj;
+        // 切换项目时重置跨项目失效的筛选条件，防止残留旧项目班组/区域/阶段/托盘导致空数据
+        ST.ovTeam = 'all'; ST.ovMat = 'all'; ST.ovStage = 'all'; ST.expandedAreas = {};
+        ST.anTeam = 'all'; ST.anCode = 'all'; ST.anPage = 1;
+        ST.spArea1 = 'all'; ST.spPallet = ''; ST.spTeam = 'all'; ST.spMat = 'all'; ST.spPage = 1;
+        syncOverviewFilterControls();
+        syncSpoolFilterControls();
+      }
+      loadCurrentView();
+    });
 
     const teamSeg = $('pjOvTeamSeg');
     if (teamSeg) {
-      teamSeg.querySelectorAll('.pj-seg-btn').forEach(b => {
-        b.addEventListener('click', () => {
-          ST.ovTeam = b.dataset.team || 'all';
-          teamSeg.querySelectorAll('.pj-seg-btn').forEach(x => x.classList.toggle('active', x === b));
-          loadOverview();
-        });
+      // 使用事件委托，确保 project_offshore.js 动态重建班组按钮后点击依然更新 ST.ovTeam
+      teamSeg.addEventListener('click', e => {
+        const b = e.target && typeof e.target.closest === 'function' ? e.target.closest('.pj-seg-btn') : null;
+        if (!b || !teamSeg.contains(b)) return;
+        ST.ovTeam = b.dataset.team || 'all';
+        teamSeg.querySelectorAll('.pj-seg-btn').forEach(x => x.classList.toggle('active', x === b));
+        loadOverview();
       });
     }
     if ($('pjOvMatSel')) $('pjOvMatSel').addEventListener('change', e => { ST.ovMat = e.target.value; loadOverview(); });
@@ -1711,7 +1756,7 @@ window.PROJECT = (function () {
       if (!ST.project) return;
       const qs = new URLSearchParams({
         project: ST.project, area1: ST.spArea1, pallet: ST.spPallet, stage: ST.spStage,
-        team: ST.spTeam, material: ST.spMat, dn_band: ST.spDn, excluded: ST.spExcluded, q: ST.spQ,
+        team: ST.spTeam, material: ST.spMat, dn_band: ST.spDn, wip_overdue: ST.spWipOver, excluded: ST.spExcluded, q: ST.spQ,
       });
       const a = document.createElement('a');
       a.href = '/api/project/spools/export?' + qs.toString();
