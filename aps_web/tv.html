@@ -91,24 +91,26 @@
   </div>
 
   <script>
-    (function () {
-      var tok = new URLSearchParams(location.search).get('tv_token') || '';
-      if (!tok || typeof window.fetch !== 'function') return;
-      var raw = window.fetch.bind(window);
+  (function () {
+    try {
+      var tok = new URLSearchParams(window.location.search).get('tv_token') || '';
+      if (!tok) return;
+      var origFetch = window.fetch;
+      if (typeof origFetch !== 'function') return;
       window.fetch = function (input, init) {
         var url = typeof input === 'string' ? input : (input && input.url) || '';
-        if (url.indexOf('/api/') !== -1) {
-          var opt = Object.assign({}, init || {});
-          var h = new Headers((init && init.headers) || (input instanceof Request ? input.headers : undefined));
-          h.set('X-TV-Token', tok);
-          opt.headers = h;
-          return input instanceof Request ? raw(new Request(input, opt)) : raw(input, opt);
+        if (url.indexOf('/api/home/overview') === 0 || url.indexOf('/api/plan/weekly_priority_board') === 0 || url.indexOf('/api/tv/workshops') === 0) {
+          var next = Object.assign({}, init || {});
+          var hdrs = new Headers(next.headers || (input && input.headers) || undefined);
+          hdrs.set('X-TV-Token', tok);
+          next.headers = hdrs;
+          return origFetch.call(this, input, next);
         }
-        return raw(input, init);
+        return origFetch.call(this, input, init);
       };
-    })();
+    } catch (e) {}
+  })();
   </script>
-  <script defer src="auth_gate.js"></script>
   <script defer src="tv.js"></script>
 </body>
 </html>

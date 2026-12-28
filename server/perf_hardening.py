@@ -8,21 +8,19 @@
    - 为 /api/project/projects、/api/project/anomalies、/api/project/spools、/api/project/batches 补齐 send_cached_json 内存预压缩缓存，写入接口自动 bump_data_ver() 失效；
    - 为 /cloud.js 补齐内存缓存、ETag (304) 与 Gzip 压缩。
 2. 安全：
+   - 公网读鉴权闸门（默认开启 APS_REQUIRE_AUTH_READ=1）：未登录拦截业务 /api/*、/storage/deliverables/* 与真实 /seed.js；TV 大屏支持独立只读 APS_TV_TOKEN；
    - 强化 _sec_headers：增加 Content-Security-Policy、Permissions-Policy、X-Permitted-Cross-Domain-Policies，HTTPS 下自动附加 HSTS；
-   - 默认开启公网未登录拦截闸门（APS_REQUIRE_AUTH_READ=1），未登录访问业务 /api/* 与 /storage/deliverables/* 返回 401，/seed.js 返回空对象桩；
-   - 支持车间电视大屏独立只读 APS_TV_TOKEN（仅放行 3 个汇总接口）；
    - 兜底校验非法 Content-Length 返回 400 而非 500。
 3. 稳定性：
-   - 为 _API_CACHE 增加总字节上限（默认 64MB，可通过 APS_API_CACHE_MAX_MB 调整）；
+   - 为 _API_CACHE 增加总字节上限（默认 64MB，可配 APS_API_CACHE_MAX_MB），防止大载荷缓存放大内存；
+   - 为 /api/project/spools 与 /api/project/anomalies 增加分页越界自动回夹；
    - 为 Handler 设置 socket 超时（timeout = 30s），防止慢连接/半开连接泄漏工作线程；
    - 将 ThreadingHTTPServer.request_queue_size 提升至 128，消除高并发看板突发请求时的连接复位。
 """
 import gzip
 import hashlib
 import hmac
-import json
 import os
-import posixpath
 import threading
 from collections import Counter
 from http.server import ThreadingHTTPServer
@@ -46,57 +44,6 @@ _EXTRA_INDEX_SQL = (
     'CREATE INDEX IF NOT EXISTS idx_proj_anom_team ON project_anomalies(project_no, is_active, status, assigned_team)',
     'CREATE INDEX IF NOT EXISTS idx_plan_items_proj_pipe ON plan_items(project_no, pipe_no)',
 )
-
-_TV_ALLOW_PATHS = frozenset((
-    '/api/home/overview',
-    '/api/plan/weekly_priority_board',
-    '/api/tv/workshops',
-))
-_PUBLIC_API_PATHS = frozenset((
-    '/api/health',
-    '/api/auth/me',
-))
-_STUB_SEED_JS = b'window.APS_SEED = {};\n'
-
-
-def _require_auth_read():
-    v = (os.environ.get('APS_REQUIRE_AUTH_READ') or '1').strip().lower()
-    return v not in ('0', 'false', 'no', 'off')
-
-
-def _norm_req_path(raw_path):
-    p = unquote(raw_path or '/')
-    if not p.startswith('/'):
-        p = '/' + p
-    return posixpath.normpath(p)
-
-
-def _tv_token_ok(handler, q):
-    expected = (os.environ.get('APS_TV_TOKEN') or '').strip()
-    if not expected:
-        return False
-    supplied = (handler.headers.get('X-TV-Token') or '').strip()
-    if not supplied:
-        supplied = ((q.get('tv_token') or [''])[0] or '').strip()
-    if not supplied:
-        return False
-    return hmac.compare_digest(supplied, expected)
-
-
-def _cache_max_bytes():
-    try:
-        mb = float(os.environ.get('APS_API_CACHE_MAX_MB') or '64')
-    except (TypeError, ValueError):
-        mb = 64.0
-    return max(1, int(mb * 1024 * 1024))
-
-
-def _evict_api_cache_bytes(cache, max_bytes):
-    total = sum(len(v[0]) + len(v[1]) for v in cache.values())
-    while total > max_bytes and len(cache) > 1:
-        k = next(iter(cache))
-        v = cache.pop(k)
-        total -= len(v[0]) + len(v[1])
 
 
 def _sqlite_db_file(c):
@@ -222,63 +169,97 @@ def install_routes(app_mod):
 
     Handler.body_json = _safe_body_json
 
-    # 5b. 稳定性：为 _API_CACHE 增加总字节上限（默认 64MB，可通过 APS_API_CACHE_MAX_MB 调整）
-    orig_send_cached = getattr(Handler, 'send_cached_json', None)
-    if orig_send_cached is not None and hasattr(app_mod, '_API_CACHE') and hasattr(app_mod, '_CACHE_LOCK'):
-        def _bounded_send_cached_json(self, cache_key, builder):
-            res = orig_send_cached(self, cache_key, builder)
-            max_b = _cache_max_bytes()
-            with app_mod._CACHE_LOCK:
-                hit = app_mod._API_CACHE.get(cache_key)
-                if hit is not None and (len(hit[0]) + len(hit[1])) > max_b:
-                    app_mod._API_CACHE.pop(cache_key, None)
-                _evict_api_cache_bytes(app_mod._API_CACHE, max_b)
-            return res
+    # 5b. 稳定性：为 _API_CACHE 增加总字节上限（默认 64MB，可通过 APS_API_CACHE_MAX_MB 配置）
+    orig_send_cached_json = Handler.send_cached_json
+    _max_cache_mb = max(8, int(os.environ.get('APS_API_CACHE_MAX_MB') or '64'))
+    _max_cache_bytes = _max_cache_mb * 1024 * 1024
 
-        Handler.send_cached_json = _bounded_send_cached_json
+    def _bounded_send_cached_json(self, cache_key, builder):
+        res = orig_send_cached_json(self, cache_key, builder)
+        with app_mod._CACHE_LOCK:
+            cache = app_mod._API_CACHE
+            total = 0
+            for v in cache.values():
+                if v and isinstance(v, tuple):
+                    total += (len(v[0]) if v[0] else 0) + (len(v[1]) if len(v) > 1 and v[1] else 0)
+            while total > _max_cache_bytes and len(cache) > 1:
+                k0 = next(iter(cache))
+                v0 = cache.pop(k0, None)
+                if v0 and isinstance(v0, tuple):
+                    total -= (len(v0[0]) if v0[0] else 0) + (len(v0[1]) if len(v0) > 1 and v0[1] else 0)
+        return res
 
-    def _is_logged_in(self):
-        c = app_mod.db()
-        try:
-            return self.sess_user(c) is not None
-        except Exception:
+    Handler.send_cached_json = _bounded_send_cached_json
+
+    # 6. 安全+速度：公网读鉴权闸门 + 缓存 /cloud.js + 项目看板全部读接口
+    _PUBLIC_GET_APIS = frozenset({'/api/health', '/api/auth/me'})
+    _TV_GET_APIS = frozenset({'/api/home/overview', '/api/plan/weekly_priority_board', '/api/tv/workshops'})
+    _SEED_STUB_BYTES = b'window.APS_SEED = {}; /* auth required */\n'
+
+    def _read_auth_enabled():
+        raw = (os.environ.get('APS_REQUIRE_AUTH_READ') or '1').strip().lower()
+        return raw not in ('0', 'false', 'off', 'no')
+
+    def _tv_token_ok(handler, query_str):
+        expected = (os.environ.get('APS_TV_TOKEN') or '').strip()
+        if not expected:
             return False
+        cand = (handler.headers.get('X-TV-Token') or '').strip()
+        if not cand:
+            auth_hdr = (handler.headers.get('Authorization') or '').strip()
+            if auth_hdr.lower().startswith('bearer '):
+                cand = auth_hdr[7:].strip()
+        if not cand:
+            cand = (parse_qs(query_str).get('tv_token') or [''])[0].strip()
+        if not cand:
+            return False
+        return hmac.compare_digest(cand, expected)
+
+    def _is_authenticated_read(handler, norm_path, query_str):
+        if norm_path in _PUBLIC_GET_APIS or norm_path.startswith('/api/open/'):
+            return True
+        if norm_path in _TV_GET_APIS and _tv_token_ok(handler, query_str):
+            return True
+        c_auth = app_mod.db()
+        try:
+            return bool(handler.sess_user(c_auth))
         finally:
-            c.close()
+            c_auth.close()
 
-    def _send_unauth(self):
-        return self.send_json({'error': '请先登录', 'need_login': True}, 401)
-
-    # 6. 速度：缓存 /cloud.js + 项目看板全部读接口（projects / anomalies / spools / batches）
     orig_do_get = Handler.do_GET
     orig_post_inner = Handler._do_POST_inner
     cloud_js_path = Path(__file__).resolve().parent.parent / 'aps_web' / 'cloud.js'
 
     def _perf_do_get(self):
         u = urlparse(self.path)
-        p = _norm_req_path(u.path)
-        q_pre = parse_qs(u.query)
+        p = u.path
+        norm_p = unquote(p)
 
-        # 5c. 安全：公网默认开启读鉴权闸门（APS_REQUIRE_AUTH_READ=1）
-        if _require_auth_read():
-            if p == '/seed.js':
-                if not _is_logged_in(self):
+        # 公网读鉴权闸门：未登录拦截业务 /api/*、/storage/deliverables/* 以及真实 /seed.js
+        if _read_auth_enabled():
+            if norm_p == '/seed.js':
+                if not _is_authenticated_read(self, norm_p, u.query):
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/javascript; charset=utf-8')
                     self.send_header('Cache-Control', 'no-store')
                     self._sec_headers()
-                    self.send_header('Content-Length', str(len(_STUB_SEED_JS)))
+                    self.send_header('Content-Length', str(len(_SEED_STUB_BYTES)))
                     self.end_headers()
-                    self.wfile.write(_STUB_SEED_JS)
+                    self.wfile.write(_SEED_STUB_BYTES)
                     return
-            elif p.startswith('/storage/deliverables/'):
-                if not _is_logged_in(self):
-                    return _send_unauth(self)
-            elif p.startswith('/api/') and p not in _PUBLIC_API_PATHS and not p.startswith('/api/open/'):
-                if p in _TV_ALLOW_PATHS and _tv_token_ok(self, q_pre):
-                    pass
-                elif not _is_logged_in(self):
-                    return _send_unauth(self)
+            elif norm_p.startswith('/api/') or norm_p.startswith('/storage/deliverables/'):
+                if norm_p == '/api/tv/workshops' and _tv_token_ok(self, u.query):
+                    c_tv = app_mod.db()
+                    try:
+                        ck_tv = ('/api/tv/workshops', app_mod._db_cache_token(c_tv))
+                        def _build_tv_ws_direct():
+                            ws, ts, by = app_mod.load_tv_workshops(c_tv)
+                            return {'ok': True, 'workshops': ws, 'updated_at': ts, 'updated_by': by}
+                        return self.send_cached_json(ck_tv, _build_tv_ws_direct)
+                    finally:
+                        c_tv.close()
+                if not _is_authenticated_read(self, norm_p, u.query):
+                    return self.send_json({'ok': False, 'error': '请先登录后访问'}, 401)
 
         if p == '/cloud.js' and cloud_js_path.is_file():
             try:
@@ -346,7 +327,17 @@ def install_routes(app_mod):
                         page_size=(q.get('page_size') or ['50'])[0],
                     )
                     ck = ('/api/project/anomalies', proj, tuple(kw.items()), tok)
-                    return self.send_cached_json(ck, lambda: {'ok': True, **pj.build_anomalies_board(c, proj, **kw)})
+                    def _build_anom_clamped():
+                        res = pj.build_anomalies_board(c, proj, **kw)
+                        tot = int(res.get('total_filtered') or 0)
+                        ps = max(1, int(res.get('page_size') or 50))
+                        pg = max(1, int(res.get('page') or 1))
+                        max_pg = max(1, (tot + ps - 1) // ps)
+                        if pg > max_pg:
+                            kw_retry = dict(kw, page=str(max_pg))
+                            res = pj.build_anomalies_board(c, proj, **kw_retry)
+                        return {'ok': True, **res}
+                    return self.send_cached_json(ck, _build_anom_clamped)
 
                 if p == '/api/project/spools':
                     kw = dict(
@@ -367,7 +358,17 @@ def install_routes(app_mod):
                         daily_plan=(q.get('daily_plan') or [''])[0],
                     )
                     ck = ('/api/project/spools', proj, tuple(kw.items()), tok)
-                    return self.send_cached_json(ck, lambda: {'ok': True, **pj.query_spools(c, proj, **kw)})
+                    def _build_spools_clamped():
+                        res = pj.query_spools(c, proj, **kw)
+                        tot = int(res.get('total') or 0)
+                        ps = max(1, int(res.get('page_size') or 50))
+                        pg = max(1, int(res.get('page') or 1))
+                        max_pg = max(1, (tot + ps - 1) // ps)
+                        if pg > max_pg:
+                            kw_retry = dict(kw, page=str(max_pg))
+                            res = pj.query_spools(c, proj, **kw_retry)
+                        return {'ok': True, **res}
+                    return self.send_cached_json(ck, _build_spools_clamped)
             finally:
                 c.close()
 
@@ -377,9 +378,7 @@ def install_routes(app_mod):
         u = urlparse(self.path)
         res = orig_post_inner(self)
         if (u.path.startswith('/api/project/') or u.path.startswith('/api/plan/')) and not u.path.endswith(('/preview_xlsx', '/report_xlsx')):
-            _bump = getattr(app_mod, 'bump_data_version', None) or getattr(app_mod, 'bump_data_ver', None)
-            if _bump:
-                _bump()
+            app_mod.bump_data_ver()
         return res
 
     Handler.do_GET = _perf_do_get
