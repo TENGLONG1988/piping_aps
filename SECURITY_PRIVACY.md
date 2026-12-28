@@ -34,11 +34,13 @@
 - **保留内置防护**：不得在生产配置或代理层关闭或绕过现有的登录限流（rate limiting）与 CSRF 校验。
 - **仓外备份**：数据库与上传文件的定时备份必须存放在 Git 仓库之外的独立路径（并由 `.gitignore` 阻止误提交）。
 
-## 4. 历史遗留项（待仓库所有者审批后清理）
+## 4. 历史遗留项与整改状态
 
-以下历史遗留项当前仅作记录，未经仓库所有者明确审批前**不得**直接修改代码或删除现有样例工作簿：
-
-1. `server/auth.py` 中的默认凭据定义
-2. `APS异常看板/sync_online_sheet.py` 中的硬编码 `DOCID`
-3. 仓库内现存的 `F502` 工作簿样例文件
-4. `tools/test_home_dashboard.py` 中出现的真实员工姓名
+- **已整改**：
+  1. `server/auth.py` 已移除硬编码默认密码（未配置 `APS_ADMIN_PASSWORD` 时启动自动生成随机初始密码并告警，管理员邮箱通过 `APS_ADMIN_EMAIL` 配置）。
+  2. `APS异常看板/sync_online_sheet.py` 已移除硬编码 `DOCID`，改为强制从环境变量 `WECOM_DOCID` 读取。
+  3. 公网部署默认开启 `APS_REQUIRE_AUTH_READ=1`（`server/perf_hardening.py`），未登录业务接口返回 `401`、`/seed.js` 返回空桩；车间大屏通过独立只读 `APS_TV_TOKEN` 隔离。
+  4. `APS异常看板/server.py` 默认仅绑定 `127.0.0.1`，删除操作自动归档至 `exc_deleted_archive` 表，非本机写操作与在线同步需 `APS_BOARD_TOKEN` 鉴权。
+- **待仓库所有者审批后处理**：
+  1. 仓库内现存的 `F502` 工作簿样例文件（用于六道闸黄金样本回归，移除前需替换为脱敏合成样本）
+  2. `tools/test_home_dashboard.py` 中个别测试夹具保留的车间花名册姓名（用于验证车间大屏分组逻辑）

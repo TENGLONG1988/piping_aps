@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import io
@@ -7,6 +6,7 @@ import json
 import zipfile
 import sqlite3
 import threading
+import hmac
 import subprocess
 from datetime import datetime
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -338,6 +338,25 @@ def to_row(rec, base=None):
             p('登记人') or p('creator'), p('created_at') or now(), now())
 
 
+BOARD_HOST = (os.environ.get('APS_BOARD_HOST') or '127.0.0.1').strip()
+BOARD_TOKEN = (os.environ.get('APS_BOARD_TOKEN') or '').strip()
+
+
+def _is_loopback(addr):
+    return addr in ('127.0.0.1', '::1', '::ffff:127.0.0.1')
+
+
+def _board_write_allowed(handler, query=None):
+    """默认仅本机回环可写/触发同步；若配置了 APS_BOARD_TOKEN 或非回环访问，需校验 X-Board-Token。"""
+    client_ip = (handler.client_address[0] if handler.client_address else '')
+    if BOARD_TOKEN:
+        tok = (handler.headers.get('X-Board-Token') or '').strip()
+        if not tok and query:
+            tok = ((query.get('token') or [''])[0] or '').strip()
+        return bool(tok) and hmac.compare_digest(tok, BOARD_TOKEN)
+    return _is_loopback(client_ip)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -509,16 +528,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({'ok': True, 'closed': n})
 
         if u.path == '/api/delete':
+            if not _board_write_allowed(self):
+                return self.send_json({'ok': False, 'errs': ['禁止非本机或未携带有效 X-Board-Token 的删除操作']}, 403)
             ids = body.get('ids', [])
             if not ids:
                 return self.send_json({'ok': False, 'errs': ['未选择记录']}, 400)
             with LOCK, sqlite3.connect(DB) as c:
+                c.execute(
+                    'CREATE TABLE IF NOT EXISTS exc_deleted_archive ('
+                    'archive_id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                    'orig_id INTEGER, payload TEXT NOT NULL, deleted_at TEXT NOT NULL)'
+                )
                 qs = ','.join('?' * len(ids))
+                rows = c.execute(f'SELECT * FROM exc WHERE id IN ({qs})', ids).fetchall()
+                ts_del = now()
+                for r in rows:
+                    c.execute(
+                        'INSERT INTO exc_deleted_archive(orig_id, payload, deleted_at) VALUES(?,?,?)',
+                        (r[0], json.dumps(row_to_dict(r), ensure_ascii=False), ts_del),
+                    )
                 c.execute(f'DELETE FROM exc WHERE id IN ({qs})', ids)
                 c.commit()
-            return self.send_json({'ok': True, 'deleted': len(ids)})
+            return self.send_json({'ok': True, 'deleted': len(rows), 'archived': len(rows)})
 
         if u.path == '/api/sync_online':
+            if not _board_write_allowed(self):
+                return self.send_json({'ok': False, 'errs': ['禁止非本机或未携带有效 X-Board-Token 触发在线同步']}, 403)
             script = os.path.join(BASE, 'sync_online_sheet.py')
             p = subprocess.run([sys.executable, '-u', script], cwd=BASE,
                                capture_output=True, text=True, encoding='utf-8', timeout=180)
@@ -536,9 +571,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     import sys
     init_db()
-    port = 8765
+    port = int(os.environ.get('APS_BOARD_PORT') or '8765')
     try:
-        httpd = ThreadingHTTPServer(('0.0.0.0', port), Handler)
+        httpd = ThreadingHTTPServer((BOARD_HOST, port), Handler)
     except OSError as ex:
         print('[ERROR] Cannot bind port %s: %s' % (port, ex), flush=True)
         print('Another instance may already be running. Close it first, or change port.', flush=True)

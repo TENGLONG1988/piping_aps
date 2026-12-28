@@ -161,7 +161,7 @@ def main():
                                              ['人', '待图纸升版']]}, admin_op)
     check('设置异常填写规范', st == 200 and j['enabled'])
     st, j = api('/api/plan/create', {'rec': {
-        '项目号': 'F502', '管段号': 'P-001', '计划完成日期': '2026-12-20', '主管': '测试一'
+        '项目号': 'F502', '管段号': 'P-001', '计划完成日期': _TODAY, '主管': '测试一'
     }}, u1_op)
     check('editor可新增普通日计划', st == 200 and j['ok'] and j['exc_sync'] == 'none' and not j['row']['exc_id'])
     pid_norm = j['row']['id']
@@ -211,7 +211,7 @@ def main():
     st, j = api('/api/exc/list?q=P-002')
     check('异常明细仅1条且描述已同步', st == 200 and len(j['rows']) == 1 and '周三' in j['rows'][0]['descr'])
 
-    st, j = api('/api/plan/complete', {'ids': [pid_norm], 'actual_date': '2026-12-18'}, u1_op)
+    st, j = api('/api/plan/complete', {'ids': [pid_norm], 'actual_date': _TODAY}, u1_op)
     check('计划批量标记完工', st == 200 and j['completed'] == 1)
     st, j = api('/api/plan/delete', {'ids': [pid_norm]}, u1_op)
     check('editor无plan_delete权限403', st == 403)
@@ -339,12 +339,12 @@ def main():
 
     # 计划侧：主管归本人
     st, j = api('/api/plan/create', {'rec': {'项目号': 'P1', '管段号': 'TODO-P-MINE',
-                 '计划完成日期': '2026-12-20', '实际完成日期': '', '主管': '测试一',
+                 '计划完成日期': _TODAY, '实际完成日期': '', '主管': '测试一',
                  '异常大类': '', '异常小类': '', '异常描述': ''}}, admin_op)
     pid_mine = (j.get('row') or {}).get('id')
     check('管理员造计划待办', st == 200 and pid_mine)
     st, j = api('/api/plan/create', {'rec': {'项目号': 'P1', '管段号': 'TODO-P-OTHER',
-                 '计划完成日期': '2026-12-21', '实际完成日期': '', '主管': '别人',
+                 '计划完成日期': _TODAY, '实际完成日期': '', '主管': '别人',
                  '异常大类': '', '异常小类': '', '异常描述': ''}}, admin_op)
     pid_other = (j.get('row') or {}).get('id')
     st, j = api('/api/todo/list', opener=u1_op)
@@ -401,7 +401,7 @@ def main():
               if r.get('pipe_no') == 'RENAME-01'][0]
     check('改名测试造异常待办', st == 200 and rid_rn)
     st, j = api('/api/plan/create', {'rec': {'项目号': 'P1', '管段号': 'RENAME-P01',
-                 '计划完成日期': '2026-12-30', '实际完成日期': '', '主管': '测试一',
+                 '计划完成日期': _TODAY, '实际完成日期': '', '主管': '测试一',
                  '异常大类': '', '异常小类': '', '异常描述': ''}}, admin_op)
     pid_rn = (j.get('row') or {}).get('id')
     check('改名测试造计划待办', st == 200 and pid_rn)

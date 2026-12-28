@@ -4,7 +4,7 @@ import io
 import os
 import sqlite3
 import sys
-from datetime import date
+from datetime import date, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -181,18 +181,28 @@ def test_weekly_rollover_preserves_history_and_project_scoped_exc():
     1. 周计划跨周期滚入同一 (project_no, pipe_no, task_item, owner) 保留上周历史并新增本周记录，且不误触非管理员锁定期拦截；
     2. 高优先级看板异常兜底按 (project_no, pipe_no) 隔离，不同项目同名管段不误挂阻塞。"""
     c = make_db()
-    # 上周（2026-12-11 ~ 2026-12-17）周计划
+    # 使用相对 date.today() 的上周与本周周期，确保任意日期运行都不被历史锁定期误伤
+    today = date.today()
+    cur_start_s, _ = plan.fri_thu_cycle(today)
+    cur_start = date.fromisoformat(cur_start_s)
+    prev_mid = (cur_start - timedelta(days=3)).isoformat()
+    cur_mid_d = cur_start + timedelta(days=2)
+    cur_mid = cur_mid_d.isoformat()
+    cur_raise = cur_start.isoformat()
+    cur_due = (cur_start + timedelta(days=3)).isoformat()
+
+    # 上周期周计划（管理员/导入无锁定期限制）
     r1 = plan.import_weekly_items(c, [{
         'project_no': 'F502HULL', 'pipe_no': 'ROLL-WK-01', 'task_item': '下料-组对',
-        'owner': '示例主管A', 'plan_date': '2026-12-15', 'priority': '高',
+        'owner': '示例主管A', 'plan_date': prev_mid, 'priority': '高',
     }], who='测试员')
     assert r1['added'] == 1 and r1['failed_count'] == 0
 
-    # 本周（2026-12-18 ~ 2026-12-24）以非管理员身份滚入同一管段，不应覆盖上周记录也不应被锁定期误拦
+    # 本周期以非管理员身份滚入同一管段，不应覆盖上周记录也不应被锁定期误拦
     editor = {'role': 'editor', 'name': '示例主管A'}
     r2 = plan.import_weekly_items(c, [{
         'project_no': 'F502HULL', 'pipe_no': 'ROLL-WK-01', 'task_item': '下料-组对',
-        'owner': '示例主管A', 'plan_date': '2026-12-22', 'priority': '高',
+        'owner': '示例主管A', 'plan_date': cur_mid, 'priority': '高',
     }], who='示例主管A', actor=editor)
     assert r2['added'] == 1 and r2['updated'] == 0 and r2['failed_count'] == 0, r2
     cnt = c.execute("SELECT COUNT(*) FROM weekly_plan_items WHERE pipe_no='ROLL-WK-01'").fetchone()[0]
@@ -200,15 +210,15 @@ def test_weekly_rollover_preserves_history_and_project_scoped_exc():
 
     # Fix #5：另一项目 S416-1 存在同名管段 ROLL-WK-01 的未关闭异常（不同主管），不得挂到 F502HULL 看板阻塞
     plan.create_item(c, {
-        '项目号': 'F502HULL', '管段号': 'ROLL-WK-01', '计划完成日期': '2026-12-22', '主管': '示例主管A'
+        '项目号': 'F502HULL', '管段号': 'ROLL-WK-01', '计划完成日期': cur_mid, '主管': '示例主管A'
     }, '测试员')
     exc.insert_row(c, {
-        '项目': 'S416-1', '提出日期': '2026-12-20', '提出人': '调度', '管段号': 'ROLL-WK-01',
+        '项目': 'S416-1', '提出日期': cur_raise, '提出人': '调度', '管段号': 'ROLL-WK-01',
         '异常大类': '料', '异常小类': '缺料', '异常描述': '他项目缺料',
-        '主管': '其他主管', '要求完成日期': '2026-12-23', 'creator': '调度'
+        '主管': '其他主管', '要求完成日期': cur_due, 'creator': '调度'
     })
     c.commit()
-    board = plan.get_weekly_priority_board(c, cycle='current', ref_date=date(2026, 12, 22))
+    board = plan.get_weekly_priority_board(c, cycle='current', ref_date=cur_mid_d)
     assert len(board['items']) == 1
     assert board['items'][0]['has_blocker'] is False, board['items'][0]
     assert board['items'][0]['open_exc_count'] == 0

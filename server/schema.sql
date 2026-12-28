@@ -1,10 +1,11 @@
 -- APS 云端后端：PostgreSQL 行级权限（RLS）显式定义
--- 契约见 spec/cloud-contract.json，角色 viewer / operator / planner / admin。
--- 部署到带后端应用时执行本脚本；本地开发用 SQLite，接口契约一致。
+-- 与 server/auth.py 角色枚举严格一致：admin / editor / viewer / pending
+-- 覆盖全站 26 张业务与系统表（对应 server/app.py, auth.py, energy.py, exc.py, plan.py, project.py, project_demand.py）
+-- 部署到 PostgreSQL 时执行本脚本；本地开发用 SQLite，接口契约与鉴权语义一致。
 
-CREATE TYPE aps_role AS ENUM ('viewer', 'operator', 'planner', 'admin');
+CREATE TYPE aps_role AS ENUM ('admin', 'editor', 'viewer', 'pending');
 
-CREATE TABLE aps_user_role (
+CREATE TABLE IF NOT EXISTS aps_user_role (
   user_id TEXT PRIMARY KEY,
   role aps_role NOT NULL DEFAULT 'viewer',
   workshop TEXT NOT NULL DEFAULT 'ws_carbon'
@@ -14,14 +15,17 @@ CREATE TABLE aps_user_role (
 -- SET LOCAL aps.user_id = '<当前登录用户>';
 -- SET LOCAL aps.workshop = '<当前车间>';
 CREATE OR REPLACE FUNCTION aps_current_role() RETURNS aps_role AS $$
-  SELECT COALESCE((SELECT role FROM aps_user_role WHERE user_id = current_setting('aps.user_id', true)), 'viewer'::aps_role);
+  SELECT COALESCE((SELECT role FROM aps_user_role WHERE user_id = current_setting('aps.user_id', true)), 'pending'::aps_role);
 $$ LANGUAGE sql STABLE;
+
 CREATE OR REPLACE FUNCTION aps_current_workshop() RETURNS TEXT AS $$
   SELECT COALESCE(NULLIF(current_setting('aps.workshop', true), ''), 'ws_carbon');
 $$ LANGUAGE sql STABLE;
 
--- 八张业务表均带 workshop / batch，按车间隔离
-ALTER TABLE batches       ENABLE ROW LEVEL SECURITY;
+-- ============================================================================
+-- 1. 排产与车间作业域（9 张表：按车间隔离）
+-- ============================================================================
+ALTER TABLE batches        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE detail_rows    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reports        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE remnants       ENABLE ROW LEVEL SECURITY;
@@ -29,38 +33,107 @@ ALTER TABLE params         ENABLE ROW LEVEL SECURITY;
 ALTER TABLE imports        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE events         ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stage_runs     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app_layout     ENABLE ROW LEVEL SECURITY;
 
--- 读取：viewer 及以上可读本车间数据
-CREATE POLICY p_read ON batches    FOR SELECT USING (workshop = aps_current_workshop());
-CREATE POLICY p_read ON detail_rows FOR SELECT USING (batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
-CREATE POLICY p_read ON reports    FOR SELECT USING (batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
-CREATE POLICY p_read ON remnants   FOR SELECT USING (batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
-CREATE POLICY p_read ON params     FOR SELECT USING (workshop = aps_current_workshop());
-CREATE POLICY p_read ON imports    FOR SELECT USING (batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
-CREATE POLICY p_read ON events     FOR SELECT USING (batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
-CREATE POLICY p_read ON stage_runs FOR SELECT USING (batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+-- 已登录用户（viewer / editor / admin）可读本车间数据
+CREATE POLICY p_read ON batches     FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND workshop = aps_current_workshop());
+CREATE POLICY p_read ON detail_rows FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_read ON reports     FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_read ON remnants    FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_read ON params      FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND workshop = aps_current_workshop());
+CREATE POLICY p_read ON imports     FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_read ON events      FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_read ON stage_runs  FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_read ON app_layout  FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
 
--- 写入：operator 可报工与登记余料入库编号
-CREATE POLICY p_report ON reports FOR INSERT WITH CHECK (
-  aps_current_role() IN ('operator','planner','admin') AND
-  batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
-CREATE POLICY p_report_upd ON reports FOR UPDATE USING (
-  aps_current_role() IN ('operator','planner','admin'));
-CREATE POLICY p_remnant ON remnants FOR INSERT WITH CHECK (
-  aps_current_role() IN ('operator','planner','admin') AND
-  batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
-CREATE POLICY p_remnant_upd ON remnants FOR UPDATE USING (
-  aps_current_role() IN ('operator','planner','admin'));
+-- editor / admin 可写入作业与排产表
+CREATE POLICY p_write ON reports    FOR ALL USING (aps_current_role() IN ('editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_write ON remnants   FOR ALL USING (aps_current_role() IN ('editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_write ON imports    FOR ALL USING (aps_current_role() IN ('editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_write ON events     FOR ALL USING (aps_current_role() IN ('editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_write ON stage_runs FOR ALL USING (aps_current_role() IN ('editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_write ON params     FOR ALL USING (aps_current_role() IN ('editor','admin') AND workshop = aps_current_workshop());
+CREATE POLICY p_write ON batches    FOR ALL USING (aps_current_role() IN ('editor','admin') AND workshop = aps_current_workshop());
+CREATE POLICY p_write ON detail_rows FOR ALL USING (aps_current_role() IN ('editor','admin') AND batch IN (SELECT id FROM batches WHERE workshop = aps_current_workshop()));
+CREATE POLICY p_admin ON app_layout FOR ALL USING (aps_current_role() = 'admin');
 
--- 写入：planner 可导入、触发计算、改参数、记事件
-CREATE POLICY p_import ON imports FOR INSERT WITH CHECK (aps_current_role() IN ('planner','admin'));
-CREATE POLICY p_event ON events FOR INSERT WITH CHECK (aps_current_role() IN ('planner','admin'));
-CREATE POLICY p_stage ON stage_runs FOR INSERT WITH CHECK (aps_current_role() IN ('planner','admin'));
-CREATE POLICY p_param ON params FOR INSERT WITH CHECK (aps_current_role() IN ('planner','admin') AND workshop = aps_current_workshop());
-CREATE POLICY p_param_upd ON params FOR UPDATE USING (aps_current_role() IN ('planner','admin'));
-CREATE POLICY p_batch ON batches FOR INSERT WITH CHECK (aps_current_role() IN ('planner','admin'));
+-- ============================================================================
+-- 2. 认证与会话域（2 张表：仅本人读取、管理员管理）
+-- ============================================================================
+ALTER TABLE auth_users     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_sessions  ENABLE ROW LEVEL SECURITY;
 
--- admin 全量放行（含口径版本管理与角色授权）
-CREATE POLICY p_admin ON batches    FOR ALL USING (aps_current_role() = 'admin');
-CREATE POLICY p_admin ON params     FOR ALL USING (aps_current_role() = 'admin');
-CREATE POLICY p_admin ON stage_runs FOR ALL USING (aps_current_role() = 'admin');
+CREATE POLICY p_self_read  ON auth_users    FOR SELECT USING (email = current_setting('aps.user_id', true) OR aps_current_role() = 'admin');
+CREATE POLICY p_admin_all  ON auth_users    FOR ALL    USING (aps_current_role() = 'admin');
+CREATE POLICY p_self_sess  ON auth_sessions FOR ALL    USING (email = current_setting('aps.user_id', true) OR aps_current_role() = 'admin');
+
+-- ============================================================================
+-- 3. 异常管理域（4 张表）
+-- ============================================================================
+ALTER TABLE exceptions     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exc_rules      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_rules  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exc_changes    ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON exceptions    FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON exceptions    FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON exc_rules     FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_admin ON exc_rules     FOR ALL    USING (aps_current_role() = 'admin');
+CREATE POLICY p_read  ON project_rules FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_admin ON project_rules FOR ALL    USING (aps_current_role() = 'admin');
+CREATE POLICY p_read  ON exc_changes   FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON exc_changes   FOR INSERT WITH CHECK (aps_current_role() IN ('editor','admin'));
+
+-- ============================================================================
+-- 4. 计划管理域（3 张表）
+-- ============================================================================
+ALTER TABLE plan_items        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE weekly_plan_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE weekly_audit_logs ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON plan_items        FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON plan_items        FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON weekly_plan_items FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON weekly_plan_items FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON weekly_audit_logs FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON weekly_audit_logs FOR INSERT WITH CHECK (aps_current_role() IN ('editor','admin'));
+
+-- ============================================================================
+-- 5. 能源管理域（1 张表）
+-- ============================================================================
+ALTER TABLE energy_records ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON energy_records FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON energy_records FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- ============================================================================
+-- 6. 项目看板与需求计划域（9 张表）
+-- ============================================================================
+ALTER TABLE project_configs            ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_import_batches     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_spools             ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_spool_changes      ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_import_snapshots   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_anomalies          ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_anomaly_snapshots  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_demand_plans       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE project_demand_batches     ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON project_configs           FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_admin ON project_configs           FOR ALL    USING (aps_current_role() = 'admin');
+CREATE POLICY p_read  ON project_import_batches    FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_import_batches    FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON project_spools            FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_spools            FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON project_spool_changes     FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_spool_changes     FOR INSERT WITH CHECK (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON project_import_snapshots  FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_import_snapshots  FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON project_anomalies         FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_anomalies         FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON project_anomaly_snapshots FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_anomaly_snapshots FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON project_demand_plans      FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_demand_plans      FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON project_demand_batches    FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON project_demand_batches    FOR ALL    USING (aps_current_role() IN ('editor','admin'));
