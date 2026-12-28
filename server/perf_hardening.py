@@ -21,6 +21,7 @@ import gzip
 import hashlib
 import hmac
 import os
+import posixpath
 import threading
 from collections import Counter
 from http.server import ThreadingHTTPServer
@@ -44,6 +45,58 @@ _EXTRA_INDEX_SQL = (
     'CREATE INDEX IF NOT EXISTS idx_proj_anom_team ON project_anomalies(project_no, is_active, status, assigned_team)',
     'CREATE INDEX IF NOT EXISTS idx_plan_items_proj_pipe ON plan_items(project_no, pipe_no)',
 )
+
+_TV_ALLOW_PATHS = frozenset((
+    '/api/home/overview',
+    '/api/plan/weekly_priority_board',
+    '/api/tv/workshops',
+))
+_PUBLIC_API_PATHS = frozenset(('/api/health', '/api/auth/me'))
+_STUB_SEED_JS = b'window.APS_SEED = {};\n'
+
+
+def _require_auth_read():
+    v = (os.environ.get('APS_REQUIRE_AUTH_READ') or '1').strip().lower()
+    return v not in ('0', 'false', 'no', 'off')
+
+
+def _norm_req_path(raw_path):
+    p = unquote(raw_path or '/')
+    if not p.startswith('/'):
+        p = '/' + p
+    return posixpath.normpath(p)
+
+
+def _tv_token_ok(handler, q):
+    expected = (os.environ.get('APS_TV_TOKEN') or '').strip()
+    if not expected:
+        return False
+    supplied = (handler.headers.get('X-TV-Token') or '').strip()
+    if not supplied:
+        auth_hdr = (handler.headers.get('Authorization') or '').strip()
+        if auth_hdr.lower().startswith('bearer '):
+            supplied = auth_hdr[7:].strip()
+    if not supplied:
+        supplied = ((q.get('tv_token') or [''])[0] or '').strip()
+    if not supplied:
+        return False
+    return hmac.compare_digest(supplied, expected)
+
+
+def _cache_max_bytes():
+    try:
+        mb = float(os.environ.get('APS_API_CACHE_MAX_MB') or '64')
+    except (TypeError, ValueError):
+        mb = 64.0
+    return max(1, int(mb * 1024 * 1024))
+
+
+def _evict_api_cache_bytes(cache, max_bytes):
+    total = sum(len(v[0]) + len(v[1]) for v in cache.values())
+    while total > max_bytes and len(cache) > 1:
+        k = next(iter(cache))
+        v = cache.pop(k)
+        total -= len(v[0]) + len(v[1])
 
 
 def _sqlite_db_file(c):
@@ -171,54 +224,25 @@ def install_routes(app_mod):
 
     # 5b. 稳定性：为 _API_CACHE 增加总字节上限（默认 64MB，可通过 APS_API_CACHE_MAX_MB 配置）
     orig_send_cached_json = Handler.send_cached_json
-    _max_cache_mb = max(8, int(os.environ.get('APS_API_CACHE_MAX_MB') or '64'))
-    _max_cache_bytes = _max_cache_mb * 1024 * 1024
 
     def _bounded_send_cached_json(self, cache_key, builder):
         res = orig_send_cached_json(self, cache_key, builder)
+        max_b = _cache_max_bytes()
         with app_mod._CACHE_LOCK:
             cache = app_mod._API_CACHE
-            total = 0
-            for v in cache.values():
-                if v and isinstance(v, tuple):
-                    total += (len(v[0]) if v[0] else 0) + (len(v[1]) if len(v) > 1 and v[1] else 0)
-            while total > _max_cache_bytes and len(cache) > 1:
-                k0 = next(iter(cache))
-                v0 = cache.pop(k0, None)
-                if v0 and isinstance(v0, tuple):
-                    total -= (len(v0[0]) if v0[0] else 0) + (len(v0[1]) if len(v0) > 1 and v0[1] else 0)
+            hit = cache.get(cache_key)
+            if hit is not None and (len(hit[0]) + len(hit[1])) > max_b:
+                cache.pop(cache_key, None)
+            _evict_api_cache_bytes(cache, max_b)
         return res
 
     Handler.send_cached_json = _bounded_send_cached_json
 
     # 6. 安全+速度：公网读鉴权闸门 + 缓存 /cloud.js + 项目看板全部读接口
-    _PUBLIC_GET_APIS = frozenset({'/api/health', '/api/auth/me'})
-    _TV_GET_APIS = frozenset({'/api/home/overview', '/api/plan/weekly_priority_board', '/api/tv/workshops'})
-    _SEED_STUB_BYTES = b'window.APS_SEED = {}; /* auth required */\n'
-
-    def _read_auth_enabled():
-        raw = (os.environ.get('APS_REQUIRE_AUTH_READ') or '1').strip().lower()
-        return raw not in ('0', 'false', 'off', 'no')
-
-    def _tv_token_ok(handler, query_str):
-        expected = (os.environ.get('APS_TV_TOKEN') or '').strip()
-        if not expected:
-            return False
-        cand = (handler.headers.get('X-TV-Token') or '').strip()
-        if not cand:
-            auth_hdr = (handler.headers.get('Authorization') or '').strip()
-            if auth_hdr.lower().startswith('bearer '):
-                cand = auth_hdr[7:].strip()
-        if not cand:
-            cand = (parse_qs(query_str).get('tv_token') or [''])[0].strip()
-        if not cand:
-            return False
-        return hmac.compare_digest(cand, expected)
-
-    def _is_authenticated_read(handler, norm_path, query_str):
-        if norm_path in _PUBLIC_GET_APIS or norm_path.startswith('/api/open/'):
+    def _is_authenticated_read(handler, norm_path, q):
+        if norm_path in _PUBLIC_API_PATHS or norm_path.startswith('/api/open/'):
             return True
-        if norm_path in _TV_GET_APIS and _tv_token_ok(handler, query_str):
+        if norm_path in _TV_ALLOW_PATHS and _tv_token_ok(handler, q):
             return True
         c_auth = app_mod.db()
         try:
@@ -232,23 +256,23 @@ def install_routes(app_mod):
 
     def _perf_do_get(self):
         u = urlparse(self.path)
-        p = u.path
-        norm_p = unquote(p)
+        p = _norm_req_path(u.path)
+        q = parse_qs(u.query)
 
         # 公网读鉴权闸门：未登录拦截业务 /api/*、/storage/deliverables/* 以及真实 /seed.js
-        if _read_auth_enabled():
-            if norm_p == '/seed.js':
-                if not _is_authenticated_read(self, norm_p, u.query):
+        if _require_auth_read():
+            if p == '/seed.js':
+                if not _is_authenticated_read(self, p, q):
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/javascript; charset=utf-8')
                     self.send_header('Cache-Control', 'no-store')
                     self._sec_headers()
-                    self.send_header('Content-Length', str(len(_SEED_STUB_BYTES)))
+                    self.send_header('Content-Length', str(len(_STUB_SEED_JS)))
                     self.end_headers()
-                    self.wfile.write(_SEED_STUB_BYTES)
+                    self.wfile.write(_STUB_SEED_JS)
                     return
-            elif norm_p.startswith('/api/') or norm_p.startswith('/storage/deliverables/'):
-                if norm_p == '/api/tv/workshops' and _tv_token_ok(self, u.query):
+            elif p.startswith('/api/') or p.startswith('/storage/deliverables/'):
+                if p == '/api/tv/workshops' and _tv_token_ok(self, q):
                     c_tv = app_mod.db()
                     try:
                         ck_tv = ('/api/tv/workshops', app_mod._db_cache_token(c_tv))
@@ -258,8 +282,8 @@ def install_routes(app_mod):
                         return self.send_cached_json(ck_tv, _build_tv_ws_direct)
                     finally:
                         c_tv.close()
-                if not _is_authenticated_read(self, norm_p, u.query):
-                    return self.send_json({'ok': False, 'error': '请先登录后访问'}, 401)
+                if not _is_authenticated_read(self, p, q):
+                    return self.send_json({'ok': False, 'error': '请先登录后访问', 'need_login': True}, 401)
 
         if p == '/cloud.js' and cloud_js_path.is_file():
             try:
