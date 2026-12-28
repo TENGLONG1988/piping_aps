@@ -1050,7 +1050,7 @@ window.UI_PRO = (function () {
   }
 
 
-  /* ---------- 6. Universal Excel-like Header Filter Engine ---------- */
+  /* ---------- 6. Universal Excel-like Header Filter Engine (Full-Dataset Only + Server-Filter Reset) ---------- */
   function initTableFilters() {
     const SKIP_IDS = new Set(['excGrid', 'planGrid', 'planWeeklyGrid']);
     const SKIP_HEADERS = new Set(['', '操作', '选择', '全选', '#']);
@@ -1065,6 +1065,62 @@ window.UI_PRO = (function () {
     ].join(', ');
     const filterState = new Map(); // tableKey -> Map(colIdx -> Set(values))
     let scanTimer = null;
+
+    function injectFilterBarStyle() {
+      if ($id('apsTblFltBarStyle')) return;
+      const st = document.createElement('style');
+      st.id = 'apsTblFltBarStyle';
+      st.textContent = `
+.utbl-active-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 8px 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  color: var(--ink-1, #1e293b);
+  font-size: 12px;
+}
+.utbl-active-bar .btn {
+  padding: 2px 9px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.utbl-srv-note {
+  margin: 0 0 8px 0;
+  font-size: 12px;
+  color: var(--ink-3, #64748b);
+}
+[data-theme="dark"] .utbl-active-bar {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.30);
+}`;
+      document.head.appendChild(st);
+    }
+
+    function isServerPaginatedTable(table) {
+      if (!table) return false;
+      // 后端分页表（项目看板管段台账/托盘聚合/分段聚合、数据异常明细、工人报工分页等）
+      // 禁止仅过滤当前页 DOM 行（否则会导致“1 页能显示完却分成多页”与跨页漏数据）
+      if (table.closest('#pjSpoolsTableWrap, #pjAnomaliesBody')) return true;
+      const wrap = table.closest('.pj-table-wrap, .table-wrap');
+      if (wrap) {
+        const next = wrap.nextElementSibling;
+        if (next && next.classList && next.classList.contains('pj-pager')) return true;
+        const parent = wrap.parentElement;
+        if (parent && parent.querySelector('#repPrev, #repNext')) return true;
+      }
+      return false;
+    }
+
+    function stripFilterButtons(table) {
+      table.querySelectorAll('.utbl-flt').forEach(btn => btn.remove());
+      const bar = table.parentElement && table.parentElement.querySelector(':scope > .utbl-active-bar');
+      if (bar) bar.remove();
+    }
 
     function normCellText(el) {
       if (!el) return '';
@@ -1097,10 +1153,12 @@ window.UI_PRO = (function () {
     }
 
     function tableKeyOf(table, ths) {
-      if (table.id) return 'id:' + table.id;
+      const projEl = $id('pjProjSel');
+      const projCtx = (table.closest('#app-project') && projEl && projEl.value) ? ('@' + projEl.value) : '';
+      if (table.id) return 'id:' + table.id + projCtx;
       const host = table.closest('[id]');
       const sig = ths.map(normCellText).join('|');
-      return 'sig:' + (host ? host.id : 'root') + ':' + sig;
+      return 'sig:' + (host ? host.id : 'root') + projCtx + ':' + sig;
     }
 
     function isEligibleCol(th, idx, rows) {
@@ -1130,9 +1188,43 @@ window.UI_PRO = (function () {
       return m;
     }
 
+    function syncActiveBar(table, key, visibleCount, totalCount) {
+      const host = table.parentElement;
+      if (!host) return;
+      const st = filterState.get(key);
+      let bar = host.querySelector(':scope > .utbl-active-bar');
+      if (!st || !st.size) {
+        if (bar) bar.remove();
+        return;
+      }
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'utbl-active-bar';
+        host.insertBefore(bar, table);
+      }
+      const ths = headerCellsOf(table);
+      const tags = [...st.keys()].map(idx => {
+        const name = ths[idx] ? normCellText(ths[idx]) : ('列' + (idx + 1));
+        return esc(name) + '(' + st.get(idx).size + ')';
+      }).join(' · ');
+      bar.innerHTML =
+        '<span>表头筛选：<b>' + tags + '</b> · 显示 <b>' + visibleCount + '</b> / ' + totalCount + ' 行</span>' +
+        '<button type="button" class="btn" data-utbl-reset="1">重置筛选</button>';
+      const resetBtn = bar.querySelector('[data-utbl-reset]');
+      if (resetBtn) {
+        resetBtn.onclick = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          st.clear();
+          applyFilters(table, key);
+        };
+      }
+    }
+
     function applyFilters(table, key) {
       const st = filterState.get(key);
       const rows = dataRowsOf(table);
+      let visibleCount = 0;
       rows.forEach(tr => {
         let visible = true;
         if (st && st.size) {
@@ -1144,6 +1236,7 @@ window.UI_PRO = (function () {
           }
         }
         tr.style.display = visible ? '' : 'none';
+        if (visible) visibleCount += 1;
       });
       headerCellsOf(table).forEach((th, idx) => {
         const btn = th.querySelector('.utbl-flt');
@@ -1152,6 +1245,7 @@ window.UI_PRO = (function () {
         btn.classList.toggle('on', on);
         btn.title = on ? '已筛选（点击修改）' : '筛选此列';
       });
+      syncActiveBar(table, key, visibleCount, rows.length);
     }
 
     function sortVals(vals) {
@@ -1194,8 +1288,8 @@ window.UI_PRO = (function () {
         ? vals.map(v => '<label data-val="' + esc(v.toLowerCase()) + '"><input type="checkbox" value="' + esc(v) + '"' + (!cur || cur.has(v) ? ' checked' : '') + '> <span>' + esc(disp(v)) + '</span></label>').join('')
         : '<div style="padding:8px 0;color:var(--ink-4);text-align:center">当前筛选条件下无可选值</div>';
 
-      const clearAllHtml = st.size > 1
-        ? '<button type="button" class="flt-clear-all" data-op="clear-all">清除本表全部</button>'
+      const clearAllHtml = st.size > 0
+        ? '<button type="button" class="flt-clear-all" data-op="clear-all">重置全部列筛选</button>'
         : '';
 
       panel.innerHTML =
@@ -1205,7 +1299,7 @@ window.UI_PRO = (function () {
         '<div class="flt-list">' + listHtml + '</div>' +
         '<div class="flt-foot">' + clearAllHtml +
           '<button type="button" class="btn btn-primary" data-op="ok">确定</button>' +
-          '<button type="button" class="btn" data-op="clear">清除筛选</button></div>';
+          '<button type="button" class="btn" data-op="clear">清除此列</button></div>';
 
       const rect = th.getBoundingClientRect();
       panel.style.display = 'block';
@@ -1277,14 +1371,92 @@ window.UI_PRO = (function () {
       panel._hide = hide;
     }
 
+    function ensureProjectResetButtons() {
+      // 1. 管段台账 / 托盘聚合工具栏：注入「重置筛选」按钮
+      const spToolbarR = document.querySelector('#project-view-spools .pj-toolbar-r');
+      if (spToolbarR && !$id('pjSpBtnReset')) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'pjSpBtnReset';
+        btn.className = 'btn';
+        btn.textContent = '重置筛选';
+        btn.title = '一键清空区域、阶段、班组、材质、管径、滞留、托盘及搜索词';
+        btn.addEventListener('click', () => {
+          const defaults = {
+            pjSpArea1: 'all', pjSpStage: 'all', pjSpTeam: 'all',
+            pjSpMat: 'all', pjSpDn: 'all', pjSpWipOver: '', pjSpExcl: '0',
+          };
+          let lastChanged = null;
+          Object.keys(defaults).forEach(id => {
+            const el = $id(id);
+            if (el && el.value !== defaults[id]) {
+              el.value = defaults[id];
+              lastChanged = el;
+            }
+          });
+          const sEl = $id('pjSpSearch');
+          if (sEl) sEl.value = '';
+          const clrPal = $id('pjClrPal');
+          if (clrPal) clrPal.click();
+          const clrDp = $id('pjClrDailyPlan');
+          if (clrDp) clrDp.click();
+          const spModeBtn = document.querySelector('[data-sp-mode].active');
+          if (lastChanged) {
+            lastChanged.dispatchEvent(new Event('change'));
+          } else if (spModeBtn) {
+            spModeBtn.click();
+          } else if ($id('pjBtnRefresh')) {
+            $id('pjBtnRefresh').click();
+          }
+          // 若搜索框有旧关键词，补一次 Enter 触发服务端清词
+          if (sEl) {
+            sEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          }
+        });
+        spToolbarR.insertBefore(btn, spToolbarR.firstChild);
+      }
+
+      // 2. 数据异常工具栏：若存在搜索或筛选控件，补充「重置筛选」按钮
+      const anToolbar = document.querySelector('#pjAnomaliesBody .pj-toolbar');
+      if (anToolbar && !$id('pjAnBtnReset')) {
+        const right = anToolbar.querySelector('.pj-toolbar-r') || anToolbar;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'pjAnBtnReset';
+        btn.className = 'btn';
+        btn.textContent = '重置筛选';
+        btn.addEventListener('click', () => {
+          let lastSel = null;
+          anToolbar.querySelectorAll('select').forEach(sel => {
+            const want = sel.querySelector('option[value="active"]') ? 'active'
+              : (sel.querySelector('option[value="all"]') ? 'all' : (sel.options[0] ? sel.options[0].value : ''));
+            if (sel.value !== want) { sel.value = want; lastSel = sel; }
+          });
+          const qInput = anToolbar.querySelector('input');
+          if (qInput) {
+            qInput.value = '';
+            qInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          }
+          if (lastSel) lastSel.dispatchEvent(new Event('change'));
+          else if ($id('pjBtnRefresh')) $id('pjBtnRefresh').click();
+        });
+        right.insertBefore(btn, right.firstChild);
+      }
+    }
+
     function enhanceTable(table) {
       if (!table || SKIP_IDS.has(table.id)) return;
       if (table.closest('.exc-grid-wrap') && (table.id === 'excGrid' || table.id === 'planGrid' || table.id === 'planWeeklyGrid')) return;
+      if (isServerPaginatedTable(table)) {
+        stripFilterButtons(table);
+        return;
+      }
       const ths = headerCellsOf(table);
       if (!ths.length) return;
       const rows = dataRowsOf(table);
-      if (rows.length < 2) return;
       const key = tableKeyOf(table, ths);
+      const st = filterState.get(key);
+      if (rows.length < 2 && !(st && st.size)) return;
 
       ths.forEach((th, idx) => {
         if (!isEligibleCol(th, idx, rows)) return;
@@ -1306,12 +1478,13 @@ window.UI_PRO = (function () {
         };
       });
 
-      const st = filterState.get(key);
       if (st && st.size) applyFilters(table, key);
+      else syncActiveBar(table, key, rows.length, rows.length);
     }
 
     function scanAll() {
       document.querySelectorAll(TARGET_SELECTOR).forEach(enhanceTable);
+      ensureProjectResetButtons();
     }
 
     function scheduleScan() {
@@ -1319,6 +1492,7 @@ window.UI_PRO = (function () {
       scanTimer = setTimeout(scanAll, 120);
     }
 
+    injectFilterBarStyle();
     scanAll();
     if (typeof MutationObserver !== 'undefined') {
       const obs = new MutationObserver(muts => {
@@ -1332,7 +1506,10 @@ window.UI_PRO = (function () {
       });
       obs.observe(document.body, { childList: true, subtree: true });
     }
-    window.APS_TABLE_FILTER = { scan: scanAll };
+    window.APS_TABLE_FILTER = {
+      scan: scanAll,
+      resetAll: () => { filterState.clear(); scanAll(); },
+    };
   }
 
   /* ---------- Boot & Reactive Hook ---------- */
