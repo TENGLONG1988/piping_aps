@@ -898,34 +898,48 @@ const PLAN = (function () {
       drillToDetail({ filters: { [el.dataset.catF]: el.dataset.catV } });
     }));
 
-    // 5. 逾期未完 & 今日到期焦点清单
+    // 5. 逾期未完 & 今日到期焦点清单（看板仅监控与下钻，写操作收口至计划明细 / 我的工作台）
     const focus = rows.filter(r => r.plan_status === '逾期未完' || r.plan_status === '今日到期')
       .sort((a, b) => (a.plan_date || '').localeCompare(b.plan_date || ''));
     $('planFocusSum').textContent = focus.length ? ('共 ' + focus.length + ' 条需关注') : '全部按期受控';
     const canEdit = perm('plan_edit');
-    // 归属：非管理员只能在他人行上「看」——按钮点了也只会被服务端 403，
-    // 所以在源头就不给按钮（异常页的批量关闭口径同理，避免点了才发现不行）。
     const mv = (typeof EXC !== 'undefined' && EXC.me && EXC.me()) || null;
     const isAdmin = !!(mv && mv.role === 'admin');
     const myName = ((mv && mv.name) || '').trim();
     const mineOrAdmin = r => isAdmin || (myName && (r.supervisor || '').trim() === myName);
-    $('planFocusList').innerHTML = focus.length
+    const focusTop = focus.slice(0, 20);
+    $('planFocusList').innerHTML = focusTop.length
       ? '<div class="table-wrap"><table><thead><tr><th>项目号</th><th>管段号</th><th>计划完成日期</th><th>工程师</th><th>状态</th><th>偏差</th><th>异常归因</th><th>操作</th></tr></thead><tbody>' +
-        focus.slice(0, 20).map(r => '<tr>' +
-          '<td><b>' + esc(r.project_no) + '</b></td>' +
-          '<td>' + esc(r.pipe_no) + '</td>' +
-          '<td>' + esc(r.plan_date) + '</td>' +
-          '<td>' + esc(r.supervisor) + '</td>' +
-          '<td>' + statusTag(r.plan_status) + '</td>' +
-          '<td>' + delayTag(r) + '</td>' +
-          '<td>' + (r.cat1 ? esc(r.cat1 + ' / ' + r.cat2) + (r.exc_id ? ' <button class="plan-exc-link" data-jump-exc="' + esc(r.pipe_no) + '">异常 #' + r.exc_id + '</button>' : '') : '<span style="color:var(--ink-4)">未填异常</span>') + '</td>' +
-          '<td>' + (!canEdit ? '<span class="ro-tag">只读</span>'
-            : (mineOrAdmin(r) ? '<button class="btn btn-primary" style="padding:2px 8px" data-quick-done="' + r.id + '">✓ 今日完工</button>'
-              : '<span class="ro-tag" title="该计划工程师是「' + esc(r.supervisor || '空') + '」，不是你；由本人处理或管理员代处理">他人待办</span>')) + '</td>' +
-        '</tr>').join('') + '</tbody></table></div>'
+        focusTop.map((r, idx) => {
+          const canAct = canEdit && mineOrAdmin(r);
+          const tip = !canEdit
+            ? '跳转到计划明细查看该管段'
+            : (canAct ? '跳转到计划明细处理该管段'
+              : '该计划工程师是「' + esc(r.supervisor || '空') + '」，跳转到计划明细查看');
+          return '<tr>' +
+            '<td><b>' + esc(r.project_no) + '</b></td>' +
+            '<td>' + esc(r.pipe_no) + '</td>' +
+            '<td>' + esc(r.plan_date) + '</td>' +
+            '<td>' + esc(r.supervisor) + '</td>' +
+            '<td>' + statusTag(r.plan_status) + '</td>' +
+            '<td>' + delayTag(r) + '</td>' +
+            '<td>' + (r.cat1 ? esc(r.cat1 + ' / ' + r.cat2) + (r.exc_id ? ' <button class="plan-exc-link" data-jump-exc="' + esc(r.pipe_no) + '">异常 #' + r.exc_id + '</button>' : '') : '<span style="color:var(--ink-4)">未填异常</span>') + '</td>' +
+            '<td>' + (canAct
+              ? '<button class="btn btn-primary" style="padding:2px 8px" data-focus-jump="' + idx + '" title="' + tip + '">去处理 ↗</button>'
+              : '<button class="btn" style="padding:2px 8px" data-focus-jump="' + idx + '" title="' + tip + '">查看明细 ↗</button>') + '</td>' +
+          '</tr>';
+        }).join('') + '</tbody></table></div>'
       : '<div class="empty">当前没有逾期未完或今日到期的待处理管段</div>';
 
-    $('planFocusList').querySelectorAll('[data-quick-done]').forEach(b => b.addEventListener('click', () => quickComplete([Number(b.dataset.quickDone)])));
+    $('planFocusList').querySelectorAll('[data-focus-jump]').forEach(b => b.addEventListener('click', () => {
+      const r = focusTop[Number(b.dataset.focusJump)];
+      if (!r) return;
+      const filters = {};
+      if (r.project_no) filters.project_no = r.project_no;
+      if (r.pipe_no) filters.pipe_no = r.pipe_no;
+      if (r.plan_date) filters.plan_date = r.plan_date;
+      drillToDetail({ pill: r.plan_status || '全部', filters });
+    }));
     $('planFocusList').querySelectorAll('[data-jump-exc]').forEach(b => b.addEventListener('click', () => jumpToExc(b.dataset.jumpExc)));
     renderPriorityBoard();
   }
