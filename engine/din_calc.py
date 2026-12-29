@@ -51,16 +51,29 @@ def main(src, out, audit, rules=None):
     wb = openpyxl.load_workbook(src)
     if sheet not in wb.sheetnames:
         sys.exit('缺少子表: ' + sheet)
-    wsv = openpyxl.load_workbook(src, data_only=True, read_only=True)[sheet]
     ws = wb[sheet]
+    wb_val = openpyxl.load_workbook(src, data_only=True, read_only=True)
+    try:
+        wsv = wb_val[sheet]
+        val_rows = {}
+        max_col = max(cO, cJ)
+        for r_idx, row_vals in enumerate(
+            wsv.iter_rows(min_row=drow, max_row=ws.max_row, max_col=max_col, values_only=True),
+            start=drow,
+        ):
+            d_val = row_vals[cO - 1] if len(row_vals) >= cO else None
+            j_val = row_vals[cJ - 1] if len(row_vals) >= cJ else None
+            val_rows[r_idx] = (d_val, j_val)
+    finally:
+        wb_val.close()
 
     groups, cur = [], None
     for r in range(drow, ws.max_row + 1):
         a = ws.cell(row=r, column=cA).value
         g = ws.cell(row=r, column=cG).value
         h = ws.cell(row=r, column=cH).value
-        d = wsv.cell(row=r, column=cO).value
-        qty = _parse_qty(wsv.cell(row=r, column=cJ).value) if expand_qty else 1
+        d, j_raw = val_rows.get(r, (None, None))
+        qty = _parse_qty(j_raw) if expand_qty else 1
         if a is not None:
             cur = {'r': r, 'mat': ws.cell(row=r, column=cB).value,
                    'len': ws.cell(row=r, column=cE).value, 'rows': [], 'instances': []}
