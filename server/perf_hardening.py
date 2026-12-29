@@ -450,8 +450,13 @@ def install_routes(app_mod):
     def _perf_post_inner(self):
         u = urlparse(self.path)
         res = orig_post_inner(self)
-        if (u.path.startswith('/api/project/') or u.path.startswith('/api/plan/')) and not u.path.endswith(('/preview_xlsx', '/report_xlsx')):
-            app_mod.bump_data_ver()
+        st = getattr(self, '_last_status', None)
+        if (
+            st is not None and 200 <= st < 300
+            and (u.path.startswith('/api/project/') or u.path.startswith('/api/plan/'))
+            and not u.path.endswith(('/preview_xlsx', '/report_xlsx'))
+        ):
+            app_mod.bump_data_version()
         return res
 
     Handler.do_GET = _perf_do_get
