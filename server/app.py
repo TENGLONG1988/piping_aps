@@ -1010,6 +1010,7 @@ class Handler(BaseHTTPRequestHandler):
         return 'gzip' in ae.lower()
 
     def _send_json_bytes(self, raw_b, gz_b=None, code=200, cookie=None, cache_hdr=None):
+        self._last_status = code
         use_gz = bool(gz_b) and self._accepts_gzip()
         payload = gz_b if use_gz else raw_b
         self.send_response(code)
@@ -1284,6 +1285,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == '/': p = '/index.html'
         rel = unquote(p).lstrip('/')
         if rel.startswith('storage/deliverables/'):
+            c = db()
+            try:
+                if not self.sess_user(c):
+                    return self.send_json({'ok': False, 'error': '请先登录后下载交付文件'}, 401)
+            finally:
+                c.close()
             base = os.path.join(STORAGE, 'deliverables')
             sub = rel[len('storage/deliverables/'):]
             fp = os.path.realpath(os.path.join(base, sub))
@@ -1297,10 +1304,19 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_file(fp)
 
     def do_POST(self):
+        self._last_status = None
         try:
             return self._do_POST_inner()
         finally:
-            bump_data_version()
+            st = getattr(self, '_last_status', None)
+            p = urlparse(self.path).path
+            if (
+                st is not None
+                and 200 <= st < 300
+                and p not in ('/api/auth/login', '/api/auth/logout', '/api/auth/password')
+                and not p.endswith(('/preview_xlsx', '/report_xlsx'))
+            ):
+                bump_data_version()
 
     def _do_POST_inner(self):
         u = urlparse(self.path)
