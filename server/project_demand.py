@@ -819,6 +819,8 @@ def _pallet_col_val(item, col_key):
         return f"{item.get('area1') or ''}/{item.get('block') or ''}"
     if col_key == 'install_req_date':
         return str(item.get('install_req_date') or '') or '—'
+    if col_key == 'install_site':
+        return str(item.get('install_site') or '') or '—'
     if col_key == 'struct_status':
         return str(item.get('struct_status') or '') or '未关联'
     if col_key == 'total':
@@ -1075,6 +1077,7 @@ ORDER BY CASE WHEN SUM(CASE WHEN s.current_stage!='handover' THEN 1 ELSE 0 END) 
                     'fab_pallet': '', 'area1': r[1], 'block': blk_short, 'block_raw': r[0],
                     **dp_st,
                     'install_req_date': '',
+                    'install_site': '',
                     'struct_status': '', 'struct_date': '', 'struct_step': -1, 'struct_detail': '',
                     'total': tot, 'wt_t': r[3], 'total_inch': r[4],
                     'un_mat_ready': 0, 'un_open': 0,
@@ -1136,7 +1139,8 @@ SELECT s.fab_pallet, MAX(s.area1), MAX(s.block_no),
        SUM(CASE WHEN s.fit_date!='' THEN 1 ELSE 0 END) AS fit_cnt,
        SUM(CASE WHEN s.weld_date!='' THEN 1 ELSE 0 END) AS weld_cnt,
        SUM(CASE WHEN s.release_date!='' THEN 1 ELSE 0 END) AS release_cnt,
-       SUM(CASE WHEN s.handover_date!='' THEN 1 ELSE 0 END) AS handover_cnt
+       SUM(CASE WHEN s.handover_date!='' THEN 1 ELSE 0 END) AS handover_cnt,
+       COALESCE(MAX(d.install_site), '') AS install_site
 FROM project_spools s
 LEFT JOIN project_demand_plans d
   ON d.project_no = s.project_no AND d.fab_pallet = s.fab_pallet
@@ -1163,6 +1167,7 @@ ORDER BY CASE WHEN COALESCE(MAX(d.install_req_date), '') = '' THEN 1 ELSE 0 END 
                 'fab_pallet': r[0], 'area1': r[1], 'block': pj._short_block(r[2]),
                 **dp_st,
                 'install_req_date': r[3],
+                'install_site': r[18],
                 **st_info,
                 'total': tot, 'wt_t': r[5],
                 'un_mat_ready': r[6], 'un_open': r[7], 'un_cut': r[8],
