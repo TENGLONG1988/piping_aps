@@ -1256,6 +1256,15 @@ ORDER BY s.project_no ASC
             'SELECT id, filename, imported_by, imported_at, ref_date FROM project_import_batches WHERE project_no=? ORDER BY id DESC LIMIT 1',
             (proj,),
         ).fetchone()
+        db = None
+        try:
+            db = c.execute(
+                'SELECT id, filename, imported_by, imported_at, import_mode, total_rows, matched_pallets '
+                'FROM project_demand_batches WHERE project_no=? ORDER BY id DESC LIMIT 1',
+                (proj,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            db = None
         cfg = get_project_config(c, proj)
         out.append({
             'project_no': proj, 'project_type': cfg['project_type'], 'team_rule': cfg['team_rule'],
@@ -1264,6 +1273,10 @@ ORDER BY s.project_no ASC
             'handover_cnt': hc, 'handover_pct': round(hc * 100.0 / eff, 1) if eff else 0.0,
             'handover_wt_pct': round((hwt or 0) * 100.0 / wt, 1) if wt else 0.0,
             'last_batch': {'id': b[0], 'filename': b[1], 'imported_by': b[2], 'imported_at': b[3], 'ref_date': b[4]} if b else None,
+            'last_demand_batch': {
+                'id': db[0], 'filename': db[1], 'imported_by': db[2], 'imported_at': db[3],
+                'import_mode': db[4], 'total_rows': db[5], 'matched_pallets': db[6],
+            } if db else None,
         })
     users = []
     try:
@@ -2422,8 +2435,6 @@ def install_routes(app_mod):
                 })
 
             if p == '/api/project/anomalies/export':
-                if not self.sess_user(c):
-                    return self.send_json({'ok': False, 'error': '请先登录后导出数据异常清单'}, 401)
                 if not proj:
                     return self.send_json({'error': '请先选择项目'}, 400)
                 data = export_anomalies_xlsx(
@@ -2462,8 +2473,6 @@ def install_routes(app_mod):
                 })
 
             if p == '/api/project/spools/export':
-                if not self.sess_user(c):
-                    return self.send_json({'ok': False, 'error': '请先登录后导出管段台账'}, 401)
                 if not proj:
                     return self.send_json({'error': '请先选择项目'}, 400)
                 data = export_spools_xlsx(
