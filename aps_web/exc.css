@@ -498,29 +498,54 @@ table.exc-grid {
   border: 1px solid var(--line-strong);
   border-radius: 14px;
   width: min(680px, 92vw);
-  max-height: 86vh;
-  overflow: auto;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   box-shadow: var(--shadow-lg);
   animation: modalPop 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 }
+.exc-modal.exc-modal-wide,
+.exc-modal:has(.exc-hist-wrap, .pj-diff-grid, .home-todo-list) {
+  width: min(860px, 94vw);
+}
+.exc-modal.exc-modal-xl,
+.exc-modal:has(.pj-table-wrap, table) {
+  width: min(1080px, 95vw);
+}
 .exc-modal-h {
+  flex: none;
   padding: 15px 20px;
   border-bottom: 1px solid var(--line-2);
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   font-weight: 700;
   font-size: var(--fs-md);
   color: var(--ink);
   background: var(--surface-2);
 }
+.exc-modal-h > span { min-width: 0; line-height: 1.35; }
+.exc-modal-h > button { flex: none; }
 .exc-modal-b {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   padding: 18px 20px;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 13px;
+  align-content: start;
+}
+/* 非表单直属 <label> 的块级内容（表格、说明、form-grid、预览区等）默认占满整行，杜绝被 2 列网格挤成半宽 */
+.exc-modal-b > :not(label),
+.exc-modal-b .full {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 .exc-modal-b label {
+  min-width: 0;
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--ink-2);
@@ -529,7 +554,11 @@ table.exc-grid {
   gap: 6px;
 }
 .exc-modal-b label.full { grid-column: 1 / -1; }
-.exc-modal-b input, .exc-modal-b select, .exc-modal-b textarea {
+.exc-modal-b input:not([type="checkbox"]):not([type="radio"]),
+.exc-modal-b select,
+.exc-modal-b textarea {
+  width: 100%;
+  box-sizing: border-box;
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 8px 10px;
@@ -537,13 +566,82 @@ table.exc-grid {
   color: var(--ink);
   background: var(--surface);
 }
+.exc-modal-b input[type="checkbox"],
+.exc-modal-b input[type="radio"] {
+  width: auto;
+  padding: 0;
+  margin: 0;
+  flex: none;
+  accent-color: var(--blue);
+}
 .exc-modal-b textarea { min-height: 68px; resize: vertical; }
+.exc-modal-b .lead {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  line-height: 1.6;
+  margin: 0;
+}
+.exc-modal-b .panel-note {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  line-height: 1.55;
+  margin: 0;
+}
+.exc-modal-b .form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 13px;
+}
+.exc-modal-b .form-grid .field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.exc-modal-b .form-grid .field.full { grid-column: 1 / -1; }
+.exc-modal-b .form-grid .field > label {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+  display: block;
+  margin: 0;
+}
+.exc-modal-b .pj-table-wrap {
+  width: 100%;
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.exc-modal-b .pj-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.exc-modal-b .pj-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+.exc-modal-b .pj-table td { white-space: nowrap; }
+@media (max-width: 640px) {
+  .exc-modal-b,
+  .exc-modal-b .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .exc-form-note { grid-column: 1 / -1; font-size: var(--fs-sm); color: var(--ink-3); margin-top: 2px; line-height: 1.55; }
 .exc-modal-f {
+  flex: none;
   padding: 13px 20px;
   border-top: 1px solid var(--line-2);
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   background: var(--surface-2);
 }
