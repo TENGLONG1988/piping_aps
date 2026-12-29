@@ -236,7 +236,7 @@ const EXC = (function () {
   function openAuth(register) {
     $('excModalTitle').textContent = register ? '注册（仅 @wison.com）' : '登录';
     $('excModalBody').innerHTML =
-      (register ? '<label>姓名<input id="authName" placeholder="显示名，可留空"></label>' : '') +
+      (register ? '<label class="full">姓名<input id="authName" placeholder="显示名，可留空"></label>' : '') +
       '<label class="full">邮箱<input id="authEmail" type="email" placeholder="name@wison.com"></label>' +
       '<label class="full">密码<input id="authPwd" type="password" placeholder="至少 8 位"></label>' +
       (register ? '<div class="exc-form-note">仅限 @wison.com 邮箱。注册后为待审批状态，只能浏览；管理员批准后才能编辑。</div>' : '');
@@ -1336,7 +1336,17 @@ const EXC = (function () {
   }
 
   /* ---------- 弹窗 ---------- */
-  function closeModal() { $('excMask').classList.remove('active'); }
+  function setModalSize(size) {
+    const box = document.querySelector('#excMask .exc-modal');
+    if (!box) return;
+    box.classList.remove('exc-modal-wide', 'exc-modal-xl', 'pj-dp-modal-wide');
+    if (size === 'wide') box.classList.add('exc-modal-wide');
+    else if (size === 'xl') box.classList.add('exc-modal-xl');
+  }
+  function closeModal() {
+    $('excMask').classList.remove('active');
+    setModalSize('');
+  }
   function openForm(rec, edit) {
     const f = (ST.meta.fields || Object.keys(F2K)).filter(k => k !== '处理状态' && k !== '解决天数');
     $('excModalTitle').textContent = edit ? '编辑异常' : '登记异常';
@@ -1422,6 +1432,7 @@ const EXC = (function () {
       }).join('');
       $('excModalBody').innerHTML = '<div class="exc-hist-wrap">' + html + '</div>';
       $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">关闭</button>';
+      setModalSize('wide');
       $('excMask').classList.add('active');
       $('excModalBody').querySelectorAll('button[data-rb]').forEach(btn =>
         btn.onclick = () => revertBatch(btn.dataset.rb));
@@ -1557,7 +1568,7 @@ const EXC = (function () {
     drillToDetail(filters || null);
     if (toastMsg) toast(toastMsg);
   }
-  return {bind, switchPage, openSettingsTab, switchExcView, jumpToPipe, jumpToFilter, closeModal, init, bootAuth, toast, api, perm,
+  return {bind, switchPage, openSettingsTab, switchExcView, jumpToPipe, jumpToFilter, closeModal, setModalSize, init, bootAuth, toast, api, perm,
           me: () => ST.user, isCloud: () => ST.cloud};
 })();
 // 顶层 const 不挂 window；全站 window.EXC 守卫（下钻返回、权限、⌘K 跳转等）依赖此绑定
