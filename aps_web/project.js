@@ -147,21 +147,77 @@ window.PROJECT = (function () {
     }
   }
 
+  function fmtSyncTime(ts) {
+    const s = String(ts || '').trim();
+    if (!s) return '';
+    return s.length >= 16 ? s.slice(0, 16) : s;
+  }
+
+  function renderSyncBar() {
+    const bar = $('pjSyncBar');
+    if (!bar) return;
+    const p = ST.projects.find(x => x.project_no === ST.project);
+    if (!p) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    const lb = p.last_batch || null;
+    const db = p.last_demand_batch || null;
+    const fullTime = lb && lb.imported_at ? fmtSyncTime(lb.imported_at) : '';
+    const demTime = db && db.imported_at ? fmtSyncTime(db.imported_at) : '';
+
+    const fullTip = lb
+      ? ('全量导入批次 #' + lb.id +
+        ' · 导入时间：' + (lb.imported_at || '—') +
+        (lb.ref_date ? (' · 基准日：' + lb.ref_date) : '') +
+        (lb.imported_by ? (' · 操作人：' + lb.imported_by) : '') +
+        (lb.filename ? (' · 文件：' + lb.filename) : ''))
+      : '当前项目尚未执行全量导入';
+    const demTip = db
+      ? ('需求计划导入批次 #' + db.id +
+        ' · 导入时间：' + (db.imported_at || '—') +
+        ' · 模式：' + (db.import_mode === 'replace' ? '全量覆盖' : '按托盘合并') +
+        ' · 匹配托盘：' + (db.matched_pallets || 0) + '/' + (db.total_rows || 0) +
+        (db.imported_by ? (' · 操作人：' + db.imported_by) : '') +
+        (db.filename ? (' · 文件：' + db.filename) : ''))
+      : '当前项目尚未导入需求计划';
+
+    bar.style.display = 'flex';
+    bar.innerHTML =
+      '<div class="pj-sync-item" title="' + esc(fullTip) + '">' +
+        '<span class="pj-sync-dot ' + (fullTime ? 'ok' : 'muted') + '"></span>' +
+        '<span class="pj-sync-label">全量导入更新</span>' +
+        '<span class="pj-sync-val' + (fullTime ? '' : ' is-empty') + '">' + esc(fullTime || '未导入') + '</span>' +
+        (lb && lb.imported_by ? '<span class="pj-sync-by">· ' + esc(lb.imported_by) + '</span>' : '') +
+      '</div>' +
+      '<span class="pj-sync-sep"></span>' +
+      '<div class="pj-sync-item" title="' + esc(demTip) + '">' +
+        '<span class="pj-sync-dot ' + (demTime ? 'blue' : 'muted') + '"></span>' +
+        '<span class="pj-sync-label">需求计划导入更新</span>' +
+        '<span class="pj-sync-val' + (demTime ? '' : ' is-empty') + '">' + esc(demTime || '未导入') + '</span>' +
+        (db && db.imported_by ? '<span class="pj-sync-by">· ' + esc(db.imported_by) + '</span>' : '') +
+      '</div>';
+  }
+
   function renderProjectSelect() {
     const sel = $('pjProjSel');
     if (!sel) return;
     if (!ST.projects.length) {
       sel.innerHTML = '<option value="">暂无项目（请先全量导入）</option>';
+      renderSyncBar();
       return;
     }
     sel.innerHTML = ST.projects.map(p =>
       '<option value="' + esc(p.project_no) + '"' + (p.project_no === ST.project ? ' selected' : '') + '>' +
       esc(p.project_no) + '（' + fmt(p.effective_rows, 0) + '根 / ' + fmt(p.weight_ton, 1) + 't）</option>'
     ).join('');
+    renderSyncBar();
   }
 
   async function loadCurrentView() {
     if (!ST.projects.length) await loadProjects();
+    renderSyncBar();
     applyPerm();
     if (ST.view === 'overview') return loadOverview();
     if (ST.view === 'profile') return loadProfile();
@@ -1270,6 +1326,7 @@ window.PROJECT = (function () {
         loadAnomalies();
       } catch (e) { toast('转发失败：' + e.message, true); }
     };
+    if (window.EXC && EXC.setModalSize) EXC.setModalSize('');
     $('excMask').classList.add('active');
   }
 
@@ -1465,6 +1522,7 @@ window.PROJECT = (function () {
       }
     };
 
+    if (window.EXC && EXC.setModalSize) EXC.setModalSize('wide');
     $('excMask').classList.add('active');
   }
 
@@ -1503,6 +1561,7 @@ window.PROJECT = (function () {
         loadCurrentView();
       } catch (e) { toast('保存失败：' + e.message, true); }
     };
+    if (window.EXC && EXC.setModalSize) EXC.setModalSize('');
     $('excMask').classList.add('active');
   }
 
@@ -1510,18 +1569,34 @@ window.PROJECT = (function () {
     if (!ST.project) return;
     try {
       const res = await apiGet('batches?project=' + encodeURIComponent(ST.project));
-      const rows = (res.batches || []).map(b =>
-        '<tr><td>#' + b.id + '</td><td>' + esc(b.imported_at) + '</td><td>' + esc(b.filename) + '</td>' +
-        '<td>' + esc(b.imported_by) + '</td><td class="num">' + b.effective_rows + '</td>' +
-        '<td class="num">+' + b.added_cnt + '</td><td class="num">' + b.progressed_cnt + '</td>' +
-        '<td class="num">-' + b.removed_cnt + '</td><td class="num">' + b.anomaly_cnt + ' (核销' + b.auto_closed_anomalies + ')</td></tr>'
-      ).join('');
+      const list = res.batches || [];
+      const rows = list.map(b => {
+        const fname = b.filename || '—';
+        const addCls = b.added_cnt > 0 ? ' pj-delta-add' : '';
+        const progCls = b.progressed_cnt > 0 ? ' pj-delta-prog' : '';
+        const remCls = b.removed_cnt > 0 ? ' pj-delta-rem' : '';
+        return '<tr>' +
+          '<td class="pj-batch-id">#' + b.id + '</td>' +
+          '<td class="pj-batch-time">' + esc(b.imported_at || '—') + '</td>' +
+          '<td class="pj-batch-fname" title="' + esc(fname) + '">' + esc(fname) + '</td>' +
+          '<td>' + esc(b.imported_by || '—') + '</td>' +
+          '<td class="num"><b>' + fmt(b.effective_rows, 0) + '</b></td>' +
+          '<td class="num' + addCls + '">+' + fmt(b.added_cnt, 0) + '</td>' +
+          '<td class="num' + progCls + '">' + fmt(b.progressed_cnt, 0) + '</td>' +
+          '<td class="num' + remCls + '">-' + fmt(b.removed_cnt, 0) + '</td>' +
+          '<td class="num">' + fmt(b.anomaly_cnt, 0) + ' <span class="pj-batch-closed">(核销' + fmt(b.auto_closed_anomalies, 0) + ')</span></td>' +
+        '</tr>';
+      }).join('');
       $('excModalTitle').textContent = ST.project + ' · 历次全量导入批次记录';
-      $('excModalBody').innerHTML = '<div class="pj-table-wrap"><table class="pj-table"><thead><tr>' +
-        '<th>批次</th><th>导入时间</th><th>文件名</th><th>操作人</th><th class="num">有效根数</th><th class="num">新增</th><th class="num">推进</th><th class="num">移出</th><th class="num">异常(核销)</th>' +
+      $('excModalBody').innerHTML =
+        '<div class="pj-batch-meta">共 <b>' + list.length + '</b> 次全量导入记录（按时间倒序，鼠标悬停文件名可查看完整名称）</div>' +
+        '<div class="pj-table-wrap"><table class="pj-table pj-batch-table"><thead><tr>' +
+          '<th>批次</th><th>导入时间</th><th>文件名</th><th>操作人</th>' +
+          '<th class="num">有效根数</th><th class="num">新增</th><th class="num">推进</th><th class="num">移出</th><th class="num">异常(核销)</th>' +
         '</tr></thead><tbody>' + (rows || '<tr><td colspan="9" class="ctr">暂无导入记录</td></tr>') + '</tbody></table></div>';
       $('excModalFoot').innerHTML = '<button class="btn primary" id="pjBatchOk">关闭</button>';
       $('pjBatchOk').onclick = () => EXC.closeModal();
+      if (window.EXC && EXC.setModalSize) EXC.setModalSize('xl');
       $('excMask').classList.add('active');
     } catch (e) { toast('加载批次历史失败：' + e.message, true); }
   }
@@ -1582,6 +1657,7 @@ window.PROJECT = (function () {
           '<button type="button" class="btn" id="pjBtnRefresh">刷新</button>' +
         '</div>' +
       '</div>' +
+      '<div class="pj-sync-bar" id="pjSyncBar" style="display:none"></div>' +
       // View 1: 项目总览
       '<section class="view active" id="project-view-overview">' +
         '<div class="pj-toolbar">' +
@@ -1717,6 +1793,7 @@ window.PROJECT = (function () {
         syncOverviewFilterControls();
         syncSpoolFilterControls();
       }
+      renderSyncBar();
       loadCurrentView();
     });
 
