@@ -794,6 +794,8 @@ def install_routes(app_mod):
             if p == '/api/energy/template':
                 return self.send_xlsx(build_template_xlsx(), '机管部管车间能源单耗台账_模板.xlsx')
             if p == '/api/energy/export':
+                if not self.sess_user(c):
+                    return self.send_json({'ok': False, 'error': '请先登录后导出能源台账'}, 401)
                 year = (q.get('year') or [''])[0].strip() or None
                 fname = f'机管部管车间能源单耗台账_{year}.xlsx' if year else '机管部管车间能源单耗台账.xlsx'
                 return self.send_xlsx(build_export_xlsx(c, year=year), fname)
