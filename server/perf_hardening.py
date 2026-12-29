@@ -290,6 +290,15 @@ def install_routes(app_mod):
         if tvt.handle_get(self, p, app_mod):
             return
 
+        # 显式导出接口鉴权保护（即使 APS_REQUIRE_AUTH_READ=0，未登录也不允许导出项目台账/异常清单）
+        if p in ('/api/project/anomalies/export', '/api/project/spools/export'):
+            c_exp = app_mod.db()
+            try:
+                if not self.sess_user(c_exp):
+                    return self.send_json({'ok': False, 'error': '请先登录后导出数据', 'need_login': True}, 401)
+            finally:
+                c_exp.close()
+
         # 公网读鉴权闸门：未登录拦截业务 /api/*、/storage/deliverables/* 以及真实 /seed.js
         if _require_auth_read():
             if p == '/seed.js':
