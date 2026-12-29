@@ -190,7 +190,7 @@
     } else {
       cls = 'blue';
       pillTxt = '计划中';
-      if (s.dp_plan_date) subTxt += ' · ' + s.dp_plan_date.slice(5);
+      if (s.dp_plan_date) subTxt += ' · 计' + s.dp_plan_date.slice(5);
     }
     const cntHtml = s.dp_count > 1 ? '<span class="pj-dp-cnt">×' + s.dp_count + '</span>' : '';
     const tip = s.dp_tooltip || (pillTxt + ' · ' + subTxt);
@@ -425,7 +425,7 @@
     if (d.mode === 'pallet') {
       const thead = '<thead><tr>' +
         '<th>制作托盘号</th><th>区域/分段</th><th title="按安装需求日期升序排序（空值置底）">安装需求日期 ↑</th>' +
-        '<th>结构制作状态</th><th class="num">总根数</th><th class="num">总重(t)</th>' +
+        '<th>安装场地</th><th>结构制作状态</th><th class="num">总根数</th><th class="num">总重(t)</th>' +
         '<th class="num" title="累计未配齐（点击下钻）">未配齐</th>' +
         '<th class="num" title="累计未开料（点击下钻）">未开料</th>' +
         '<th class="num" title="累计未下料（点击下钻）">未下料</th>' +
@@ -439,12 +439,14 @@
 
       const tbodyRows = items.map(p => {
         const dt = p.install_req_date || '';
+        const site = p.install_site || '';
         const hasUn = Number(p.un_handover || 0) > 0;
         const pal = p.fab_pallet || '';
         return '<tr>' +
           '<td><a href="javascript:void(0)" class="pj-pal-link" data-un-pal="' + esc(pal) + '" data-un-stage="' + (hasUn ? 'un_handover' : 'all') + '" title="点击查看该托盘' + (hasUn ? '未交接' : '全部') + '管段">' + esc(pal) + '</a></td>' +
           '<td>' + esc(p.area1) + '/' + esc(p.block) + '</td>' +
           '<td style="white-space:nowrap">' + (dt ? ('<b>' + esc(dt) + '</b>') : '<span style="color:var(--ink-4)">—</span>') + '</td>' +
+          '<td style="white-space:nowrap">' + (site ? esc(site) : '<span style="color:var(--ink-4)">—</span>') + '</td>' +
           '<td>' + renderStructCell(p, hasUn) + '</td>' +
           '<td class="num"><button type="button" class="pj-un-btn" style="color:var(--ink)" data-un-pal="' + esc(pal) + '" data-un-stage="all" title="查看该托盘全部 ' + p.total + ' 根管段">' + p.total + '</button></td>' +
           '<td class="num">' + fmt(p.wt_t, 2) + '</td>' +
@@ -458,7 +460,7 @@
           renderGroupDailyPlanCell('data-un-pal', pal, p) +
           '<td class="num">' + fmt(p.handover_pct, 1) + '%</td>' +
         '</tr>';
-      }).join('') || '<tr><td colspan="15" class="ctr">暂无托盘数据</td></tr>';
+      }).join('') || '<tr><td colspan="16" class="ctr">暂无托盘数据</td></tr>';
 
       tbl.innerHTML = thead + '<tbody>' + tbodyRows + '</tbody>';
       tbl.querySelectorAll('[data-un-pal]').forEach(el => {
