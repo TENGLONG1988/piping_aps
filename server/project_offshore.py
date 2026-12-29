@@ -46,6 +46,15 @@ ORDER BY s.project_no ASC
             'SELECT id, filename, imported_by, imported_at, ref_date FROM project_import_batches WHERE project_no=? ORDER BY id DESC LIMIT 1',
             (proj,),
         ).fetchone()
+        db = None
+        try:
+            db = c.execute(
+                'SELECT id, filename, imported_by, imported_at, import_mode, total_rows, matched_pallets '
+                'FROM project_demand_batches WHERE project_no=? ORDER BY id DESC LIMIT 1',
+                (proj,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            db = None
         cfg = get_project_config(c, proj)
         out.append({
             'project_no': proj, 'project_type': cfg['project_type'], 'team_rule': cfg['team_rule'],
@@ -56,6 +65,10 @@ ORDER BY s.project_no ASC
             'handover_wt_pct': round((hwt or 0) * 100.0 / wt, 1) if wt else 0.0,
             'handover_inch_pct': round((hinch or 0) * 100.0 / tinch, 1) if tinch else 0.0,
             'last_batch': {'id': b[0], 'filename': b[1], 'imported_by': b[2], 'imported_at': b[3], 'ref_date': b[4]} if b else None,
+            'last_demand_batch': {
+                'id': db[0], 'filename': db[1], 'imported_by': db[2], 'imported_at': db[3],
+                'import_mode': db[4], 'total_rows': db[5], 'matched_pallets': db[6],
+            } if db else None,
         })
     users = []
     try:
