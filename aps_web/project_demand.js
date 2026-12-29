@@ -700,6 +700,7 @@
       }
     };
 
+    if (window.EXC && EXC.setModalSize) EXC.setModalSize('wide');
     $('excMask').classList.add('active');
   }
 

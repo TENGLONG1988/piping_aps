@@ -874,3 +874,87 @@
 @media (max-width: 680px) {
   .pj-dcr-row { grid-template-columns: 130px 1fr 95px; }
 }
+
+/* ---------- 项目看板公共数据更新时间条（全量导入 / 需求计划导入） ---------- */
+.pj-sync-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 7px 12px;
+  margin: -4px 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.pj-sync-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pj-sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.pj-sync-dot.ok { background: var(--green); }
+.pj-sync-dot.blue { background: var(--blue); }
+.pj-sync-dot.muted { background: var(--ink-4); }
+.pj-sync-label {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.pj-sync-val {
+  color: var(--ink);
+  font-weight: 600;
+}
+.pj-sync-val.is-empty {
+  color: var(--ink-4);
+  font-weight: 500;
+}
+.pj-sync-by {
+  color: var(--ink-3);
+}
+.pj-sync-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--line-strong);
+}
+
+/* 历次导入批次弹窗表格优化 */
+.pj-batch-meta {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-bottom: -4px;
+}
+.pj-batch-meta b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pj-batch-table {
+  min-width: 820px;
+}
+.pj-batch-table .pj-batch-id {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.pj-batch-table .pj-batch-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.pj-batch-table .pj-batch-fname {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pj-batch-table .pj-delta-add { color: var(--green); font-weight: 600; }
+.pj-batch-table .pj-delta-prog { color: var(--blue); font-weight: 600; }
+.pj-batch-table .pj-delta-rem { color: var(--red); font-weight: 600; }
+.pj-batch-table .pj-batch-closed { color: var(--ink-3); font-size: 12px; }
