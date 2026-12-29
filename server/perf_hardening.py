@@ -31,6 +31,7 @@ from urllib.parse import urlparse, parse_qs, unquote
 from . import project as pj
 from . import project_offshore as pjo
 from . import project_demand as pjd
+from . import tv_token as tvt
 
 _INIT_LOCK = threading.Lock()
 _INITED_DBS = set()
@@ -67,8 +68,30 @@ def _norm_req_path(raw_path):
     return posixpath.normpath(p)
 
 
-def _tv_token_ok(handler, q):
-    expected = (os.environ.get('APS_TV_TOKEN') or '').strip()
+_ACTIVE_APP_MOD = None
+
+
+def _resolve_expected_tv_token(app_mod=None):
+    mod = app_mod if app_mod is not None else _ACTIVE_APP_MOD
+    if mod is not None and hasattr(mod, 'db'):
+        c_tok = None
+        try:
+            c_tok = mod.db()
+            tok, _src, _ts, _by = tvt.load_tv_token(c_tok)
+            return (tok or '').strip()
+        except Exception:
+            pass
+        finally:
+            if c_tok is not None:
+                try:
+                    c_tok.close()
+                except Exception:
+                    pass
+    return (os.environ.get('APS_TV_TOKEN') or '').strip()
+
+
+def _tv_token_ok(handler, q, app_mod=None):
+    expected = _resolve_expected_tv_token(app_mod)
     if not expected:
         return False
     supplied = (handler.headers.get('X-TV-Token') or '').strip()
@@ -92,11 +115,11 @@ def _cache_max_bytes():
 
 
 def _evict_api_cache_bytes(cache, max_bytes):
-    total = sum(len(v[0]) + len(v[1]) for v in cache.values())
+    total = sum(len(v[0]) + (len(v[1]) if v[1] else 0) for v in cache.values())
     while total > max_bytes and len(cache) > 1:
         k = next(iter(cache))
         v = cache.pop(k)
-        total -= len(v[0]) + len(v[1])
+        total -= len(v[0]) + (len(v[1]) if v[1] else 0)
 
 
 def _sqlite_db_file(c):
@@ -137,7 +160,7 @@ def _fast_filter_options(c, project_no):
 
 def _build_cloud_js_cached(cloud_js_path):
     st = os.stat(cloud_js_path)
-    sig = (st.st_mtime_ns, st.st_size, len(getattr(pj, '_CLOUD_LOADER_SNIPPET', '')), len(getattr(pjd, '_DEMAND_CLOUD_LOADER_SNIPPET', '')))
+    sig = (st.st_mtime_ns, st.st_size, len(getattr(pj, '_CLOUD_LOADER_SNIPPET', '')), len(getattr(pjd, '_DEMAND_CLOUD_LOADER_SNIPPET', '')), len(getattr(tvt, '_CLOUD_LOADER_SNIPPET', '')))
     with _CLOUD_CACHE_LOCK:
         if _CLOUD_CACHE['sig'] == sig and _CLOUD_CACHE['raw']:
             return _CLOUD_CACHE['etag'], _CLOUD_CACHE['raw'], _CLOUD_CACHE['gz']
@@ -146,6 +169,8 @@ def _build_cloud_js_cached(cloud_js_path):
         raw_txt = raw_txt + '\n' + getattr(pj, '_CLOUD_LOADER_SNIPPET', '')
     if 'apsProjectDemandJs' not in raw_txt:
         raw_txt = raw_txt + '\n' + getattr(pjd, '_DEMAND_CLOUD_LOADER_SNIPPET', '')
+    if 'apsTvTokenJs' not in raw_txt:
+        raw_txt = raw_txt + '\n' + getattr(tvt, '_CLOUD_LOADER_SNIPPET', '')
     raw_b = raw_txt.encode('utf-8')
     gz_b = gzip.compress(raw_b, compresslevel=6) if len(raw_b) > 512 else b''
     etag = '"%s"' % hashlib.md5(raw_b).hexdigest()[:16]
@@ -155,6 +180,8 @@ def _build_cloud_js_cached(cloud_js_path):
 
 
 def install_routes(app_mod):
+    global _ACTIVE_APP_MOD
+    _ACTIVE_APP_MOD = app_mod
     if getattr(app_mod, '_perf_hardening_installed', False):
         return
     app_mod._perf_hardening_installed = True
@@ -231,7 +258,7 @@ def install_routes(app_mod):
         with app_mod._CACHE_LOCK:
             cache = app_mod._API_CACHE
             hit = cache.get(cache_key)
-            if hit is not None and (len(hit[0]) + len(hit[1])) > max_b:
+            if hit is not None and (len(hit[0]) + (len(hit[1]) if hit[1] else 0)) > max_b:
                 cache.pop(cache_key, None)
             _evict_api_cache_bytes(cache, max_b)
         return res
@@ -258,6 +285,10 @@ def install_routes(app_mod):
         u = urlparse(self.path)
         p = _norm_req_path(u.path)
         q = parse_qs(u.query)
+
+        # 电视大屏安全 Token 管理接口（仅管理员可访问，始终返回 401/403，不依赖 APS_REQUIRE_AUTH_READ）
+        if tvt.handle_get(self, p, app_mod):
+            return
 
         # 公网读鉴权闸门：未登录拦截业务 /api/*、/storage/deliverables/* 以及真实 /seed.js
         if _require_auth_read():
@@ -449,6 +480,8 @@ def install_routes(app_mod):
 
     def _perf_post_inner(self):
         u = urlparse(self.path)
+        if tvt.handle_post(self, _norm_req_path(u.path), app_mod):
+            return
         res = orig_post_inner(self)
         st = getattr(self, '_last_status', None)
         if (
