@@ -2422,6 +2422,8 @@ def install_routes(app_mod):
                 })
 
             if p == '/api/project/anomalies/export':
+                if not self.sess_user(c):
+                    return self.send_json({'ok': False, 'error': '请先登录后导出数据异常清单'}, 401)
                 if not proj:
                     return self.send_json({'error': '请先选择项目'}, 400)
                 data = export_anomalies_xlsx(
@@ -2460,6 +2462,8 @@ def install_routes(app_mod):
                 })
 
             if p == '/api/project/spools/export':
+                if not self.sess_user(c):
+                    return self.send_json({'ok': False, 'error': '请先登录后导出管段台账'}, 401)
                 if not proj:
                     return self.send_json({'error': '请先选择项目'}, 400)
                 data = export_spools_xlsx(
