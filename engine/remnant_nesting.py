@@ -243,23 +243,26 @@ def optimize_batch(segments_all, remnants_all=None, stock_length_mm=6000, kerf_m
             kerf_mm=kerf_mm, min_reusable_mm=min_reusable_mm,
             tray_mix_penalty=tray_mix_penalty, time_limit_sec=time_limit_sec,
         )
-        # 零余料基线（用于量化余料回流节省的新钢材比例）
+        is_ok = res.get('status') in ('OPTIMAL', 'FEASIBLE')
+        # 零余料基线（用于量化余料回流节省的新钢材比例；无解组不计入节省口径）
         base_bins = _ffd_upper_bound([int(round(float(s['len_mm']))) for s in segs],
                                      int(round(stock_length_mm)), int(round(kerf_mm)))
         base_new_mm = base_bins * int(round(stock_length_mm))
         tot_demand += res.get('total_demand_mm', 0)
         tot_new_mm += res.get('new_stock_mm', 0)
-        tot_base_new_mm += base_new_mm
+        if is_ok:
+            tot_base_new_mm += base_new_mm
         tot_reused_rem += res.get('reused_remnant_mm', 0)
         tot_rem_cnt += res.get('used_remnants', 0)
         tot_new_cnt += res.get('new_stock_used', 0)
         tot_mixed += res.get('mixed_tray_bins', 0)
         groups.append({'d': d, 'mat': mat, 'baseline_new_mm': base_new_mm, **res})
 
-    saved_mm = max(0, tot_base_new_mm - tot_new_mm)
-    saving_pct = round(100.0 * saved_mm / tot_base_new_mm, 2) if tot_base_new_mm else 0.0
+    all_ok = all(g.get('status') in ('OPTIMAL', 'FEASIBLE') for g in groups)
+    saved_mm = max(0, tot_base_new_mm - tot_new_mm) if all_ok else 0
+    saving_pct = round(100.0 * saved_mm / tot_base_new_mm, 2) if (all_ok and tot_base_new_mm) else 0.0
     return {
-        'ok': all(g.get('status') in ('OPTIMAL', 'FEASIBLE') for g in groups),
+        'ok': all_ok,
         'group_count': len(groups),
         'total_demand_mm': tot_demand,
         'baseline_new_stock_mm': tot_base_new_mm,
