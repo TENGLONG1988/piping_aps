@@ -1077,6 +1077,7 @@ window.UI_PRO = (function () {
       '所属区域': 'area1',
       '区域/分段': 'area_block',
       '安装需求日期': 'install_req_date',
+      '安装场地': 'install_site',
       '结构制作状态': 'struct_status',
       '总根数': 'total',
       '总寸径': 'total_inch',
