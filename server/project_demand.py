@@ -1455,6 +1455,8 @@ def install_routes(app_mod):
                     return self.send_json({'error': '请先选择项目'}, 400)
                 c = app_mod.db()
                 try:
+                    if not self.sess_user(c):
+                        return self.send_json({'ok': False, 'error': '请先登录后导出管段台账'}, 401)
                     pj.init_project_db(c)
                     data = export_spools_with_demand(
                         c, proj,

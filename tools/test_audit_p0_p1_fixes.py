@@ -5,6 +5,11 @@
 2. P1 engine/remnant_nesting.py: optimize_batch() excludes INFEASIBLE groups
    from baseline steel savings.
 3. P1 engine/din_calc.py: streaming read_only=True via iter_rows() and explicit wb_val.close().
+4. P1 server/app.py: do_POST only calls bump_data_version() on 2xx mutating requests
+   (not on failed login / 401 / 403 / 404 or auth endpoints).
+5. P1 server/app.py, server/project.py, server/project_demand.py, server/energy.py:
+   explicit 401 auth guards on deliverables and export endpoints even when
+   APS_REQUIRE_AUTH_READ=0.
 """
 import json
 import os
@@ -97,7 +102,7 @@ def test_din_calc_streaming_read_and_close():
     print('PASS 2. din_calc streaming iter_rows() closes read_only workbook')
 
 
-def test_perf_hardening_bump_data_version():
+def test_server_cache_and_auth_guards():
     with tempfile.TemporaryDirectory() as td:
         os.environ['APS_STORAGE'] = td
         os.environ['APS_DB'] = os.path.join(td, 'aps.db')
@@ -105,11 +110,18 @@ def test_perf_hardening_bump_data_version():
         os.environ['APS_ADMIN_EMAIL'] = 'admin@example.com'
         os.environ['APS_ADMIN_PASSWORD'] = 'TestPass123!'
 
-        from server import app as app_mod, project, perf_hardening
+        deliv_dir = os.path.join(td, 'deliverables')
+        os.makedirs(deliv_dir, exist_ok=True)
+        with open(os.path.join(deliv_dir, 'secret.xlsx'), 'wb') as f:
+            f.write(b'PK\x03\x04dummy')
+
+        from server import app as app_mod, project, project_demand, energy, perf_hardening
 
         app_mod.STORAGE = td
         app_mod.DB_PATH = os.path.join(td, 'aps.db')
         project.install_routes(app_mod)
+        project_demand.install_routes(app_mod)
+        energy.install_routes(app_mod)
         perf_hardening.install_routes(app_mod)
         app_mod.init_db()
 
@@ -121,6 +133,39 @@ def test_perf_hardening_bump_data_version():
         th = threading.Thread(target=srv.serve_forever, daemon=True)
         th.start()
         try:
+            # 5. Unauthenticated GET export/deliverables must return 401 even when APS_REQUIRE_AUTH_READ=0
+            for path in (
+                '/storage/deliverables/secret.xlsx',
+                '/api/project/anomalies/export?project=S416-1',
+                '/api/project/spools/export?project=S416-1',
+                '/api/project/spools/export?project=S416-1&daily_plan=planned',
+                '/api/energy/export?year=2026',
+            ):
+                st, body = _req(base + path)
+                assert st == 401, (path, st, body)
+            print('PASS 5. explicit 401 auth guards on deliverables & exports (APS_REQUIRE_AUTH_READ=0)')
+
+            # 4a. Failed login and unauthenticated POST must NOT bump _DATA_VER
+            v0 = app_mod._DATA_VER
+            st, _ = _req(
+                base + '/api/auth/login',
+                method='POST',
+                body={'email': 'admin@example.com', 'password': 'WrongPassword'},
+            )
+            assert st == 401, st
+            time.sleep(0.05)
+            assert app_mod._DATA_VER == v0, (v0, app_mod._DATA_VER)
+
+            st, _ = _req(
+                base + '/api/project/config',
+                method='POST',
+                body={'project_no': 'S416-1', 'default_team': '惠森班组'},
+            )
+            assert st in (401, 403), st
+            time.sleep(0.05)
+            assert app_mod._DATA_VER == v0, (v0, app_mod._DATA_VER)
+
+            # 4b. Successful login itself must NOT bump _DATA_VER
             req = urllib.request.Request(
                 base + '/api/auth/login',
                 data=json.dumps({'email': 'admin@example.com', 'password': 'TestPass123!'}).encode('utf-8'),
@@ -130,8 +175,11 @@ def test_perf_hardening_bump_data_version():
             with urllib.request.urlopen(req, timeout=10) as r:
                 assert r.status == 200
                 cookie = r.headers.get('Set-Cookie', '').split(';', 1)[0]
+            time.sleep(0.05)
+            assert app_mod._DATA_VER == v0, (v0, app_mod._DATA_VER)
+            print('PASS 4. failed POST & auth login do not thrash _DATA_VER')
 
-            v0 = app_mod._DATA_VER
+            # 3. Authenticated 2xx mutating POST MUST bump _DATA_VER
             st, body = _req(
                 base + '/api/project/config',
                 method='POST',
@@ -150,5 +198,5 @@ def test_perf_hardening_bump_data_version():
 if __name__ == '__main__':
     test_remnant_nesting_infeasible_no_fake_savings()
     test_din_calc_streaming_read_and_close()
-    test_perf_hardening_bump_data_version()
+    test_server_cache_and_auth_guards()
     print('ALL AUDIT P0/P1 REGRESSION TESTS PASSED!')
