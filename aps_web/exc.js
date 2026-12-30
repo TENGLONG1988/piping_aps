@@ -1332,7 +1332,7 @@ const EXC = (function () {
     inp.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); inp.blur(); } if (e.key === 'Escape') renderGrid(); });
   }
   function updateButtons() {
-    ['excBtnClose','excBtnDel'].forEach(id => { const b = $(id); if (b) b.disabled = ST.sel.size === 0; });
+    ['excBtnClose','excBtnDel'].forEach(id => { const b = $(id); if (b) b.disabled = ST.sel.size === 0 || !!b.dataset.permLocked; });
   }
 
   /* ---------- 弹窗 ---------- */
