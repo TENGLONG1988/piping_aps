@@ -1551,21 +1551,24 @@ class Handler(BaseHTTPRequestHandler):
                         c.commit()
                         bump_data_version()
                     else:
-                        # 改名会把「异常.解决人 / 计划.主管」上的归属一并迁走，否则
-                        # 该用户的待办与处理权限会当场失联；提出人属历史记录，不动。
+                        # 改名会把「异常.解决人 / 异常.提出人 / 计划.主管」上的归属一并迁走，否则
+                        # 该用户的待办、处理及自提删除权限会当场失联。
                         old, new = auth.set_name(c, b.get('email'), b.get('name'))
-                        n_exc = n_plan = 0
+                        n_exc = n_exc_raiser = n_plan = 0
                         if old and old != new:
                             n_exc = c.execute(
                                 'UPDATE exceptions SET solver=? WHERE TRIM(solver)=?',
+                                (new, old)).rowcount
+                            n_exc_raiser = c.execute(
+                                'UPDATE exceptions SET raiser=? WHERE TRIM(raiser)=?',
                                 (new, old)).rowcount
                             n_plan = c.execute(
                                 'UPDATE plan_items SET supervisor=? WHERE TRIM(supervisor)=?',
                                 (new, old)).rowcount
                             _migrate_tv_workshops_name(c, old, new)
                             log_event(c, '', '改名',
-                                      '用户 %s 姓名「%s」→「%s」；迁移异常主管 %d 条、计划主管 %d 条'
-                                      % (b.get('email'), old, new, n_exc, n_plan),
+                                      '用户 %s 姓名「%s」→「%s」；迁移异常主管 %d 条、异常提出人 %d 条、计划主管 %d 条'
+                                      % (b.get('email'), old, new, n_exc, n_exc_raiser, n_plan),
                                       user['name'] if user else self.who())
                         c.commit()
                         return self.send_json({'ok': True, 'old': old, 'name': new,
@@ -1791,9 +1794,9 @@ class Handler(BaseHTTPRequestHandler):
             deny = exc.exc_delete_guard(user, owners)
             if deny:
                 return self.send_json({'ok': False, 'errs': [deny], 'error': deny}, 403)
-            c.execute('DELETE FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
+            cur = c.execute('DELETE FROM exceptions WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
             c.commit()
-            return self.send_json({'ok': True, 'deleted': len(ids)})
+            return self.send_json({'ok': True, 'deleted': cur.rowcount})
         return self.send_json({'error': '未知接口 ' + p}, 404)
 
 
