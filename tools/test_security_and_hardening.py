@@ -100,10 +100,26 @@ def test_docs_no_stale_drift():
     assert '尚未有可执行脚本' not in readme, 'README.md still claims aps-schedule/worker-sheet unimplemented'
 
 
+def test_single_scroll_authority_css():
+    home_css = (ROOT / 'aps_web' / 'home.css').read_text(encoding='utf-8')
+    assert 'Single Scroll Authority' in home_css, 'home.css missing Single Scroll Authority rules'
+    assert 'overflow-y: visible !important;' in home_css and 'max-height: none !important;' in home_css
+    for view_sel in (
+        '#plan-view-detail.active',
+        '#plan-view-weekly.active',
+        '#exc-view-detail.active',
+        '#app-todo.active',
+        '#project-view-spools.active',
+        '#energy-view-ledger.active',
+    ):
+        assert view_sel in home_css, f'home.css missing locked viewport rule for {view_sel}'
+
+
 if __name__ == '__main__':
     test_dockerignore_excludes_runtime_and_secrets()
     test_schema_sql_covers_all_tables_and_matches_auth_roles()
     test_standalone_board_defaults_safe()
     test_perf_hardening_helpers()
     test_docs_no_stale_drift()
-    print('PASS: test_security_and_hardening.py (5/5)')
+    test_single_scroll_authority_css()
+    print('PASS: test_security_and_hardening.py (6/6)')
