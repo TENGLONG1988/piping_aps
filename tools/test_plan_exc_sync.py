@@ -68,12 +68,12 @@ plan.update_item(c, prow['id'], {'实际完成日期': ''}, '张主管')
 e_cleared = [r for r in exc.all_rows(c) if r['id'] == eid1][0]
 check('计划清空实际完成日期 → 异常实完成同步清空', e_cleared['done_date'] == '', e_cleared)
 
-# 4. 异常明细批量关闭 → 计划明细实际完成日期自动更新
+# 4. 异常明细批量关闭 → 单向解耦：绝不覆写计划明细实际完成日期
 n_closed = exc.close_rows(c, [eid1], '张主管', done_date='2026-12-11', note='已到货焊完')
 c.commit()
 p_closed = [r for r in plan.all_rows(c) if r['id'] == prow['id']][0]
-check('异常批量关闭 → 计划实际完成日期自动同步',
-      n_closed == 1 and p_closed['actual_date'] == '2026-12-11' and p_closed['plan_status'] == '延期完成',
+check('异常批量关闭 → 不覆写计划实际完成日期(单向解耦)',
+      n_closed == 1 and p_closed['actual_date'] == '',
       p_closed)
 
 # 5. 异常明细修改大类/小类/描述（合规） → 计划明细自动同步
@@ -96,15 +96,15 @@ _, perrs_bad, _ = plan.update_item(c, prow['id'], {'异常大类': '料', '异�
 e_keep = [r for r in exc.all_rows(c) if r['id'] == eid1][0]
 check('计划非法分类组合被填写规范拦截', bool(perrs_bad) and e_keep['cat1'] == '机' and e_keep['cat2'] == '设备故障')
 
-# 8. 异常侧按批次回退 → 计划侧同步回退
+# 8. 异常侧改实完成与按批次回退 → 绝不覆写计划侧实际完成日期
 rbatch = 'edit-sync-revert'
 exc.update_row(c, eid1, {'实际完成日期': '2026-12-12'}, '张主管', rbatch)
 c.commit()
-check('异常改实完成同步至计划(2026-12-12)',
-      [r for r in plan.all_rows(c) if r['id'] == prow['id']][0]['actual_date'] == '2026-12-12')
+check('异常改实完成不覆写计划actual_date',
+      [r for r in plan.all_rows(c) if r['id'] == prow['id']][0]['actual_date'] == '')
 exc.revert_batch(c, rbatch, '张主管')
-check('异常回退批次 → 计划实际完成日期同步回退至 2026-12-11',
-      [r for r in plan.all_rows(c) if r['id'] == prow['id']][0]['actual_date'] == '2026-12-11')
+check('异常回退批次不覆写计划actual_date',
+      [r for r in plan.all_rows(c) if r['id'] == prow['id']][0]['actual_date'] == '')
 
 # 9. 同管段号不同主管互不干扰
 prow_other, _, _ = plan.create_item(c, {
@@ -130,13 +130,13 @@ check('计划批量完工 → 对应异常自动关闭',
 # 导出异常明细表头应为「主管」
 head, _, recs = exc.parse_xlsx(exc.build_export_xlsx(exc.all_rows(c)))
 check('导出异常明细表头为「主管」且无「解决人」', '主管' in head and '解决人' not in head, head)
-# 兼容旧模板「解决人」批量导入更新，且反向同步计划明细
+# 兼容旧模板「解决人」批量导入更新，且不覆写计划明细 actual_date
 a_leg, u_leg, f_leg, _ = exc.bulk_insert(c, [{
     '管段号': 'SYNC-02', '解决人': '王主管', '实际完成日期': '2026-12-15'
 }], '测试员', upsert=True)
 p3_after = [r for r in plan.all_rows(c) if r['id'] == prow3['id']][0]
-check('兼容旧表头「解决人」重导更新并反向同步计划',
-      a_leg == 0 and u_leg == 1 and not f_leg and p3_after['actual_date'] == '2026-12-15',
+check('兼容旧表头「解决人」重导更新且不覆写计划actual_date',
+      a_leg == 0 and u_leg == 1 and not f_leg and p3_after['actual_date'] == '2026-12-14',
       (a_leg, u_leg, f_leg, p3_after))
 
 # 11. 同管段号+同工程师存在多条不同计划完成日期时，异常关闭仅回写绑定/最新那条，不污染历史日期行
@@ -151,8 +151,8 @@ check('同管段同工程师不同计划日期可并存', p_old and p_new and no
 exc.close_rows(c, [p_new['exc_id']], '周工', done_date='2026-12-11')
 c.commit()
 rows_multi = {r['id']: r for r in plan.all_rows(c) if r['pipe_no'] == 'MULTI-01'}
-check('异常关闭仅回写绑定/最新日计划，不污染历史日期行',
-      rows_multi[p_new['id']]['actual_date'] == '2026-12-11' and rows_multi[p_old['id']]['actual_date'] == '',
+check('异常关闭绝不覆写任一日计划 actual_date(绑定行与历史行均保持空)',
+      rows_multi[p_new['id']]['actual_date'] == '' and rows_multi[p_old['id']]['actual_date'] == '',
       rows_multi)
 
 # 12. 跨周期新异常不撞历史已关闭异常：上周异常已关闭后，本周滚入新日计划填异常应新建异常，且不污染上周日计划

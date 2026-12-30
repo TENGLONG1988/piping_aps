@@ -614,9 +614,8 @@ def sync_to_plan(c, exc_row, touched=None):
         pid = h[0]
         cur_adate, cur_c1, cur_c2, cur_ds, cur_eid = norm(h[1]), norm(h[2]), norm(h[3]), norm(h[4]), h[5]
         new_adate, new_c1, new_c2, new_ds = cur_adate, cur_c1, cur_c2, cur_ds
+        # 单向解耦：异常关闭/改期/重导/回退仅表示阻塞解除，绝不覆写 plan_items.actual_date
         if touched is None:
-            if done_date:
-                new_adate = done_date
             if cat1 and cat1 in CAT1:
                 new_c1 = cat1
             if cat2:
@@ -624,8 +623,6 @@ def sync_to_plan(c, exc_row, touched=None):
             if descr:
                 new_ds = descr
         else:
-            if '实际完成日期' in touched:
-                new_adate = done_date
             if '异常大类' in touched and (not cat1 or cat1 in CAT1):
                 new_c1 = cat1
             if '异常小类' in touched:

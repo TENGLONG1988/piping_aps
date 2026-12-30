@@ -333,6 +333,22 @@
     }
   }
 
+  function activeSpoolFilters() {
+    const val = (id, defVal) => {
+      const el = $(id);
+      return el && el.value !== '' ? el.value : defVal;
+    };
+    return {
+      area1: val('pjSpArea1', 'all'),
+      team: val('pjSpTeam', 'all'),
+      material: val('pjSpMat', 'all'),
+      dn_band: val('pjSpDn', 'all'),
+      wip_overdue: ($('pjSpWipOver') && $('pjSpWipOver').value) || '',
+      excluded: val('pjSpExcl', '0'),
+      q: ($('pjSpSearch') && $('pjSpSearch').value) || '',
+    };
+  }
+
   function handleBackToPallet() {
     if (window.APS_DRILL && typeof window.APS_DRILL.depth === 'function' && window.APS_DRILL.depth() > 0) {
       window.APS_DRILL.back();
@@ -411,11 +427,11 @@
           e.stopPropagation();
           setDailyPlanFilter(el.dataset.dpDrill || '');
           if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
-            window.PROJECT.drillToSpools({
+            window.PROJECT.drillToSpools(Object.assign({}, activeSpoolFilters(), {
               mode: 'spool',
               block: el.dataset.unBlk,
               stage: el.dataset.dpDrill ? 'all' : (el.dataset.unStage || 'un_handover'),
-            });
+            }));
           }
         });
       });
@@ -469,11 +485,11 @@
           e.stopPropagation();
           setDailyPlanFilter(el.dataset.dpDrill || '');
           if (window.PROJECT && typeof window.PROJECT.drillToSpools === 'function') {
-            window.PROJECT.drillToSpools({
+            window.PROJECT.drillToSpools(Object.assign({}, activeSpoolFilters(), {
               mode: 'spool',
               pallet: el.dataset.unPal,
               stage: el.dataset.dpDrill ? 'all' : (el.dataset.unStage || 'un_handover'),
-            });
+            }));
           }
         });
       });
@@ -757,10 +773,13 @@
         const qs = new URLSearchParams({
           project: proj,
           area1: ($('pjSpArea1') && $('pjSpArea1').value) || '',
+          block: lastReqBlock || '',
+          pallet: lastReqPallet || '',
           stage: ($('pjSpStage') && $('pjSpStage').value) || '',
           team: ($('pjSpTeam') && $('pjSpTeam').value) || '',
           material: ($('pjSpMat') && $('pjSpMat').value) || '',
           dn_band: ($('pjSpDn') && $('pjSpDn').value) || '',
+          wip_overdue: ($('pjSpWipOver') && $('pjSpWipOver').value) || '',
           excluded: ($('pjSpExcl') && $('pjSpExcl').value) || '0',
           q: ($('pjSpSearch') && $('pjSpSearch').value) || '',
           daily_plan: dailyPlanFilter,

@@ -94,6 +94,23 @@
     const qs = params.toString() ? '?' + params.toString() : '';
     try {
       const r = await fetch('/api/home/overview' + qs, { credentials: 'same-origin' });
+      if (r.status === 401) {
+        const body = $('homeBody');
+        if (body) {
+          body.innerHTML = '<div class="panel"><div class="panel-body"><div class="home-empty">' +
+            '<div style="font-size:15px;font-weight:600;margin-bottom:6px">请先登录以查看首页看板</div>' +
+            '<div style="color:var(--ink-3);font-size:13px;margin-bottom:12px">当前未登录，登录或注册账号后即可访问实时生产与项目总览数据。</div>' +
+            '<button type="button" class="btn primary" id="homeAuthBtn">登录 / 注册</button>' +
+            '</div></div></div>';
+          const btn = $('homeAuthBtn');
+          if (btn) btn.onclick = () => {
+            if (window.EXC && typeof window.EXC.openAuthModal === 'function') window.EXC.openAuthModal();
+            else if (window.EXC && typeof window.EXC.showAuth === 'function') window.EXC.showAuth();
+            else if ($('authBtn')) $('authBtn').click();
+          };
+        }
+        return;
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const j = await r.json();
       if (!j.ok) throw new Error(j.error || '加载失败');
