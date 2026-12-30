@@ -612,28 +612,208 @@
   color: var(--orange);
 }
 
-.todo-table-wrap {
-  max-height: 62vh;
-  overflow: auto;
-}
-
 /* ==========================================================================
-   全站明细表格上下滚动表头吸顶锁定
-   统一使用 border-collapse: separate + overflow: auto + max-height + sticky th
-   覆盖：通用明细/报表/余料、设备表、日计划矩阵、项目看板、能源管理、系统管理
+   单一纵向滚动权（Single Scroll Authority）
+   1) 综合看板/概览/多卡片页：外层页面自然滚动，内嵌表格仅允许横向滚动（消除双纵向滑轮）
+   2) 纯明细表工作页（桌面端 >=901px）：锁死外层 100vh，仅明细表体内部拥有唯一纵向滚动条 + 吸顶表头
    ========================================================================== */
+.todo-table-wrap,
 div.table-wrap,
 div.dev-table-wrap,
 div.pj-table-wrap,
 div.en-table-wrap,
-div.en-matrix-wrap {
-  overflow: auto;
-  max-height: calc(100vh - 220px);
+div.en-matrix-wrap,
+div.dm-wrap,
+.exc-modal-b .pj-table-wrap {
+  overflow-x: auto;
+  overflow-y: visible !important;
+  max-height: none !important;
 }
 
-div.dm-wrap {
-  overflow: auto;
-  max-height: calc(100vh - 240px);
+@media (min-width: 901px) {
+  html:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ),
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) {
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active {
+    height: calc(100vh - 54px);
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active > .main {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active > .main > .topbar,
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active > .main > .pj-sync-bar {
+    flex: 0 0 auto;
+  }
+
+  #app-plan.active #plan-view-detail.active,
+  #app-plan.active #plan-view-weekly.active,
+  #app-exception.active #exc-view-detail.active,
+  #app-todo.active > .main > .view,
+  #app-project.active #project-view-spools.active,
+  #app-energy.active #energy-view-ledger.active {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    padding-bottom: 16px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  #plan-view-detail.active > .panel,
+  #plan-view-weekly.active > .panel,
+  #exc-view-detail.active > .panel,
+  #app-todo.active > .main > .view > .panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+  }
+
+  #plan-view-detail.active > .panel > .panel-head,
+  #plan-view-weekly.active > .panel > .panel-head,
+  #exc-view-detail.active > .panel > .panel-head,
+  #app-todo.active > .main > .view > .panel > .panel-head {
+    flex: 0 0 auto;
+  }
+
+  #plan-view-detail.active > .panel > .panel-body,
+  #plan-view-weekly.active > .panel > .panel-body,
+  #exc-view-detail.active > .panel > .panel-body,
+  #app-todo.active > .main > .view > .panel > .panel-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  #plan-view-detail.active .active-filter-bar,
+  #plan-view-detail.active .exc-foot,
+  #plan-view-weekly.active .active-filter-bar,
+  #plan-view-weekly.active .exc-foot,
+  #exc-view-detail.active .active-filter-bar,
+  #exc-view-detail.active .exc-foot,
+  #app-todo.active .todo-sum,
+  #app-todo.active .todo-batch {
+    flex: 0 0 auto;
+  }
+
+  #plan-view-detail.active .exc-grid-wrap,
+  #plan-view-weekly.active .exc-grid-wrap,
+  #exc-view-detail.active .exc-grid-wrap,
+  #app-todo.active .todo-gridwrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow: auto;
+  }
+
+  #project-view-spools.active > .pj-panel {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    margin-bottom: 0;
+  }
+
+  #project-view-spools.active > .pj-panel > .pj-toolbar {
+    flex: 0 0 auto;
+  }
+
+  #project-view-spools.active #pjSpoolsTableWrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  #project-view-spools.active #pjSpoolsTableWrap > :not(.pj-table-wrap) {
+    flex: 0 0 auto;
+  }
+
+  #project-view-spools.active #pjSpoolsTableWrap > .pj-table-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none !important;
+    overflow: auto !important;
+  }
+
+  #energy-view-ledger.active > .en-toolbar {
+    flex: 0 0 auto;
+  }
+
+  #energy-view-ledger.active > #enLedgerWrap.en-table-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none !important;
+    overflow: auto !important;
+  }
+}
+
+@media (max-width: 900px) {
+  .exc-grid-wrap,
+  .todo-gridwrap {
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: visible;
+  }
 }
 
 .table-wrap > table,
