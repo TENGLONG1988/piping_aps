@@ -234,3 +234,18 @@ function addEventCloud(type, text) {
   sc.src = 'auth_gate.js';
   document.head.appendChild(sc);
 })();
+
+/* 计划排程输入设置模块按需挂载（schedule_config.css + schedule_config.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsSchedCfgCss')) return;
+  var lnk = document.createElement('link');
+  lnk.id = 'apsSchedCfgCss';
+  lnk.rel = 'stylesheet';
+  lnk.href = 'schedule_config.css';
+  document.head.appendChild(lnk);
+  var sc = document.createElement('script');
+  sc.id = 'apsSchedCfgJs';
+  sc.defer = true;
+  sc.src = 'schedule_config.js';
+  document.head.appendChild(sc);
+})();

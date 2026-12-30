@@ -137,3 +137,20 @@ CREATE POLICY p_read  ON project_demand_plans      FOR SELECT USING (aps_current
 CREATE POLICY p_write ON project_demand_plans      FOR ALL    USING (aps_current_role() IN ('editor','admin'));
 CREATE POLICY p_read  ON project_demand_batches    FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
 CREATE POLICY p_write ON project_demand_batches    FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- ============================================================================
+-- 7. 计划排程输入设置域（4 张表）
+-- ============================================================================
+ALTER TABLE aps_sched_policy       ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_sched_workcenters  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_sched_calendars    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_kitting_shortages  ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON aps_sched_policy      FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_sched_policy      FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_sched_workcenters FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_sched_workcenters FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_sched_calendars   FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_sched_calendars   FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_kitting_shortages FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_kitting_shortages FOR ALL    USING (aps_current_role() IN ('editor','admin'));
