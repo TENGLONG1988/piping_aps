@@ -652,6 +652,7 @@ def insert_row(c, rec, sync_plan=True):
             sync_to_plan(c, row_to_dict(r), touched=None)
     return eid
 
+
 def update_row(c, rid, patch, who, batch, log=True, sync_plan=True):
     """按 id 更新一条记录(中文键 patch, 值为最终值), 字段级留痕。
     只留痕 TRACK_FIELDS 中实际发生变化的字段; 返回变更字段数, 记录不存在返回 -1。
