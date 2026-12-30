@@ -1,0 +1,356 @@
+/* ==========================================================================
+   计划管理 · 配料与组对计划（stage_planner.css）
+   「前紧后顺」双模排产工作台 · 严格遵循 Single Scroll Authority（无嵌套双纵向滚动条）
+   ========================================================================== */
+
+.sp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.sp-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sp-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sp-subtitle {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.sp-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sp-controls select,
+.sp-controls input[type="date"],
+.sp-controls input[type="number"],
+.sp-controls input[type="text"] {
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.sp-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.14s ease;
+}
+
+.sp-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.sp-btn.primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.sp-btn.primary:hover {
+  filter: brightness(1.06);
+}
+
+.sp-btn.success {
+  background: #059669;
+  border-color: #059669;
+  color: #fff;
+}
+
+.sp-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* KPI 条 */
+.sp-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sp-kpi {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.14s ease;
+}
+
+.sp-kpi:hover {
+  border-color: var(--blue);
+}
+
+.sp-kpi-lbl {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+.sp-kpi-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-kpi-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.sp-kpi.warn .sp-kpi-val { color: #d97706; }
+.sp-kpi.danger .sp-kpi-val { color: #dc2626; }
+.sp-kpi.ok .sp-kpi-val { color: #059669; }
+
+/* 模式说明条 */
+.sp-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 9px;
+  background: var(--blue-soft);
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+}
+
+.sp-mode-banner strong {
+  color: var(--blue);
+}
+
+/* Tabs */
+.sp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.sp-tab {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.sp-tab:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.sp-tab.active {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border-color: rgba(37, 99, 235, 0.35);
+  font-weight: 600;
+}
+
+/* 卡片与横向表格（仅允许横向滚动，禁止嵌套纵向滚动） */
+.sp-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+}
+
+.sp-card-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.sp-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sp-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: visible;
+}
+
+.sp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.sp-table th,
+.sp-table td {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.sp-table th {
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-weight: 600;
+  position: sticky;
+  top: 0;
+}
+
+.sp-table tbody tr:hover {
+  background: rgba(37, 99, 235, 0.04);
+}
+
+/* 负荷热力格 */
+.sp-hm-cell {
+  min-width: 78px;
+  text-align: center !important;
+  cursor: pointer;
+  border-radius: 5px;
+  transition: transform 0.1s ease;
+}
+
+.sp-hm-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 70px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.sp-hm-pill.idle { background: var(--surface-2); color: var(--ink-3); }
+.sp-hm-pill.off { background: repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 4px, #e5e7eb 4px, #e5e7eb 8px); color: #6b7280; }
+.sp-hm-pill.normal { background: rgba(16, 185, 129, 0.13); color: #047857; border: 1px solid rgba(16, 185, 129, 0.3); }
+.sp-hm-pill.high { background: rgba(245, 158, 11, 0.15); color: #b45309; border: 1px solid rgba(245, 158, 11, 0.35); }
+.sp-hm-pill.overload { background: rgba(239, 68, 68, 0.16); color: #b91c1c; border: 1px solid rgba(239, 68, 68, 0.45); font-weight: 700; }
+
+/* 徽章与后道顺流时间轴 */
+.sp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sp-badge.draft { background: rgba(245, 158, 11, 0.15); color: #b45309; }
+.sp-badge.published { background: rgba(16, 185, 129, 0.16); color: #047857; }
+.sp-badge.on_time { background: rgba(16, 185, 129, 0.14); color: #047857; }
+.sp-badge.at_risk { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+.sp-badge.overdue { background: rgba(239, 68, 68, 0.16); color: #b91c1c; }
+.sp-badge.no_due { background: var(--surface-2); color: var(--ink-3); }
+
+.sp-flow-chain {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.sp-flow-node {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.sp-flow-node.ndt {
+  background: rgba(99, 102, 241, 0.1);
+  border-color: rgba(99, 102, 241, 0.3);
+  color: #4338ca;
+  font-weight: 600;
+}
+
+.sp-inline-edit {
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+}
+
+.sp-empty {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+
+.sp-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+
+@media (max-width: 1080px) {
+  .sp-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

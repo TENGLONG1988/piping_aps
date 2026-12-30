@@ -264,3 +264,18 @@ function addEventCloud(type, text) {
   sc.src = 'nesting_studio.js';
   document.head.appendChild(sc);
 })();
+
+/* 配料与组对计划工作台按需挂载（stage_planner.css + stage_planner.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsStagePlannerCss')) return;
+  var lnk = document.createElement('link');
+  lnk.id = 'apsStagePlannerCss';
+  lnk.rel = 'stylesheet';
+  lnk.href = 'stage_planner.css';
+  document.head.appendChild(lnk);
+  var sc = document.createElement('script');
+  sc.id = 'apsStagePlannerJs';
+  sc.defer = true;
+  sc.src = 'stage_planner.js';
+  document.head.appendChild(sc);
+})();
