@@ -38,6 +38,7 @@ window.PROJECT = (function () {
     // spools filters
     spMode: 'spool', // spool | pallet
     spArea1: 'all',
+    spBlock: '',
     spPallet: '',
     spStage: 'all',
     spTeam: 'all',
@@ -228,6 +229,7 @@ window.PROJECT = (function () {
   function drillToSpools(opts) {
     ST.spMode = opts.mode || 'spool';
     ST.spArea1 = opts.area1 || 'all';
+    ST.spBlock = opts.block || '';
     ST.spPallet = opts.pallet || '';
     ST.spStage = opts.stage || 'all';
     ST.spTeam = opts.team || 'all';
@@ -1354,7 +1356,7 @@ window.PROJECT = (function () {
     try {
       const qs = new URLSearchParams({
         project: ST.project, mode: ST.spMode, page: String(ST.spPage), page_size: '50',
-        area1: ST.spArea1, pallet: ST.spPallet, stage: ST.spStage, team: ST.spTeam,
+        area1: ST.spArea1, block: ST.spBlock, pallet: ST.spPallet, stage: ST.spStage, team: ST.spTeam,
         material: ST.spMat, dn_band: ST.spDn, wip_overdue: ST.spWipOver, excluded: ST.spExcluded, q: ST.spQ,
       });
       const d = await apiGet('spools?' + qs.toString());
@@ -1789,7 +1791,7 @@ window.PROJECT = (function () {
         // 切换项目时重置跨项目失效的筛选条件，防止残留旧项目班组/区域/阶段/托盘导致空数据
         ST.ovTeam = 'all'; ST.ovMat = 'all'; ST.ovStage = 'all'; ST.expandedAreas = {};
         ST.anTeam = 'all'; ST.anCode = 'all'; ST.anPage = 1;
-        ST.spArea1 = 'all'; ST.spPallet = ''; ST.spTeam = 'all'; ST.spMat = 'all'; ST.spPage = 1;
+        ST.spArea1 = 'all'; ST.spBlock = ''; ST.spPallet = ''; ST.spTeam = 'all'; ST.spMat = 'all'; ST.spPage = 1;
         syncOverviewFilterControls();
         syncSpoolFilterControls();
       }
@@ -1832,7 +1834,7 @@ window.PROJECT = (function () {
     on('pjBtnExportSpools', () => {
       if (!ST.project) return;
       const qs = new URLSearchParams({
-        project: ST.project, area1: ST.spArea1, pallet: ST.spPallet, stage: ST.spStage,
+        project: ST.project, area1: ST.spArea1, block: ST.spBlock, pallet: ST.spPallet, stage: ST.spStage,
         team: ST.spTeam, material: ST.spMat, dn_band: ST.spDn, wip_overdue: ST.spWipOver, excluded: ST.spExcluded, q: ST.spQ,
       });
       const a = document.createElement('a');
