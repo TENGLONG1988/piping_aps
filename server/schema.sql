@@ -171,3 +171,14 @@ CREATE POLICY p_read  ON aps_nesting_segments        FOR SELECT USING (aps_curre
 CREATE POLICY p_write ON aps_nesting_segments        FOR ALL    USING (aps_current_role() IN ('editor','admin'));
 CREATE POLICY p_read  ON aps_nesting_stock           FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
 CREATE POLICY p_write ON aps_nesting_stock           FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- ============================================================================
+-- 9. 配料与组对阶段排程域（2 张表）
+-- ============================================================================
+ALTER TABLE aps_stage_plan_runs  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_stage_plan_items ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON aps_stage_plan_runs  FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_stage_plan_runs  FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_stage_plan_items FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_stage_plan_items FOR ALL    USING (aps_current_role() IN ('editor','admin'));
