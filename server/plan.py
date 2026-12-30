@@ -250,7 +250,7 @@ def sync_to_exception(c, plan_row, who, touched=None):
         eid, cur_c1, cur_c2, cur_ds, cur_done = hit[0], norm(hit[1]), norm(hit[2]), norm(hit[3]), norm(hit[4])
         patch = {}
         if touched is None:
-            if actual_date and actual_date != cur_done:
+            if actual_date and not cur_done:
                 patch['实际完成日期'] = actual_date
             if cat1 and cat1 in exc.CAT1 and cat1 != cur_c1:
                 patch['异常大类'] = cat1
@@ -260,7 +260,10 @@ def sync_to_exception(c, plan_row, who, touched=None):
                 patch['异常描述'] = descr
         else:
             if '实际完成日期' in touched and actual_date != cur_done:
-                patch['实际完成日期'] = actual_date
+                if actual_date and not cur_done:
+                    patch['实际完成日期'] = actual_date
+                elif not actual_date and cur_done:
+                    patch['实际完成日期'] = ''
             if '异常大类' in touched and cat1 and cat1 in exc.CAT1 and cat1 != cur_c1:
                 patch['异常大类'] = cat1
             if '异常小类' in touched and cat2 and cat2 != cur_c2:
