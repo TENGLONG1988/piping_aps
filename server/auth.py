@@ -24,6 +24,8 @@ SESSION_DAYS = 7
 # 登录防爆破滑窗限流：同一邮箱/IP 5 分钟内连续失败超过 10 次锁定
 _FAIL_WINDOW_SEC = 300
 _FAIL_MAX = 10
+_FAIL_MAX_KEYS = 4096
+_FAIL_SWEEP_THRESHOLD = 512
 _fail_lock = threading.Lock()
 _fail_log = {}
 
@@ -209,12 +211,26 @@ def check_login_rate(key):
             raise ValueError('登录失败次数过多，请 5 分钟后再试')
 
 
+def _sweep_expired_fails(now_ts):
+    cutoff = now_ts - _FAIL_WINDOW_SEC
+    expired = [k for k, ts_list in _fail_log.items() if not ts_list or ts_list[-1] <= cutoff]
+    for k in expired:
+        _fail_log.pop(k, None)
+    if len(_fail_log) > _FAIL_MAX_KEYS:
+        overflow = len(_fail_log) - _FAIL_MAX_KEYS
+        oldest = sorted(_fail_log.items(), key=lambda kv: kv[1][-1] if kv[1] else 0)[:overflow]
+        for k, _ in oldest:
+            _fail_log.pop(k, None)
+
+
 def record_login_fail(key):
     now_ts = time.time()
     with _fail_lock:
         arr = _prune_fails(key, now_ts)
         arr.append(now_ts)
         _fail_log[key] = arr
+        if len(_fail_log) >= _FAIL_SWEEP_THRESHOLD:
+            _sweep_expired_fails(now_ts)
 
 
 def clear_login_fail(key):
