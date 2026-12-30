@@ -154,3 +154,20 @@ CREATE POLICY p_read  ON aps_sched_calendars   FOR SELECT USING (aps_current_rol
 CREATE POLICY p_write ON aps_sched_calendars   FOR ALL    USING (aps_current_role() IN ('editor','admin'));
 CREATE POLICY p_read  ON aps_kitting_shortages FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
 CREATE POLICY p_write ON aps_kitting_shortages FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- ============================================================================
+-- 8. 下料段套料工作台域（4 张表）
+-- ============================================================================
+ALTER TABLE aps_cutting_device_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_nesting_jobs            ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_nesting_segments        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_nesting_stock           ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON aps_cutting_device_profiles FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_cutting_device_profiles FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_nesting_jobs            FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_nesting_jobs            FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_nesting_segments        FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_nesting_segments        FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_nesting_stock           FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_nesting_stock           FOR ALL    USING (aps_current_role() IN ('editor','admin'));
