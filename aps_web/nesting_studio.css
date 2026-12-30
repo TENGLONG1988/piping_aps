@@ -1,0 +1,361 @@
+/* ==========================================================================
+   下料段套料工作台（nesting_studio.css）
+   严格遵循 Single Scroll Authority：外层锁视口，仅激活内容区内部单一纵向滚动
+   ========================================================================== */
+#app-cutting:has(#view-nesting.active) > .main {
+  height: calc(100vh - 52px);
+  overflow: hidden !important;
+  display: flex;
+  flex-direction: column;
+}
+#view-nesting.active {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden !important;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 6px;
+}
+
+.ns-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 10px;
+}
+
+/* 顶部任务栏 + 工序演进条 */
+.ns-jobbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 10px;
+}
+.ns-jobbar-left, .ns-jobbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ns-select, .ns-input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line, #cbd5e1);
+  border-radius: 6px;
+  background: var(--bg, #ffffff);
+  color: var(--ink, #0f172a);
+  font-size: 13px;
+}
+.ns-select { min-width: 190px; }
+.ns-input-sm { width: 88px; }
+.ns-input-md { width: 140px; }
+
+.ns-roadmap {
+  font-size: 11px;
+  color: var(--muted, #64748b);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.22);
+}
+.ns-roadmap b { color: var(--brand, #2563eb); }
+
+/* Tab 切换栏 */
+.ns-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  padding: 0 4px;
+}
+.ns-tab-list {
+  display: flex;
+  gap: 4px;
+}
+.ns-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted, #64748b);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 14px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color .15s, border-color .15s;
+}
+.ns-tab:hover { color: var(--ink, #0f172a); }
+.ns-tab.active {
+  color: var(--brand, #2563eb);
+  border-bottom-color: var(--brand, #2563eb);
+}
+.ns-tab-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--ink, #334155);
+}
+
+/* 主体内容面板：唯一纵向滚动容器 */
+.ns-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+.ns-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 8px;
+}
+.ns-toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ns-scroll-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 10px;
+  padding: 0;
+}
+
+/* 表格 */
+.ns-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.ns-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--card, #f8fafc);
+  color: var(--muted, #475569);
+  font-weight: 600;
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  white-space: nowrap;
+}
+.ns-table tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line, #f1f5f9);
+  color: var(--ink, #0f172a);
+  vertical-align: middle;
+}
+.ns-table tbody tr:hover {
+  background: rgba(37, 99, 235, 0.04);
+}
+.ns-num { font-variant-numeric: tabular-nums; text-align: right; }
+
+/* 快捷录入行 */
+.ns-add-form {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: rgba(37, 99, 235, 0.04);
+  border: 1px dashed rgba(37, 99, 235, 0.3);
+  border-radius: 8px;
+}
+
+/* KPI 汇总条 */
+.ns-kpis {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 8px;
+}
+.ns-kpi {
+  background: var(--card, #ffffff);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 8px;
+  padding: 9px 12px;
+}
+.ns-kpi-lbl { font-size: 11.5px; color: var(--muted, #64748b); }
+.ns-kpi-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink, #0f172a);
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+.ns-kpi-val.good { color: #059669; }
+.ns-kpi-val.brand { color: var(--brand, #2563eb); }
+.ns-kpi-sub { font-size: 11px; color: var(--muted, #64748b); margin-top: 2px; }
+
+/* 1D 排料条形图 */
+.ns-plan-inner {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ns-group-card {
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.ns-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  background: rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid var(--line, #e2e8f0);
+  font-size: 13px;
+}
+.ns-group-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted, #475569);
+}
+.ns-bin-row {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line, #f1f5f9);
+}
+.ns-bin-row:last-child { border-bottom: none; }
+.ns-bin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.ns-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.ns-tag-rem { background: rgba(16, 185, 129, 0.15); color: #047857; }
+.ns-tag-stk { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
+.ns-tag-new { background: rgba(245, 158, 11, 0.16); color: #b45309; }
+.ns-tag-scrap { background: rgba(100, 116, 139, 0.16); color: #475569; }
+
+.ns-bar-track {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.18);
+  border: 1px solid var(--line, #cbd5e1);
+}
+.ns-bar-trim {
+  background: repeating-linear-gradient(45deg, #64748b, #64748b 4px, #94a3b8 4px, #94a3b8 8px);
+  color: #fff;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.ns-bar-seg {
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-right: 2px solid #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ns-bar-seg.c1 { background: #2563eb; }
+.ns-bar-seg.c2 { background: #0284c7; }
+.ns-bar-seg.c3 { background: #4f46e5; }
+.ns-bar-seg.c4 { background: #0d9488; }
+.ns-bar-seg.c5 { background: #7c3aed; }
+.ns-bar-offcut-reus {
+  background: rgba(16, 185, 129, 0.25);
+  color: #065f46;
+  font-size: 11px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ns-bar-offcut-scrap {
+  background: rgba(148, 163, 184, 0.3);
+  color: #475569;
+  font-size: 10.5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.ns-empty {
+  padding: 36px 20px;
+  text-align: center;
+  color: var(--muted, #64748b);
+  font-size: 13px;
+}
+
+.ns-btn-xs {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.ns-btn-danger {
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: transparent;
+  color: #dc2626;
+}
+.ns-btn-danger:hover { background: rgba(220, 38, 38, 0.08); }
+
+/* 夜间主题适配 */
+[data-theme="dark"] .ns-tag-rem { color: #6ee7b7; }
+[data-theme="dark"] .ns-tag-stk { color: #93c5fd; }
+[data-theme="dark"] .ns-tag-new { color: #fcd34d; }
+[data-theme="dark"] .ns-bar-offcut-reus { color: #6ee7b7; }
+[data-theme="dark"] .ns-bar-offcut-scrap { color: #cbd5e1; }
