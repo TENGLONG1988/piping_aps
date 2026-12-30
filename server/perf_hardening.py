@@ -438,6 +438,13 @@ def install_routes(app_mod):
                         if cf_raw:
                             from . import project_demand as _pd
                             res = _pd.query_anomalies_with_col_filters(c, proj, col_filters=cf_raw, **kw)
+                            tot = int(res.get('total_filtered') or 0)
+                            ps = max(1, int(res.get('page_size') or 50))
+                            pg = max(1, int(res.get('page') or 1))
+                            max_pg = max(1, (tot + ps - 1) // ps)
+                            if pg > max_pg:
+                                kw_retry = dict(kw, page=str(max_pg))
+                                res = _pd.query_anomalies_with_col_filters(c, proj, col_filters=cf_raw, **kw_retry)
                             return {'ok': True, **res}
                         res = pj.build_anomalies_board(c, proj, **kw)
                         tot = int(res.get('total_filtered') or 0)
@@ -489,14 +496,15 @@ def install_routes(app_mod):
 
     def _perf_post_inner(self):
         u = urlparse(self.path)
-        if tvt.handle_post(self, _norm_req_path(u.path), app_mod):
+        p = _norm_req_path(u.path)
+        if tvt.handle_post(self, p, app_mod):
             return
         res = orig_post_inner(self)
         st = getattr(self, '_last_status', None)
         if (
             st is not None and 200 <= st < 300
-            and (u.path.startswith('/api/project/') or u.path.startswith('/api/plan/'))
-            and not u.path.endswith(('/preview_xlsx', '/report_xlsx'))
+            and (p.startswith('/api/project/') or p.startswith('/api/plan/'))
+            and not p.endswith(('/preview_xlsx', '/report_xlsx'))
         ):
             app_mod.bump_data_version()
         return res
