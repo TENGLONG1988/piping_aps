@@ -249,3 +249,18 @@ function addEventCloud(type, text) {
   sc.src = 'schedule_config.js';
   document.head.appendChild(sc);
 })();
+
+/* 下料段套料工作台按需挂载（nesting_studio.css + nesting_studio.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsNestingStudioCss')) return;
+  var lnk = document.createElement('link');
+  lnk.id = 'apsNestingStudioCss';
+  lnk.rel = 'stylesheet';
+  lnk.href = 'nesting_studio.css';
+  document.head.appendChild(lnk);
+  var sc = document.createElement('script');
+  sc.id = 'apsNestingStudioJs';
+  sc.defer = true;
+  sc.src = 'nesting_studio.js';
+  document.head.appendChild(sc);
+})();
