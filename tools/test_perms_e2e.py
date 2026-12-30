@@ -418,9 +418,31 @@ def main():
     st, j = api('/api/exc/close', {'ids': [rid_rn]}, u1_op)
     check('改名后仍能处理自己待办', st == 200 and j['ok'])
     st, j = api('/api/exc/list?q=RENAME-01')
-    check('提出人历史记录不随改名变动',
+    check('非本人提出人记录不随改名变动',
           st == 200 and j['rows'] and j['rows'][0]['raiser'] == '管理员'
           and j['rows'][0]['solver'] == '测试一甲')
+    # 改名迁移提出人：t1 自提且主管为他人的记录，改名后应保持提出人删除权
+    st, j = api('/api/exc/create', {'rec': {'提出日期': '2026-12-01', '提出人': '测试一甲',
+                 '管段号': 'RENAME-RAISER-01', '异常大类': '人', '异常小类': '待图纸升版',
+                 '异常描述': '改名提出人迁移测试', '主管': '别人', '要求完成日期': '2026-12-30'}}, admin_op)
+    rid_rr = [r['id'] for r in (api('/api/exc/list?q=RENAME-RAISER-01')[1] or {}).get('rows', [])
+              if r.get('pipe_no') == 'RENAME-RAISER-01'][0]
+    check('改名测试造自提他人主管异常', st == 200 and rid_rr)
+    api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['add', 'edit', 'close', 'delete', 'plan_edit']}, admin_op)
+    st, j = api('/api/auth/name', {'email': 't1@wison.com', 'name': '测试一乙'}, admin_op)
+    check('二次改名迁移提出人成功', st == 200 and j['ok'] and j['name'] == '测试一乙', j)
+    st, j = api('/api/exc/list?q=RENAME-RAISER-01')
+    check('提出人随改名同步迁移',
+          st == 200 and j['rows'] and j['rows'][0]['raiser'] == '测试一乙'
+          and j['rows'][0]['solver'] == '别人')
+    # 拥有 delete 权限的 t1 可删自己作为提出人的记录，且混合不存在 ID 时返回实际 rowcount
+    st, j = api('/api/exc/delete', {'ids': [rid_rr, 99999999]}, u1_op)
+    check('改名后提出人仍可删除且deleted返回实际行数', st == 200 and j.get('deleted') == 1, j)
+    # 仅含不存在 ID 时返回 deleted=0
+    st, j = api('/api/exc/delete', {'ids': [99999999]}, admin_op)
+    check('删除不存在ID返回actual rowcount=0', st == 200 and j.get('deleted') == 0, j)
+    api('/api/auth/name', {'email': 't1@wison.com', 'name': '测试一甲'}, admin_op)
+    api('/api/auth/perms', {'email': 't1@wison.com', 'perms': ['add', 'edit', 'close', 'plan_edit']}, admin_op)
     api('/api/plan/complete', {'ids': [pid_rn]}, admin_op)
     api('/api/exc/delete', {'ids': [rid_rn]}, admin_op)
     api('/api/plan/delete', {'ids': [pid_rn]}, admin_op)
