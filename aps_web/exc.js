@@ -300,6 +300,9 @@ const EXC = (function () {
     const q = ($('excQ') && $('excQ').value.trim()) || '';
     const j = await api('list?q=' + encodeURIComponent(q));
     ST.rows = j.rows || [];
+    const alive = new Set(ST.rows.map(r => String(r.id)));
+    [...ST.sel].forEach(id => { if (!alive.has(String(id))) ST.sel.delete(id); });
+    if (typeof updateButtons === 'function') updateButtons();
   }
   function filteredExcept(excludeKey) {
     // Excel 式多列联动筛选：排除当前列 excludeKey，仅保留受其他已选列约束后的行
