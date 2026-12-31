@@ -8,8 +8,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .pj-toolbar-l,
@@ -875,29 +875,34 @@
   .pj-dcr-row { grid-template-columns: 130px 1fr 95px; }
 }
 
-/* ---------- 项目看板公共数据更新时间条（全量导入 / 需求计划导入） ---------- */
+/* ---------- 项目看板公共数据更新时间条（全量导入 / 需求计划导入，紧凑内联胶囊） ---------- */
 .pj-sync-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 14px;
-  padding: 7px 12px;
-  margin: -4px 0 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-xs);
+  gap: 4px 12px;
+  padding: 3px 20px;
+  margin: 0;
+  background: var(--surface-2);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  font-size: 11px;
+  line-height: 1.45;
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
+}
+.pj-sync-bar:empty {
+  display: none !important;
 }
 .pj-sync-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 .pj-sync-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex: none;
 }
@@ -921,7 +926,7 @@
 }
 .pj-sync-sep {
   width: 1px;
-  height: 12px;
+  height: 10px;
   background: var(--line-strong);
 }
 
