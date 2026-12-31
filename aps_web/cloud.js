@@ -279,3 +279,18 @@ function addEventCloud(type, text) {
   sc.src = 'stage_planner.js';
   document.head.appendChild(sc);
 })();
+
+/* 使用帮助菜单模块按需挂载（help.css + help.js） */
+(function () {
+  if (typeof document === 'undefined' || document.getElementById('apsHelpCss')) return;
+  var lnk = document.createElement('link');
+  lnk.id = 'apsHelpCss';
+  lnk.rel = 'stylesheet';
+  lnk.href = 'help.css';
+  document.head.appendChild(lnk);
+  var sc = document.createElement('script');
+  sc.id = 'apsHelpJs';
+  sc.defer = true;
+  sc.src = 'help.js';
+  document.head.appendChild(sc);
+})();
