@@ -209,3 +209,9 @@ ALTER TABLE aps_cutting_surface_rules ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY p_read  ON aps_cutting_surface_rules FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
 CREATE POLICY p_write ON aps_cutting_surface_rules FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- 套料原材料库存预占台账（1 张表）
+ALTER TABLE aps_nesting_stock_reservations ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON aps_nesting_stock_reservations FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_nesting_stock_reservations FOR ALL    USING (aps_current_role() IN ('editor','admin'));

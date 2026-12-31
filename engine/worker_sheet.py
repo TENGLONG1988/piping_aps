@@ -21,6 +21,22 @@ def endpoint_action(code, saw, rules):
     return words.get(code, str(code or ''))
 
 
+
+_TIER_SHORT = {
+    'T1': 'T1-涂塑/FBE',
+    'T2': 'T2-内环氧/镀锌/酸洗',
+    'T3': 'T3-常规',
+}
+
+
+def _split_composite_tray(val):
+    s = str(val or '').strip()
+    if '::' in s:
+        base, tag = s.rsplit('::', 1)
+        tag_u = tag.strip().upper()
+        return base.strip(), _TIER_SHORT.get(tag_u, tag_u)
+    return s, ''
+
 def _hhmm(minute, daily_win=660):
     m = int(minute or 0)
     dw = int(daily_win or 0)
@@ -197,8 +213,9 @@ def main(result_path, out_path, rules=None):
                     row[5] = _hhmm(a.get('start', 0), daily_win)
                     row[6] = _hhmm(a.get('end', 0), daily_win)
                     row[7] = raw.get('cuts')
-                    row[8] = z.get('tray')
-                    row[9] = z.get('seq')
+                    base_tray, tier_lbl = _split_composite_tray(z.get('tray'))
+                    row[8] = base_tray
+                    row[9] = ('%s (%s)' % (z.get('seq'), tier_lbl.split('-')[0])) if (tier_lbl and z.get('seq') is not None) else z.get('seq')
                 row[10] = cut_idx + 1
                 row[11] = z.get('g')
                 row[12] = z.get('len')
@@ -219,13 +236,24 @@ def main(result_path, out_path, rules=None):
             sh.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 
     sh = wb.create_sheet('托盘齐套交接单')
-    sh.append(['托盘号', '齐套时间', '权重', '交接确认'])
-    for c in range(1, 5):
+    sh.append(['托盘号', '齐套时间', '权重', '交接确认', '内表面处理档位明细'])
+    for c in range(1, 6):
         sh.cell(row=1, column=c).font = Font(bold=True)
         sh.cell(row=1, column=c).fill = head_fill
     weights = data.get('tray_weights') or {}
+    agg_kit = {}
     for t, tm in data.get('tray_kit', {}).items():
-        sh.append([t, tm, weights.get(str(t), 1), None])
+        base_t, tier_lbl = _split_composite_tray(t)
+        w = weights.get(str(t), 1)
+        rec = agg_kit.setdefault(base_t, {'tm': tm, 'w': w, 'tiers': []})
+        if str(tm or '') > str(rec['tm'] or ''):
+            rec['tm'] = tm
+        if float(w or 0) > float(rec['w'] or 0):
+            rec['w'] = w
+        if tier_lbl:
+            rec['tiers'].append('%s(%s)' % (tier_lbl.split('-')[0], tm))
+    for base_t, rec in agg_kit.items():
+        sh.append([base_t, rec['tm'], rec['w'], None, ' / '.join(sorted(rec['tiers']))])
 
     sh = wb.create_sheet('使用说明')
     for line in ['每台设备一张下发单，派工与原料切割卡合并。',
