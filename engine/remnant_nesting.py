@@ -949,6 +949,8 @@ def optimize_batch(segments_all, remnants_all=None, stock_length_mm=6000, kerf_m
         'reused_remnant_mm': tot_rem_mm,
         'stock_pool_mm': tot_stk_mm,
         'new_stock_mm': tot_new_mm,
+        # 兼容旧契约：aps_web/app.js 与既有回归仍读取 optimized_new_stock_mm
+        'optimized_new_stock_mm': tot_new_mm,
         'baseline_new_stock_mm': baseline_new_mm,
         'new_steel_saved_mm': max(0, baseline_new_mm - tot_new_mm),
         'new_steel_saving_pct': saving_pct,
