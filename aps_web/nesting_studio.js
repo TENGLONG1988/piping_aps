@@ -813,8 +813,15 @@
         <div class="ns-kpi"><div class="ns-kpi-lbl">新产可回库余料</div><div class="ns-kpi-val good">${res.new_reusable_count || 0} 根</div><div class="ns-kpi-sub">合计 ${((res.new_reusable_mm || 0) / 1000).toFixed(2)}m</div></div>
       </div>`;
 
+    const ovList = Array.isArray(res.oversize_segments) ? res.oversize_segments : [];
+    const ovWarnHtml = ovList.length ? `
+      <div class="ns-warn-banner" style="margin-bottom:10px;padding:10px 12px;border-radius:8px;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;font-size:12px">
+        <b>⚠ 已隔离 ${ovList.length} 条超长下料段（不阻断其余管段排程）：</b>
+        ${ovList.slice(0, 6).map(o => `${esc(o.id)} (${o.len_mm}mm · ${esc(o.advice || '')})`).join('；')}
+      </div>` : '';
+
     const groupsHtml = res.groups.map(grp => {
-      const pu = grp.params_used || {};
+      const pu = grp.device_params || grp.params_used || {};
       const binsHtml = (grp.bins || []).map(bn => {
         const L = Math.max(1, Number(bn.stock_len_mm || 1));
         const trimPct = (Number(bn.trim_loss_mm || 0) / L) * 100;
@@ -827,9 +834,10 @@
           : `<span class="ns-tag ns-tag-scrap">废料 ${bn.offcut_mm}mm</span>`;
 
         const segBars = (bn.segments || []).map((seg, idx) => {
-          const wPct = ((Number(seg.len_mm || 0) + Number(pu.kerf_mm || 0)) / L) * 100;
+          const kMm = Number(seg.eff_kerf_mm != null ? seg.eff_kerf_mm : (pu.kerf_mm || 0));
+          const wPct = ((Number(seg.len_mm || 0) + kMm) / L) * 100;
           const cls = 'c' + ((idx % 5) + 1);
-          const tip = `${seg.id} | 长度 ${seg.len_mm}mm | 坡口 ${seg.h} | 托盘 ${seg.tray}`;
+          const tip = `${seg.id} | 长度 ${seg.len_mm}mm | 切缝 ${kMm}mm | 坡口 ${seg.h} | 托盘 ${seg.raw_tray || seg.tray}`;
           return `<div class="ns-bar-seg ${cls}" style="width:${wPct.toFixed(3)}%" title="${esc(tip)}">${esc(seg.id)} (${seg.len_mm})</div>`;
         }).join('');
 
@@ -857,11 +865,14 @@
       return `
         <div class="ns-group-card">
           <div class="ns-group-head">
-            <div><b>${esc(grp.mat || '未指定材质')} · NPS ${grp.d}</b></div>
+            <div>
+              ${grp.material_code ? `<span class="ns-tag ns-tag-stk">${esc(grp.material_code)}</span> ` : ''}
+              <b>${esc(grp.mat || '未指定材质')} · NPS ${grp.d}${grp.wall_thk ? ' · ' + esc(grp.wall_thk) : ''}</b>
+            </div>
             <div class="ns-group-meta">
               <span>匹配设备：<b>${esc(grp.device_name || grp.device_code || '默认')}</b></span>
               <span>切缝 ${pu.kerf_mm || 0}mm · 修口/夹持 ${(pu.trim_head_mm || 0) + (pu.trim_tail_mm || 0)}mm · 回库阈值 ${pu.min_reusable_mm || 500}mm</span>
-              <span>求解器：${esc(grp.solver || '-')} (${grp.solve_time_ms || 0}ms)</span>
+              <span>求解器：${esc(grp.solver || '-')} (${grp.elapsed_ms != null ? grp.elapsed_ms : (grp.solve_time_ms || 0)}ms)</span>
               <span>利用率：<b>${Number(grp.utilization_pct || 0).toFixed(2)}%</b></span>
             </div>
           </div>
@@ -871,9 +882,11 @@
 
     return `
       ${kpisHtml}
+      ${ovWarnHtml}
       <div class="ns-toolbar">
         <div class="ns-toolbar-group">
           <a class="btn primary" href="/api/nesting/export?job_id=${encodeURIComponent(ST.activeJobId)}" download>⬇ 导出标准套料清单 (.xlsx)</a>
+          <a class="btn" href="/api/nesting/export-picking?job_id=${encodeURIComponent(ST.activeJobId)}" download>📦 导出领料与余料回库单 (.xlsx)</a>
           ${canEdit() ? `
             <select class="ns-select" id="nsPushBatchSel" style="min-width:140px">${batchOpts}</select>
             <button class="btn" id="nsBtnPushBatch" type="button">🚀 一键推送至下料批次</button>
