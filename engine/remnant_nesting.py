@@ -35,6 +35,14 @@ def _norm_text(v):
     return re.sub(r'\s+', ' ', str(v or '').strip().upper())
 
 
+_NPS_SUFFIX_RE = re.compile(r'\bNPS\s+\d+(?:[\s\-]+\d+/\d+|/\d+|\.\d+)?\b', re.I)
+
+
+def _strip_nps_suffix(v):
+    s = _NPS_SUFFIX_RE.sub('', str(v or ''))
+    return _norm_text(s)
+
+
 def _extract_wall_thk(wall_thk, mat_desc=''):
     wt = _norm_text(wall_thk)
     if wt:
@@ -131,6 +139,7 @@ def _bfd_solve_group(segs, bins_meta, trim_total, min_reusable_mm, t0,
 
     for seg in ordered_segs:
         need = seg['len_mm'] + seg['eff_kerf']
+        seg_len = seg['len_mm']
         seg_tier = int(seg.get('surface_tier') or 3)
         seg_ord = seg.get('_date_ord')
         best_idx = -1
@@ -162,19 +171,22 @@ def _bfd_solve_group(segs, bins_meta, trim_total, min_reusable_mm, t0,
         pick_idx = -1
         pick_key = None
         for idx, bm in enumerate(unused):
-            if bm['usable_mm'] >= need:
+            # 整尺直用：单段独占母料且 seg_len <= usable_mm 时，无需锯口切缝（0 刀）
+            eff_need = need if bm['usable_mm'] >= need else (bm['usable_mm'] if bm['usable_mm'] >= seg_len else None)
+            if eff_need is not None:
                 rk = type_rank.get(bm['type'], 9)
                 pr = _prio_rank(bm.get('priority', 0)) if bm['type'] == 'stock_pool' else 0
-                key = (rk, pr, bm['usable_mm'] - need)
+                key = (rk, pr, bm['usable_mm'] - eff_need)
                 if pick_key is None or key < pick_key:
                     pick_key = key
                     pick_idx = idx
         if pick_idx < 0:
             return {'status': 'INFEASIBLE', 'error': '下料段 %s 长度 %d mm 超出可用母料有效长度' % (seg['id'], seg['len_mm'])}
         bm = unused.pop(pick_idx)
+        rem_init = (bm['usable_mm'] - need) if bm['usable_mm'] >= need else 0
         opened.append({
             'meta': bm,
-            'rem': bm['usable_mm'] - need,
+            'rem': rem_init,
             'segs': [seg],
             'trays': {seg['tray']},
             'tiers': {seg_tier},
@@ -207,7 +219,11 @@ def _build_group_output(opened_pairs, trim_total, min_reus, solver_name, status_
             continue
         used_len = sum(s['len_mm'] for s in assigned)
         kerf_loss = sum(s['eff_kerf'] for s in assigned)
-        offcut = meta['len_mm'] - trim_total - used_len - kerf_loss
+        usable_meta = meta['len_mm'] - trim_total
+        # 整尺直用（单段独占母料且无需锯切）免收切缝损耗，避免负余料
+        if len(assigned) == 1 and used_len <= usable_meta and (used_len + kerf_loss) > usable_meta:
+            kerf_loss = 0
+        offcut = max(0, usable_meta - used_len - kerf_loss)
         bin_trays = sorted({s['tray'] for s in assigned})
         if len(bin_trays) > 1:
             mixed_tray_bins += 1
@@ -308,11 +324,19 @@ def _solve_window_cpsat(segs, bins_meta, trim_total, min_reus, tray_mix_penalty,
     model = cp_model.CpModel()
     y = [model.NewBoolVar('y_%d' % b) for b in range(n_bin)]
     x = {}
+    need_ib = {}
     for i in range(n_seg):
-        need_i = segs[i]['len_mm'] + segs[i]['eff_kerf']
+        len_i = segs[i]['len_mm']
+        need_i = len_i + segs[i]['eff_kerf']
         for b in range(n_bin):
-            if need_i <= bins_meta[b]['usable_mm']:
+            ub_b = bins_meta[b]['usable_mm']
+            if need_i <= ub_b:
                 x[(i, b)] = model.NewBoolVar('x_%d_%d' % (i, b))
+                need_ib[(i, b)] = need_i
+            elif len_i <= ub_b:
+                # 整尺直用：占满整根母料，独占 0 刀切缝
+                x[(i, b)] = model.NewBoolVar('x_%d_%d' % (i, b))
+                need_ib[(i, b)] = ub_b
 
     # 1. 每段必须恰好切入 1 根母料
     for i in range(n_seg):
@@ -324,7 +348,7 @@ def _solve_window_cpsat(segs, bins_meta, trim_total, min_reus, tray_mix_penalty,
     # 2. 长度守恒 + 废料最小化（集中余料至 >= min_reusable_mm）
     scrap_vars = []
     for b in range(n_bin):
-        terms = [(segs[i]['len_mm'] + segs[i]['eff_kerf']) * x[(i, b)] for i in range(n_seg) if (i, b) in x]
+        terms = [need_ib[(i, b)] * x[(i, b)] for i in range(n_seg) if (i, b) in x]
         if terms:
             usable_b = bins_meta[b]['usable_mm']
             model.Add(sum(terms) <= usable_b * y[b])
@@ -518,10 +542,10 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
             return {'status': 'INFEASIBLE', 'error': '存在非正长度下料段: %r' % (s,)}
         seg_d = float(s.get('d') if s.get('d') is not None else d_val)
         eff_k = _seg_eff_kerf(s, kerf, seg_d, bevel_extra_kerf=bevel_extra_kerf)
-        if l_mm + eff_k > max_usable:
+        if l_mm > max_usable:
             advice = (
                 '建议在补料定尺中增加 12000mm 母料'
-                if l_mm + eff_k + trim_total <= 12000
+                if l_mm + trim_total <= 12000
                 else '超 12m 定尺，建议拆分为两段并增加对接焊口（接长管）'
             )
             if isolate_oversize:
@@ -567,8 +591,11 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
             'oversize_segments': oversize_segments,
         }
 
-    def _build_bins_for_segs(sub_segs, avail_rems, avail_stks):
-        min_need = min(s['len_mm'] + s['eff_kerf'] for s in sub_segs)
+    def _build_bins_for_segs(sub_segs, avail_rems, avail_stks, new_seq_offsets=None, stock_seq_offsets=None):
+        min_need = min(s['len_mm'] for s in sub_segs)
+        max_bins_possible = max(1, len(sub_segs))
+        new_seq_offsets = new_seq_offsets if new_seq_offsets is not None else {}
+        stock_seq_offsets = stock_seq_offsets if stock_seq_offsets is not None else {}
         b_meta = []
         for r in sorted(avail_rems, key=lambda x: float(x['len_mm'])):
             rl = int(round(float(r['len_mm'])))
@@ -587,16 +614,20 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
         for st in sorted(avail_stks, key=lambda x: (_prio_rank(x.get('priority', 0)), -float(x['len_mm']))):
             sl = int(round(float(st['len_mm'])))
             usable = sl - trim_total
-            qty = max(0, min(120, int(st.get('qty', 1) or 1)))
+            raw_qty = max(0, int(st.get('qty', 1) or 1))
+            # 按本窗最大可能开料根数动态封顶，既不静默截断 >120 根的大库存，也不因超大 qty 造成内存膨胀
+            qty = min(raw_qty, max_bins_possible)
             if usable < min_need or qty <= 0:
                 continue
             base_id = str(st.get('id') or st.get('stock_no') or ('STK-%d' % (stock_seq + 1)))
             heat_no = str(st.get('heat_no') or '')
             prio = int(st.get('priority', 0) or 0)
             src_sid = str(st.get('source_stock_id') or base_id)
+            s_off = int(stock_seq_offsets.get(src_sid, 0))
             for q_i in range(1, qty + 1):
                 stock_seq += 1
-                bid = base_id if qty == 1 else ('%s#%d' % (base_id, q_i))
+                seq_num = s_off + q_i
+                bid = base_id if (raw_qty == 1 and s_off == 0) else ('%s#%d' % (base_id, seq_num))
                 b_meta.append({
                     'id': bid, 'type': 'stock_pool', 'len_mm': sl,
                     'usable_mm': usable, 'heat_no': heat_no,
@@ -608,22 +639,24 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
 
         for fl in cand_lens:
             usable = fl - trim_total
-            fit_needs = [s['len_mm'] + s['eff_kerf'] for s in sub_segs if s['len_mm'] + s['eff_kerf'] <= usable]
-            if not fit_needs:
+            fit_segs = [s for s in sub_segs if s['len_mm'] <= usable]
+            if not fit_segs:
                 continue
             # 按 (surface_tier, 交期窗口桶) 计算充足的新料上界，确保档位隔离+跨交期硬护栏均有足够候选母料
             by_bucket = defaultdict(list)
-            for s in sub_segs:
+            for s in fit_segs:
                 nd = s['len_mm'] + s['eff_kerf']
                 if nd > usable:
-                    continue
+                    nd = usable
                 t_key = int(s.get('surface_tier') or 3) if not allow_cross_tier_mix else 0
                 d_ord = s.get('_date_ord')
                 d_key = (d_ord // max(1, gap_days)) if (gap_days > 0 and d_ord is not None) else -1
                 by_bucket[(t_key, d_key)].append(nd)
             ub_fl = sum(_ffd_upper_bound(tl, usable) for tl in by_bucket.values())
+            fl_off = int(new_seq_offsets.get(fl, 0))
             for k in range(1, ub_fl + 1):
-                tag = ('NEW-%02d' % k) if len(cand_lens) == 1 else ('NEW%d-%02d' % (fl, k))
+                seq_k = fl_off + k
+                tag = ('NEW-%02d' % seq_k) if len(cand_lens) == 1 else ('NEW%d-%02d' % (fl, seq_k))
                 b_meta.append({
                     'id': tag, 'type': 'new_stock', 'len_mm': fl,
                     'usable_mm': usable, 'heat_no': '',
@@ -652,9 +685,15 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
         all_reus = []
         used_rem_cnt = stk_cnt = new_cnt = 0
         rem_mm = stk_mm = new_mm = mixed_cnt = 0
+        new_seq_offsets = defaultdict(int)
+        stock_seq_offsets = defaultdict(int)
         for w_idx in range(0, len(ordered), win_size):
             chunk = ordered[w_idx:w_idx + win_size]
-            b_meta = _build_bins_for_segs(chunk, rem_pool, stk_pool)
+            b_meta = _build_bins_for_segs(
+                chunk, rem_pool, stk_pool,
+                new_seq_offsets=new_seq_offsets,
+                stock_seq_offsets=stock_seq_offsets,
+            )
             w_res = _solve_window_cpsat(
                 chunk, b_meta, trim_total, min_reus, tray_mix_penalty,
                 max(0.8, float(time_limit_sec) / max(1, math.ceil(len(ordered) / win_size))),
@@ -663,13 +702,17 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
             )
             if w_res.get('status') not in ('OPTIMAL', 'FEASIBLE'):
                 return w_res
-            # 从剩余池中扣减本窗已消耗的余料与不定尺母料
+            # 从剩余池中扣减本窗已消耗的余料与不定尺母料，并递增全局母管序号避免跨窗重号
             used_rem_ids = {bn['bin_id'] for bn in w_res['bins'] if bn['type'] == 'remnant'}
             rem_pool = [r for r in rem_pool if str(r['id']) not in used_rem_ids]
             stk_used_by_src = defaultdict(int)
             for bn in w_res['bins']:
                 if bn['type'] == 'stock_pool':
-                    stk_used_by_src[bn.get('source_stock_id') or bn['bin_id'].split('#')[0]] += 1
+                    sid_k = str(bn.get('source_stock_id') or bn['bin_id'].split('#')[0])
+                    stk_used_by_src[sid_k] += 1
+                    stock_seq_offsets[sid_k] += 1
+                elif bn['type'] == 'new_stock':
+                    new_seq_offsets[int(round(float(bn.get('stock_len_mm') or 0)))] += 1
             next_stk = []
             for st in stk_pool:
                 sid = str(st.get('source_stock_id') or st.get('id') or '')
@@ -689,6 +732,35 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
             new_mm += w_res['new_stock_mm']
             mixed_cnt += w_res['mixed_tray_bins']
 
+        all_bins.sort(key=lambda bn: (
+            bn.get('install_req_date') or '9999-12-31',
+            int(bn.get('surface_tier') or 3),
+            bn.get('bin_id', ''),
+        ))
+        # 全局连续重编 new_stock 与 stock_pool 母管编号，彻底消除跨窗/非连续解导致的重号
+        _new_cnt_by_len = defaultdict(int)
+        _stk_cnt_by_src = defaultdict(int)
+        _reus_list = []
+        for bn in all_bins:
+            if bn.get('type') == 'new_stock':
+                fl = int(round(float(bn.get('stock_len_mm') or 0)))
+                _new_cnt_by_len[fl] += 1
+                seq_k = _new_cnt_by_len[fl]
+                bn['bin_id'] = ('NEW-%02d' % seq_k) if len(cand_lens) == 1 else ('NEW%d-%02d' % (fl, seq_k))
+            elif bn.get('type') == 'stock_pool':
+                base_id = str(bn.get('bin_id') or '').split('#')[0] or str(bn.get('source_stock_id') or 'STK')
+                sid_k = str(bn.get('source_stock_id') or base_id)
+                _stk_cnt_by_src[sid_k] += 1
+                bn['bin_id'] = '%s#%d' % (base_id, _stk_cnt_by_src[sid_k])
+            if bn.get('reusable') and float(bn.get('offcut_mm') or 0) > 0:
+                _reus_list.append({
+                    'source_bin': bn['bin_id'],
+                    'len_mm': bn['offcut_mm'],
+                    'heat_no': bn.get('heat_no', ''),
+                    'material_code': segs[0].get('material_code', '') if segs else '',
+                    'wall_thk': segs[0].get('wall_thk', '') if segs else '',
+                })
+        all_reus = _reus_list
         tot_demand = sum(bn['used_len_mm'] for bn in all_bins)
         tot_consumed = sum(bn['stock_len_mm'] for bn in all_bins)
         return {
@@ -721,13 +793,14 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
 
 
 def _group_key_of(item):
-    """唯一规格分组键：有材料编码优先按 (MC, material_code, d) 严格匹配，否则按 (MAT, d, norm_mat, norm_wt)。"""
+    """唯一规格分组键：有材料编码优先按 (MC, material_code, d) 严格匹配，否则按 (MAT, d, 净材质, norm_wt)。"""
     d_val = round(float(item.get('d') or 0.0), 4)
     mc = _norm_text(item.get('material_code'))
     if mc:
         return ('MC', mc, d_val)
-    mat = _norm_text(item.get('mat'))
-    wt = _extract_wall_thk(item.get('wall_thk'), mat)
+    mat_raw = str(item.get('mat') or '')
+    mat = _strip_nps_suffix(mat_raw)
+    wt = _extract_wall_thk(item.get('wall_thk'), mat_raw)
     return ('MAT', d_val, mat, wt)
 
 
@@ -751,8 +824,16 @@ def optimize_batch(segments_all, remnants_all=None, stock_length_mm=6000, kerf_m
             }
 
     rem_by_key = defaultdict(list)
+    legacy_rems = []  # 无材料编码的车间报工/历史余料，支持按 (d, 净材质, 壁厚) 回退匹配
     for r in (remnants_all or []):
-        rem_by_key[_group_key_of(r)].append(r)
+        rk = _group_key_of(r)
+        rem_by_key[rk].append(r)
+        if not _norm_text(r.get('material_code')):
+            r_d = round(float(r.get('d') or 0.0), 4)
+            r_mat = _strip_nps_suffix(r.get('mat'))
+            r_wt = _extract_wall_thk(r.get('wall_thk'), r.get('mat') or '')
+            legacy_rems.append((r, r_d, r_mat, r_wt))
+    claimed_legacy_ids = set()
 
     stk_by_key = defaultdict(list)
     for st in (stock_items_all or []):
@@ -768,7 +849,21 @@ def optimize_batch(segments_all, remnants_all=None, stock_length_mm=6000, kerf_m
     for key, segs in sorted(by_key.items(), key=lambda kv: (kv[0][0], str(kv[0]))):
         km = key_meta[key]
         d, mat = km['d'], km['mat']
-        rems = rem_by_key.get(key, [])
+        rems = list(rem_by_key.get(key, []))
+        # 车间报工余料（无 material_code）按 (管径d + 净材质 + 壁厚兼容) 回退匹配，且全局互斥不重复分配
+        g_d_r = round(float(d or 0.0), 4)
+        g_mat_clean = _strip_nps_suffix(mat)
+        g_wt_clean = km['wall_thk']
+        existing_rids = {str(x.get('id') or '') for x in rems}
+        for lr, lr_d, lr_mat, lr_wt in legacy_rems:
+            lrid = str(lr.get('id') or '')
+            if lrid in existing_rids or lrid in claimed_legacy_ids:
+                continue
+            if lr_d == g_d_r and lr_mat and g_mat_clean and lr_mat == g_mat_clean:
+                if (not lr_wt) or (not g_wt_clean) or (lr_wt == g_wt_clean):
+                    rems.append(lr)
+                    existing_rids.add(lrid)
+                    claimed_legacy_ids.add(lrid)
         stks = stk_by_key.get(key, [])
         dev_cfg = device_resolver(d, mat) if callable(device_resolver) else {}
         g_kerf = dev_cfg.get('kerf_mm', kerf_mm)

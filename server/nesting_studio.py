@@ -20,7 +20,52 @@ from datetime import datetime
 import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
+import logging
 from engine import remnant_nesting as rn
+from engine import column_prep as cp
+
+_LOG = logging.getLogger('aps.nesting_studio')
+
+
+class InventoryConflictError(Exception):
+    def __init__(self, message, conflicts=None):
+        super().__init__(message)
+        self.conflicts = conflicts or []
+
+
+def _excel_safe(val):
+    if isinstance(val, str) and val and val[0] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + val
+    return val
+
+
+_NPS_ANY_RE = re.compile(r'(?i)\bNPS\s+\d+(?:[\s\-]+\d+/\d+|/\d+|\.\d+)?')
+
+
+def _canonical_mat_with_nps(mat, d_val, rules=None):
+    mat_s = str(mat or '').strip()
+    nps_tag = format_nps_label(d_val)
+    try:
+        r_obj = rules if rules is not None else cp.load_spec()
+        parsed = cp.parse_nps(mat_s, r_obj)
+    except Exception:
+        parsed = None
+    if parsed is not None and abs(float(parsed) - float(d_val or 0.0)) < 1e-3:
+        return mat_s
+    cleaned = re.sub(r'\s+', ' ', _NPS_ANY_RE.sub('', mat_s)).strip()
+    return ('%s %s' % (cleaned, nps_tag)).strip() if cleaned else nps_tag
+
+
+def _suggest_next_batch(c, batch):
+    m = re.match(r'^(.+?)-R(\d+)$', str(batch or ''))
+    base = m.group(1) if m else str(batch or 'BATCH')
+    n = int(m.group(2)) + 1 if m else 2
+    while n < 99:
+        cand = '%s-R%d' % (base, n)
+        if not c.execute('SELECT 1 FROM batches WHERE id=?', (cand,)).fetchone():
+            return cand
+        n += 1
+    return '%s-R%d' % (base, int(time.time()) % 1000)
 from server import schedule_config as sc
 
 # 常见 DN (mm) -> NPS (inch) 对照表，便于通用 Excel 既支持 NPS 也支持 DN
@@ -399,6 +444,7 @@ def init_nesting_db(c):
             ('remnants', 'status', "TEXT DEFAULT 'available'"),
             ('remnants', 'reserved_by_job', "TEXT DEFAULT ''"),
             ('remnants', 'source_bin', "TEXT DEFAULT ''"),
+            ('remnants', 'consumed_by_job', "TEXT DEFAULT ''"),
         ])
     for tbl, col, ddl in _mig_list:
         cols = {r[1] for r in c.execute(f'PRAGMA table_info({tbl})').fetchall()}
@@ -425,9 +471,19 @@ def _row_to_dict(cur, row):
     return dict(zip(cols, row))
 
 
-def list_devices(c):
-    cur = c.execute('SELECT * FROM aps_cutting_device_profiles ORDER BY d_min ASC, id ASC')
-    rows = [_row_to_dict(cur, r) for r in cur.fetchall()]
+def list_devices(c, workshop=None):
+    if workshop:
+        cur = c.execute(
+            'SELECT * FROM aps_cutting_device_profiles WHERE workshop=? ORDER BY d_min ASC, id ASC',
+            (str(workshop).strip(),),
+        )
+        rows = [_row_to_dict(cur, r) for r in cur.fetchall()]
+        if not rows:
+            cur = c.execute('SELECT * FROM aps_cutting_device_profiles ORDER BY d_min ASC, id ASC')
+            rows = [_row_to_dict(cur, r) for r in cur.fetchall()]
+    else:
+        cur = c.execute('SELECT * FROM aps_cutting_device_profiles ORDER BY d_min ASC, id ASC')
+        rows = [_row_to_dict(cur, r) for r in cur.fetchall()]
     for r in rows:
         r['default_stock_lengths_list'] = parse_fallback_lengths(r.get('default_stock_lengths'))
     return rows
@@ -1027,9 +1083,8 @@ def build_cutting_plan_xlsx(job, result, use_composite_tray=False):
     for grp in (result.get('groups') or []):
         d_val = grp.get('d', 0)
         mat = str(grp.get('mat') or '').strip()
-        nps_tag = format_nps_label(d_val)
-        # 确保 C 列材质串必然包含 NPS <d>，供 engine/column_prep.py 无损解析 d
-        mat_col_c = mat if re.search(r'NPS\s+\d', mat, re.I) else ('%s %s' % (mat, nps_tag)).strip()
+        # 使用 engine.column_prep.parse_nps 严格验证，杜绝小写 nps / 连字符分数如 NPS 2-1/2 导致下游崩溃或错管径
+        mat_col_c = _canonical_mat_with_nps(mat, d_val)
         dev_name = grp.get('device_name') or ''
         for b in (grp.get('bins') or []):
             segs = b.get('segments') or []
@@ -1044,23 +1099,23 @@ def build_cutting_plan_xlsx(job, result, use_composite_tray=False):
             for s_idx, seg in enumerate(segs):
                 if s_idx == 0:
                     ws.cell(row=cur_row, column=1, value=raw_seq)
-                    ws.cell(row=cur_row, column=2, value=b.get('bin_id', ''))
-                    ws.cell(row=cur_row, column=3, value=mat_col_c)
-                    ws.cell(row=cur_row, column=4, value=b.get('heat_no', ''))
+                    ws.cell(row=cur_row, column=2, value=_excel_safe(b.get('bin_id', '')))
+                    ws.cell(row=cur_row, column=3, value=_excel_safe(mat_col_c))
+                    ws.cell(row=cur_row, column=4, value=_excel_safe(b.get('heat_no', '')))
                     ws.cell(row=cur_row, column=5, value=b.get('stock_len_mm', 0))
                     ws.cell(row=cur_row, column=6, value=1)
                     ws.cell(row=cur_row, column=12, value=b.get('offcut_mm', 0))
                     ws.cell(row=cur_row, column=13, value='%.2f%%' % float(b.get('utilization_pct') or 0))
-                    ws.cell(row=cur_row, column=14, value=remark)
-                ws.cell(row=cur_row, column=7, value=seg.get('id', ''))
-                ws.cell(row=cur_row, column=8, value=seg.get('h', 'PE-PE'))
+                    ws.cell(row=cur_row, column=14, value=_excel_safe(remark))
+                ws.cell(row=cur_row, column=7, value=_excel_safe(seg.get('id', '')))
+                ws.cell(row=cur_row, column=8, value=_excel_safe(seg.get('h', 'PE-PE')))
                 ws.cell(row=cur_row, column=9, value=seg.get('len_mm', 0))
                 ws.cell(row=cur_row, column=10, value=1)
                 if use_composite_tray:
                     raw_tr = str(seg.get('raw_tray') or seg.get('tray') or 'DEFAULT').strip() or 'DEFAULT'
                     stier = int(seg.get('surface_tier') or 3)
                     sched_tr = str(seg.get('sched_tray') or ('%s::T%d' % (raw_tr, stier)))
-                    ws.cell(row=cur_row, column=20, value=sched_tr)
+                    ws.cell(row=cur_row, column=20, value=_excel_safe(sched_tr))
                 cur_row += 1
 
     widths = [7, 14, 24, 12, 10, 7, 18, 10, 10, 7, 8, 10, 10, 26]
@@ -1074,12 +1129,12 @@ def build_cutting_plan_xlsx(job, result, use_composite_tray=False):
 
 
 def _release_job_inventory(c, job_id):
-    """原子释放某套料任务预占的余料与在库不定尺母料。"""
+    """原子释放某套料任务预占的余料与在库不定尺母料（绝不复活已物理核销 consumed 的余料）。"""
     if _table_exists(c, 'remnants'):
         cols = {r[1] for r in c.execute('PRAGMA table_info(remnants)').fetchall()}
         if 'reserved_by_job' in cols and 'status' in cols:
             c.execute(
-                "UPDATE remnants SET status='available', reserved_by_job='' WHERE reserved_by_job=?",
+                "UPDATE remnants SET status='available', reserved_by_job='' WHERE reserved_by_job=? AND COALESCE(status,'')='reserved'",
                 (job_id,),
             )
     if _table_exists(c, 'aps_nesting_stock_reservations'):
@@ -1087,38 +1142,75 @@ def _release_job_inventory(c, job_id):
 
 
 def _reserve_job_inventory(c, job_id, result):
-    """原子预占本次排程命中的余料与在库不定尺母料（防止多任务重复领料）。"""
-    _release_job_inventory(c, job_id)
-    rem_reserved = 0
-    stk_reserved = 0
-    stk_counts = {}
-    ts = _now_str()
-    for grp in (result.get('groups') or []):
-        for bn in (grp.get('bins') or []):
-            btype = bn.get('type')
-            if btype == 'remnant':
-                rid = str(bn.get('source_remnant_id') or bn.get('bin_id') or '').strip()
-                if rid and _table_exists(c, 'remnants'):
-                    cur = c.execute(
-                        '''UPDATE remnants SET status='reserved', reserved_by_job=?
-                           WHERE (remnant_no=? OR rkey=?)
-                             AND (COALESCE(status,'available')='available' OR reserved_by_job=?)''',
-                        (job_id, rid, rid, job_id),
-                    )
-                    rem_reserved += cur.rowcount
-            elif btype == 'stock_pool':
-                sid_raw = str(bn.get('source_stock_id') or '').strip()
-                if sid_raw.isdigit():
-                    sid = int(sid_raw)
-                    stk_counts[sid] = stk_counts.get(sid, 0) + 1
-    if stk_counts and _table_exists(c, 'aps_nesting_stock_reservations'):
-        for sid, q in stk_counts.items():
-            c.execute(
-                'INSERT INTO aps_nesting_stock_reservations(job_id, stock_id, qty, created_at) VALUES (?,?,?,?)',
-                (job_id, sid, q, ts),
-            )
-            stk_reserved += q
-    return {'remnants_reserved': rem_reserved, 'stock_bars_reserved': stk_reserved}
+    """写事务原子预占本次排程命中的余料与在库不定尺母料（校验 rowcount 与剩余库存，防并发超卖）。"""
+    started_tx = False
+    if not getattr(c, 'in_transaction', False):
+        try:
+            c.execute('BEGIN IMMEDIATE')
+            started_tx = True
+        except Exception:
+            pass
+    try:
+        _release_job_inventory(c, job_id)
+        rem_reserved = 0
+        stk_reserved = 0
+        stk_counts = {}
+        conflicts = []
+        ts = _now_str()
+        for grp in (result.get('groups') or []):
+            for bn in (grp.get('bins') or []):
+                btype = bn.get('type')
+                if btype == 'remnant':
+                    rid = str(bn.get('source_remnant_id') or bn.get('bin_id') or '').strip()
+                    if rid and _table_exists(c, 'remnants'):
+                        cur = c.execute(
+                            '''UPDATE remnants SET status='reserved', reserved_by_job=?
+                               WHERE (remnant_no=? OR rkey=?)
+                                 AND (COALESCE(status,'available')='available'
+                                      OR (COALESCE(status,'')='reserved' AND reserved_by_job=?))''',
+                            (job_id, rid, rid, job_id),
+                        )
+                        if cur.rowcount == 0:
+                            conflicts.append('余料 %s 已被其他任务占用或已核销' % rid)
+                        else:
+                            rem_reserved += cur.rowcount
+                elif btype == 'stock_pool':
+                    sid_raw = str(bn.get('source_stock_id') or '').strip()
+                    if sid_raw.isdigit():
+                        sid = int(sid_raw)
+                        stk_counts[sid] = stk_counts.get(sid, 0) + 1
+        if stk_counts and _table_exists(c, 'aps_nesting_stock_reservations'):
+            for sid, q in stk_counts.items():
+                srow = c.execute('SELECT stock_no, qty, status FROM aps_nesting_stock WHERE id=?', (sid,)).fetchone()
+                if not srow or str(srow['status'] or 'available') != 'available':
+                    conflicts.append('在库母料 #%d 已不可用' % sid)
+                    continue
+                other_q = c.execute(
+                    'SELECT COALESCE(SUM(qty),0) FROM aps_nesting_stock_reservations WHERE stock_id=? AND job_id!=?',
+                    (sid, job_id),
+                ).fetchone()[0]
+                avail_q = int(srow['qty'] or 0) - int(other_q or 0)
+                if avail_q < q:
+                    conflicts.append('在库母料 %s 仅剩 %d 根可用，当前需 %d 根' % (srow['stock_no'] or sid, max(0, avail_q), q))
+                    continue
+                c.execute(
+                    'INSERT INTO aps_nesting_stock_reservations(job_id, stock_id, qty, created_at) VALUES (?,?,?,?)',
+                    (job_id, sid, q, ts),
+                )
+                stk_reserved += q
+        if conflicts:
+            c.rollback()
+            raise InventoryConflictError('库存预占冲突，请重新执行套料求解：' + '；'.join(conflicts[:5]), conflicts)
+        return {'remnants_reserved': rem_reserved, 'stock_bars_reserved': stk_reserved}
+    except InventoryConflictError:
+        raise
+    except Exception:
+        if started_tx:
+            try:
+                c.rollback()
+            except Exception:
+                pass
+        raise
 
 
 def build_warehouse_picking_xlsx(job, result):
@@ -1154,7 +1246,7 @@ def build_warehouse_picking_xlsx(job, result):
 
     for key, rec in sorted(agg.items()):
         s_lbl, mc, mat, nps, wt, heat, slen = key
-        ws1.append([s_lbl, mc, mat, nps, wt, heat, slen, rec['cnt'], round(slen * rec['cnt'] / 1000.0, 3), ', '.join(rec['ids'][:10])])
+        ws1.append([_excel_safe(s_lbl), _excel_safe(mc), _excel_safe(mat), _excel_safe(nps), _excel_safe(wt), _excel_safe(heat), slen, rec['cnt'], round(slen * rec['cnt'] / 1000.0, 3), _excel_safe(', '.join(rec['ids'][:10]))])
     for i, w in enumerate([16, 18, 26, 12, 10, 14, 14, 10, 12, 28], 1):
         ws1.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 
@@ -1177,9 +1269,9 @@ def build_warehouse_picking_xlsx(job, result):
                 rno = 'REM-%s-%d-%d' % (jid_tail, g_idx, b_idx)
                 t_lbl = sc.SURFACE_TIER_LABELS.get(int(bn.get('surface_tier') or 3), 'T3-无表面处理/常规')
                 ws2.append([
-                    rno, mc, mat, format_nps_label(d_val), wt,
-                    str(bn.get('heat_no') or ''), int(round(float(bn.get('offcut_mm') or 0))),
-                    str(bn.get('bin_id') or ''), t_lbl,
+                    _excel_safe(rno), _excel_safe(mc), _excel_safe(mat), _excel_safe(format_nps_label(d_val)), _excel_safe(wt),
+                    _excel_safe(str(bn.get('heat_no') or '')), int(round(float(bn.get('offcut_mm') or 0))),
+                    _excel_safe(str(bn.get('bin_id') or '')), _excel_safe(t_lbl),
                 ])
     for i, w in enumerate([16, 18, 26, 12, 10, 14, 16, 16, 22], 1):
         ws2.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
@@ -1255,6 +1347,22 @@ def install_routes(app_mod):
         init_nesting_db(c)
 
     def patched_api_get(self, p, q):
+        if p.startswith('/api/nesting/'):
+            if os.environ.get('APS_REQUIRE_AUTH_READ') == '1':
+                c_auth = app_mod.db()
+                try:
+                    if not self.sess_user(c_auth):
+                        return self.send_json({'ok': False, 'error': '请先登录后查看数据'}, 401)
+                finally:
+                    c_auth.close()
+            if p in ('/api/nesting/export', '/api/nesting/export-picking'):
+                c_auth = app_mod.db()
+                try:
+                    if not self.sess_user(c_auth):
+                        return self.send_json({'ok': False, 'error': '请先登录后导出套料与领料清单'}, 401)
+                finally:
+                    c_auth.close()
+
         if p == '/api/nesting/template':
             return _send_xlsx(self, build_segments_template_xlsx(), '下料段套料导入模板.xlsx')
 
@@ -1323,7 +1431,7 @@ def install_routes(app_mod):
                     d['stock_count'] = int(stk_cnt or 0)
                     jobs.append(d)
                 # 同步查车间全局可用余料数量
-                rem_cnt = c.execute('SELECT COUNT(*) FROM remnants WHERE remnant_len > 0').fetchone()[0]
+                rem_cnt = c.execute("SELECT COUNT(*) FROM remnants WHERE remnant_len > 0 AND COALESCE(status,'available')='available'").fetchone()[0]
                 return self.send_json({'ok': True, 'jobs': jobs, 'workshop_remnant_count': int(rem_cnt or 0)})
             finally:
                 c.close()
@@ -1358,15 +1466,22 @@ def install_routes(app_mod):
                 )
                 stock = [_row_to_dict(cur_k, r) for r in cur_k.fetchall()]
 
-                # 查询车间余料库（结合 detail_rows 获取 d / material）
+                # 查询车间余料库（优先取 remnants 自身物理规格，仅显示可用或本任务预占余料）
                 cur_r = c.execute(
                     '''SELECT r.id, r.batch, r.rkey, r.remnant_len, r.remnant_no,
-                              COALESCE(dr.d, 0) AS d, COALESCE(dr.material, '') AS material
+                              COALESCE(NULLIF(r.d, 0), dr.d, 0) AS d,
+                              COALESCE(NULLIF(r.material, ''), dr.material, '') AS material,
+                              COALESCE(r.material_code, '') AS material_code,
+                              COALESCE(r.wall_thk, '') AS wall_thk,
+                              COALESCE(r.status, 'available') AS status,
+                              COALESCE(r.reserved_by_job, '') AS reserved_by_job
                        FROM remnants r
                        LEFT JOIN detail_rows dr ON dr.batch = r.batch
                          AND (dr.device || '|' || dr.raw_no || '|' || dr.cut_no) = r.rkey
                        WHERE r.remnant_len > 0
-                       ORDER BY r.remnant_len DESC LIMIT 200'''
+                         AND (COALESCE(r.status, 'available') = 'available' OR r.reserved_by_job = ?)
+                       ORDER BY r.remnant_len DESC LIMIT 200''',
+                    (job_id,),
                 )
                 remnants = [_row_to_dict(cur_r, r) for r in cur_r.fetchall()]
                 return self.send_json({
@@ -1419,6 +1534,66 @@ def install_routes(app_mod):
         return orig_api_get(self, p, q)
 
     def patched_api_post(self, p):
+        # 跨模块保护 1：删除批次前拦截已被套料任务预占的余料，防止删旧批抽空新任务库存
+        if p == '/api/batches/archive':
+            raw_b = self.body_json()
+            if (raw_b.get('action') or 'archive').strip().lower() == 'delete':
+                bid = app_mod._safe_batch(raw_b.get('batch') or raw_b.get('id'))
+                c_chk = app_mod.db()
+                try:
+                    _ensure_tables(c_chk)
+                    if _table_exists(c_chk, 'remnants'):
+                        res_rows = c_chk.execute(
+                            "SELECT DISTINCT reserved_by_job FROM remnants WHERE batch=? AND COALESCE(status,'')='reserved' AND COALESCE(reserved_by_job,'')!=''",
+                            (bid,),
+                        ).fetchall()
+                        if res_rows:
+                            jlist = ', '.join(str(r[0]) for r in res_rows[:5])
+                            return self.send_json({
+                                'ok': False,
+                                'error': '批次「%s」产出的余料正被套料任务（%s）预占，请先释放对应任务的库存占用后再删除批次' % (bid, jlist),
+                            }, 409)
+                finally:
+                    c_chk.close()
+            # 缓存已解析的 JSON 体供 orig_api_post 复用
+            self._cached_body_json = raw_b
+            return orig_api_post(self, p)
+
+        # 跨模块保护 2：车间 /api/remnants 报工入库后自动回填 d 与 material，打通与套料工作台的余料互通
+        if p == '/api/remnants':
+            raw_b = self.body_json()
+            self._cached_body_json = raw_b
+            ret = orig_api_post(self, p)
+            try:
+                batch = app_mod._safe_batch(raw_b.get('batch') or '')
+                rk_val = str(raw_b.get('key') or '').strip()
+                if batch and rk_val:
+                    c_bf = app_mod.db()
+                    try:
+                        _ensure_tables(c_bf)
+                        dr = c_bf.execute(
+                            "SELECT d, material FROM detail_rows WHERE batch=? AND (device || '|' || raw_no || '|' || cut_no)=? LIMIT 1",
+                            (batch, rk_val),
+                        ).fetchone()
+                        if not dr and '|' in rk_val:
+                            pts = rk_val.split('|')
+                            if len(pts) >= 2:
+                                dr = c_bf.execute(
+                                    'SELECT d, material FROM detail_rows WHERE batch=? AND device=? AND CAST(raw_no AS TEXT)=? LIMIT 1',
+                                    (batch, pts[0], pts[1]),
+                                ).fetchone()
+                        if dr:
+                            c_bf.execute(
+                                "UPDATE remnants SET d=COALESCE(NULLIF(d,0), ?), material=COALESCE(NULLIF(material,''), ?) WHERE batch=? AND rkey=?",
+                                (float(dr['d'] or 0), str(dr['material'] or ''), batch, rk_val),
+                            )
+                            c_bf.commit()
+                    finally:
+                        c_bf.close()
+            except Exception as ex:
+                _LOG.warning('backfill shop-floor remnant metadata failed: %s', ex)
+            return ret
+
         if not p.startswith('/api/nesting/') or p == '/api/nesting/optimize':
             return orig_api_post(self, p)
 
@@ -1576,7 +1751,28 @@ def install_routes(app_mod):
                 enr = None
                 if job_row and str(job_row[0] or '').strip():
                     enr = enrich_job_segments(c, jid, project_no=str(job_row[0]).strip())
-                return self.send_json({'ok': True, 'imported': len(rows), 'warnings': warnings[:20], 'enrichment': enr})
+                dup_spools = []
+                sp_list = sorted({str(r.get('spool_no') or '').strip() for r in rows if str(r.get('spool_no') or '').strip()})
+                if sp_list:
+                    ph = ','.join(['?'] * len(sp_list))
+                    existing_sp = c.execute(
+                        '''SELECT DISTINCT s.spool_no, s.job_id, j.name
+                           FROM aps_nesting_segments s
+                           JOIN aps_nesting_jobs j ON j.id = s.job_id
+                           WHERE s.job_id != ? AND s.spool_no IN (%s)
+                             AND COALESCE(j.status, '') IN ('solved', 'scheduled')''' % ph,
+                        [jid] + sp_list,
+                    ).fetchall()
+                    for er in existing_sp:
+                        dup_spools.append({'spool_no': er[0], 'job_id': er[1], 'job_name': er[2] or er[1]})
+                if dup_spools:
+                    warnings.insert(0, '检测到 %d 个管段号已在其他已排产任务中出现（如 %s），请核对避免重复下料' % (
+                        len(dup_spools), ', '.join(x['spool_no'] for x in dup_spools[:5]),
+                    ))
+                return self.send_json({
+                    'ok': True, 'imported': len(rows), 'warnings': warnings[:20],
+                    'enrichment': enr, 'duplicate_spools': dup_spools[:50],
+                })
 
             # 4) 单条增/改/删下料段
             if p == '/api/nesting/segments/save':
@@ -1822,7 +2018,7 @@ def install_routes(app_mod):
                                 'heat_no': str(rd.get('heat_no') or ''),
                             })
 
-                devices = list_devices(c)
+                devices = list_devices(c, workshop=(job.get('workshop') or 'ws_carbon'))
 
                 def _dev_resolver(d_val, mat):
                     dv = match_device_for_d(devices, d_val, device_mode=device_mode, device_code=device_code)
@@ -1902,11 +2098,14 @@ def install_routes(app_mod):
                 batch = app_mod._safe_batch(b.get('batch') or jid)
                 if _table_exists(c, 'reports'):
                     rep_cnt = c.execute('SELECT COUNT(*) FROM reports WHERE batch=?', (batch,)).fetchone()[0]
-                    if rep_cnt > 0 and not b.get('force_overwrite') and not b.get('freeze_completed'):
+                    # 已报工批次禁止带 freeze_completed 原地重套料（重套料会导致 raw_no 漂移污染报工）
+                    if rep_cnt > 0 and not b.get('force_overwrite'):
+                        sugg = _suggest_next_batch(c, batch)
                         return self.send_json({
                             'ok': False,
-                            'error': '批次 %s 已有 %d 条现场报工记录，为防止冲毁报工进度，请新建批次或开启冻结已完成母料后再排程' % (batch, rep_cnt),
+                            'error': '批次 %s 已有 %d 条现场报工记录；重套料会改变原材编号，禁止原地覆写，请改用新修订批次 %s' % (batch, rep_cnt, sugg),
                             'report_count': rep_cnt,
+                            'suggested_batch': sugg,
                         }, 409)
                 code, payload, job, res, segs_expanded = _run_solve_for_job(jid, b)
                 if code != 200:
@@ -1920,64 +2119,87 @@ def install_routes(app_mod):
                         'enrichment': payload.get('enrichment'),
                     }, 400)
 
-                # 确保批次存在
-                ws_id = str(b.get('workshop') or (job.get('workshop') if job else '') or 'ws_carbon').strip()
-                c.execute(
-                    '''INSERT OR IGNORE INTO batches(id, name, workshop, status, creator, created_at, spec_version)
-                       VALUES (?,?,?,?,?,?,?)''',
-                    (batch, (job.get('name') or batch), ws_id, 'draft', who, app_mod.now(), 'v2'),
-                )
-
-                # 生成并落盘：1) 复合托盘键套料清单  2) 项目需求+表面处理优先级计划
-                d_dir = os.path.join(app_mod.STORAGE, 'imports', batch)
-                os.makedirs(d_dir, exist_ok=True)
-                safe_jid = re.sub(r'[^A-Za-z0-9_\-]', '_', jid)
-
-                cut_bytes = build_cutting_plan_xlsx(job, res, use_composite_tray=True)
-                cut_fname = '套料清单_%s.xlsx' % safe_jid
-                cut_path = os.path.join(d_dir, cut_fname)
-                with open(cut_path, 'wb') as f:
-                    f.write(cut_bytes)
-                c.execute(
-                    'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
-                    (batch, 'nesting', cut_fname, len(cut_bytes), cut_path, who, app_mod.now()),
-                )
-
-                tray_bytes = build_demand_tray_xlsx(segs_expanded, use_composite_key=True)
-                tray_fname = '托盘需求优先级_%s.xlsx' % safe_jid
-                tray_path = os.path.join(d_dir, tray_fname)
-                with open(tray_path, 'wb') as f:
-                    f.write(tray_bytes)
-                c.execute(
-                    'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
-                    (batch, 'tray', tray_fname, len(tray_bytes), tray_path, who, app_mod.now()),
-                )
-                inv_res = _reserve_job_inventory(c, jid, res)
-                c.execute('UPDATE aps_nesting_jobs SET batch=?, updated_at=? WHERE id=?', (batch, _now_str(), jid))
-                app_mod.log_event(
-                    c, batch, '一键套料排程',
-                    '任务 %s 绑定项目 %s（直通项目需求+3级表面处理优先级，预占余料 %d 根 / 不定尺 %d 根）'
-                    % (jid, job.get('project_no') or '未绑定', inv_res['remnants_reserved'], inv_res['stock_bars_reserved']),
-                    who,
-                )
-                c.commit()
-
-                # 顺序执行 4 阶段下料排程管道
                 stage_results = []
                 with app_mod._batch_lock(batch):
-                    for stg in app_mod.STAGES:
-                        st_code, st_payload = self._execute_stage(c, batch, stg, who, opts=b)
-                        stage_results.append({'stage': stg, 'code': st_code, 'result': st_payload})
-                        if st_code != 200:
+                    # 锁内二次复核报工冲突与原子预占库存
+                    if _table_exists(c, 'reports'):
+                        rep_cnt = c.execute('SELECT COUNT(*) FROM reports WHERE batch=?', (batch,)).fetchone()[0]
+                        if rep_cnt > 0 and not b.get('force_overwrite'):
+                            sugg = _suggest_next_batch(c, batch)
                             return self.send_json({
                                 'ok': False,
-                                'error': '排程阶段 [%s] 失败：%s' % (stg, st_payload.get('error') or '未知错误'),
+                                'error': '批次 %s 已有 %d 条现场报工记录，请改用新修订批次 %s' % (batch, rep_cnt, sugg),
+                                'report_count': rep_cnt,
+                                'suggested_batch': sugg,
+                            }, 409)
+                    try:
+                        inv_res = _reserve_job_inventory(c, jid, res)
+                    except InventoryConflictError as ice:
+                        return self.send_json({'ok': False, 'error': str(ice), 'conflicts': ice.conflicts}, 409)
+
+                    ws_id = str(b.get('workshop') or (job.get('workshop') if job else '') or 'ws_carbon').strip()
+                    c.execute(
+                        '''INSERT OR IGNORE INTO batches(id, name, workshop, status, creator, created_at, spec_version)
+                           VALUES (?,?,?,?,?,?,?)''',
+                        (batch, (job.get('name') or batch), ws_id, 'draft', who, app_mod.now(), 'v2'),
+                    )
+
+                    d_dir = os.path.join(app_mod.STORAGE, 'imports', batch)
+                    os.makedirs(d_dir, exist_ok=True)
+                    safe_jid = re.sub(r'[^A-Za-z0-9_\-]', '_', jid)
+
+                    cut_bytes = build_cutting_plan_xlsx(job, res, use_composite_tray=True)
+                    cut_fname = '套料清单_%s.xlsx' % safe_jid
+                    cut_path = os.path.join(d_dir, cut_fname)
+                    with open(cut_path, 'wb') as f:
+                        f.write(cut_bytes)
+                    cur_i1 = c.execute(
+                        'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
+                        (batch, 'nesting', cut_fname, len(cut_bytes), cut_path, who, app_mod.now()),
+                    )
+                    imp_id_1 = cur_i1.lastrowid
+
+                    tray_bytes = build_demand_tray_xlsx(segs_expanded, use_composite_key=True)
+                    tray_fname = '托盘需求优先级_%s.xlsx' % safe_jid
+                    tray_path = os.path.join(d_dir, tray_fname)
+                    with open(tray_path, 'wb') as f:
+                        f.write(tray_bytes)
+                    cur_i2 = c.execute(
+                        'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
+                        (batch, 'tray', tray_fname, len(tray_bytes), tray_path, who, app_mod.now()),
+                    )
+                    imp_id_2 = cur_i2.lastrowid
+
+                    c.execute('UPDATE aps_nesting_jobs SET batch=?, updated_at=? WHERE id=?', (batch, _now_str(), jid))
+                    app_mod.log_event(
+                        c, batch, '一键套料排程',
+                        '任务 %s 绑定项目 %s（直通项目需求+3级表面处理优先级，预占余料 %d 根 / 不定尺 %d 根）'
+                        % (jid, job.get('project_no') or '未绑定', inv_res['remnants_reserved'], inv_res['stock_bars_reserved']),
+                        who,
+                    )
+                    c.commit()
+
+                    # 顺序执行 4 阶段下料排程管道；任一阶段失败立即回滚库存预占与脏导入记录
+                    stage_opts = dict(b)
+                    stage_opts.pop('freeze_completed', None)
+                    for stg in app_mod.STAGES:
+                        st_code, st_payload = self._execute_stage(c, batch, stg, who, opts=stage_opts)
+                        stage_results.append({'stage': stg, 'code': st_code, 'result': st_payload})
+                        if st_code != 200:
+                            _release_job_inventory(c, jid)
+                            c.execute('DELETE FROM imports WHERE id IN (?, ?)', (imp_id_1, imp_id_2))
+                            c.commit()
+                            return self.send_json({
+                                'ok': False,
+                                'error': '排程阶段 [%s] 失败（已自动释放库存预占）：%s' % (stg, st_payload.get('error') or '未知错误'),
                                 'batch': batch,
                                 'job_id': jid,
                                 'summary': payload.get('summary'),
                                 'enrichment': payload.get('enrichment'),
                                 'stages': stage_results,
                             }, st_code)
+                    c.execute('UPDATE aps_nesting_jobs SET status=?, updated_at=? WHERE id=?', ('scheduled', _now_str(), jid))
+                    c.commit()
 
                 return self.send_json({
                     'ok': True,
@@ -1991,7 +2213,7 @@ def install_routes(app_mod):
                     'result': res,
                 })
 
-            # 8) 一键推送套料清单至下料批次（与 solve-and-schedule 统一口径：复合托盘 + 优先级表 + 库存预占）
+            # 8) 一键推送套料清单至下料批次（与 solve-and-schedule 统一口径：报工护栏 + 批次锁 + 原子预占）
             if p == '/api/nesting/push-to-batch':
                 b = self.body_json()
                 jid = str(b.get('job_id') or '').strip()
@@ -2003,36 +2225,56 @@ def install_routes(app_mod):
                 res = json.loads(job.get('result_json') or '{}')
                 if not res.get('groups'):
                     return self.send_json({'ok': False, 'error': '请先执行套料求解再推送'}, 400)
-                data = build_cutting_plan_xlsx(job, res, use_composite_tray=True)
-                d_dir = os.path.join(app_mod.STORAGE, 'imports', batch)
-                os.makedirs(d_dir, exist_ok=True)
-                safe_jid = re.sub(r'[^A-Za-z0-9_\-]', '_', jid)
-                fname = '套料清单_%s.xlsx' % safe_jid
-                fpath = os.path.join(d_dir, fname)
-                with open(fpath, 'wb') as f:
-                    f.write(data)
-                c.execute(
-                    'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
-                    (batch, 'nesting', fname, len(data), fpath, who, app_mod.now()),
-                )
-                cur_s = c.execute('SELECT * FROM aps_nesting_segments WHERE job_id=? ORDER BY id ASC', (jid,))
-                seg_rows = [_row_to_dict(cur_s, r) for r in cur_s.fetchall()]
-                tray_bytes = build_demand_tray_xlsx(seg_rows, use_composite_key=True)
-                tray_fname = '托盘需求优先级_%s.xlsx' % safe_jid
-                tray_path = os.path.join(d_dir, tray_fname)
-                with open(tray_path, 'wb') as f:
-                    f.write(tray_bytes)
-                c.execute(
-                    'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
-                    (batch, 'tray', tray_fname, len(tray_bytes), tray_path, who, app_mod.now()),
-                )
-                inv_res = _reserve_job_inventory(c, jid, res)
-                c.execute('UPDATE aps_nesting_jobs SET batch=?, updated_at=? WHERE id=?', (batch, _now_str(), jid))
-                app_mod.log_event(c, batch, '套料推送', '从下料段套料推送 ' + fname + '（含项目需求+3级表面优先级）', who)
-                c.commit()
+                with app_mod._batch_lock(batch):
+                    if _table_exists(c, 'reports'):
+                        rep_cnt = c.execute('SELECT COUNT(*) FROM reports WHERE batch=?', (batch,)).fetchone()[0]
+                        if rep_cnt > 0 and not b.get('force_overwrite'):
+                            sugg = _suggest_next_batch(c, batch)
+                            return self.send_json({
+                                'ok': False,
+                                'error': '批次 %s 已有 %d 条现场报工记录，禁止覆盖推送，请改用新修订批次 %s' % (batch, rep_cnt, sugg),
+                                'report_count': rep_cnt,
+                                'suggested_batch': sugg,
+                            }, 409)
+                    try:
+                        inv_res = _reserve_job_inventory(c, jid, res)
+                    except InventoryConflictError as ice:
+                        return self.send_json({'ok': False, 'error': str(ice), 'conflicts': ice.conflicts}, 409)
+                    ws_id = str(job.get('workshop') or 'ws_carbon').strip()
+                    c.execute(
+                        '''INSERT OR IGNORE INTO batches(id, name, workshop, status, creator, created_at, spec_version)
+                           VALUES (?,?,?,?,?,?,?)''',
+                        (batch, (job.get('name') or batch), ws_id, 'draft', who, app_mod.now(), 'v2'),
+                    )
+                    data = build_cutting_plan_xlsx(job, res, use_composite_tray=True)
+                    d_dir = os.path.join(app_mod.STORAGE, 'imports', batch)
+                    os.makedirs(d_dir, exist_ok=True)
+                    safe_jid = re.sub(r'[^A-Za-z0-9_\-]', '_', jid)
+                    fname = '套料清单_%s.xlsx' % safe_jid
+                    fpath = os.path.join(d_dir, fname)
+                    with open(fpath, 'wb') as f:
+                        f.write(data)
+                    c.execute(
+                        'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
+                        (batch, 'nesting', fname, len(data), fpath, who, app_mod.now()),
+                    )
+                    cur_s = c.execute('SELECT * FROM aps_nesting_segments WHERE job_id=? ORDER BY id ASC', (jid,))
+                    seg_rows = [_row_to_dict(cur_s, r) for r in cur_s.fetchall()]
+                    tray_bytes = build_demand_tray_xlsx(seg_rows, use_composite_key=True)
+                    tray_fname = '托盘需求优先级_%s.xlsx' % safe_jid
+                    tray_path = os.path.join(d_dir, tray_fname)
+                    with open(tray_path, 'wb') as f:
+                        f.write(tray_bytes)
+                    c.execute(
+                        'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
+                        (batch, 'tray', tray_fname, len(tray_bytes), tray_path, who, app_mod.now()),
+                    )
+                    c.execute('UPDATE aps_nesting_jobs SET batch=?, updated_at=? WHERE id=?', (batch, _now_str(), jid))
+                    app_mod.log_event(c, batch, '套料推送', '从下料段套料推送 ' + fname + '（含项目需求+3级表面优先级）', who)
+                    c.commit()
                 return self.send_json({'ok': True, 'batch': batch, 'filename': fname, 'tray_filename': tray_fname, 'size': len(data), 'reservations': inv_res})
 
-            # 9) 将产生的可复用余料一键回库到车间 remnants 表（写入完整物理规格，立即可供后续任务复算）
+            # 9) 可复用余料回库 + 物理核销已消耗父余料与不定尺母料（幂等，绝不覆盖他人占用）
             if p == '/api/nesting/commit-remnants':
                 b = self.body_json()
                 jid = str(b.get('job_id') or '').strip()
@@ -2043,27 +2285,80 @@ def install_routes(app_mod):
                     return self.send_json({'ok': False, 'error': '套料任务不存在'}, 404)
                 res = json.loads(job.get('result_json') or '{}')
                 added = 0
+                skipped_locked = 0
+                consumed_parents = 0
+                consumed_stock = 0
                 for g_idx, grp in enumerate(res.get('groups') or [], 1):
                     g_d = float(grp.get('d') or 0)
                     g_mat = str(grp.get('mat') or '')
                     g_mc = str(grp.get('material_code') or '')
                     g_wt = str(grp.get('wall_thk') or '')
                     for b_idx, bn in enumerate(grp.get('bins') or [], 1):
+                        # 核销本次物理消耗的父余料，防止后续释放/删任务导致“一根变两根”
+                        if bn.get('type') == 'remnant':
+                            prid = str(bn.get('source_remnant_id') or bn.get('bin_id') or '').strip()
+                            if prid:
+                                cur_p = c.execute(
+                                    '''UPDATE remnants
+                                       SET status='consumed', consumed_by_job=?, reserved_by_job=''
+                                       WHERE (remnant_no=? OR rkey=?)
+                                         AND ((COALESCE(status,'')='reserved' AND reserved_by_job=?)
+                                              OR COALESCE(status,'available')='available')''',
+                                    (jid, prid, prid, jid),
+                                )
+                                consumed_parents += cur_p.rowcount
                         if bn.get('reusable') and float(bn.get('offcut_mm') or 0) > 0:
                             rkey = 'NEST|%s|G%d-B%d' % (jid, g_idx, b_idx)
                             rno = 'REM-%s-%d-%d' % (jid[-4:], g_idx, b_idx)
+                            ex = c.execute(
+                                "SELECT id, COALESCE(status,'available') AS st, COALESCE(reserved_by_job,'') AS rj FROM remnants WHERE batch=? AND rkey=?",
+                                (batch, rkey),
+                            ).fetchone()
+                            if ex and (ex['st'] != 'available' or ex['rj'] != ''):
+                                skipped_locked += 1
+                                continue
                             c.execute(
-                                '''INSERT OR REPLACE INTO remnants
+                                '''INSERT INTO remnants
                                    (batch, rkey, remnant_len, remnant_no, operator, created_at,
                                     material_code, material, d, wall_thk, heat_no, status, reserved_by_job, source_bin)
-                                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                   ON CONFLICT(batch, rkey) DO UPDATE SET
+                                    remnant_len=excluded.remnant_len, remnant_no=excluded.remnant_no,
+                                    operator=excluded.operator, created_at=excluded.created_at,
+                                    material_code=excluded.material_code, material=excluded.material,
+                                    d=excluded.d, wall_thk=excluded.wall_thk, heat_no=excluded.heat_no,
+                                    source_bin=excluded.source_bin''',
                                 (batch, rkey, float(bn['offcut_mm']), rno, who, app_mod.now(),
                                  g_mc, g_mat, g_d, g_wt, str(bn.get('heat_no') or ''),
                                  'available', '', str(bn.get('bin_id') or '')),
                             )
                             added += 1
+                # 按本任务当前预占记录幂等核减在库不定尺母料数量（重复点击不会二次扣减）
+                if _table_exists(c, 'aps_nesting_stock_reservations'):
+                    res_rows = c.execute(
+                        'SELECT stock_id, qty FROM aps_nesting_stock_reservations WHERE job_id=?',
+                        (jid,),
+                    ).fetchall()
+                    for sr in res_rows:
+                        sid, dq = int(sr[0]), int(sr[1] or 0)
+                        if dq > 0:
+                            c.execute(
+                                '''UPDATE aps_nesting_stock
+                                   SET qty = MAX(0, qty - ?),
+                                       status = CASE WHEN MAX(0, qty - ?) <= 0 THEN 'consumed' ELSE status END
+                                   WHERE id=?''',
+                                (dq, dq, sid),
+                            )
+                            consumed_stock += dq
+                    c.execute('DELETE FROM aps_nesting_stock_reservations WHERE job_id=?', (jid,))
                 c.commit()
-                return self.send_json({'ok': True, 'committed_count': added})
+                return self.send_json({
+                    'ok': True,
+                    'committed_count': added,
+                    'skipped_locked': skipped_locked,
+                    'consumed_parent_remnants': consumed_parents,
+                    'consumed_stock_bars': consumed_stock,
+                })
 
             # 10) 释放套料任务预占的余料与不定尺母料
             if p == '/api/nesting/release-reservations':
@@ -2150,11 +2445,20 @@ def install_routes(app_mod):
                                 'target_id': did, 'count': vals['count'], 'rate': vals['rate'],
                                 'dmin': vals['dmin'], 'dmax': vals['dmax'], 'changeover': vals['changeover'],
                             }
-        except Exception:
-            pass
+        except Exception as ex:
+            _LOG.warning('patched_apply_workshop_params failed for batch=%s ws=%s: %s', batch, ws_id, ex)
+            applied['_warning'] = str(ex)
         return eff_rules, eff_ws_spec, ws_obj, {'workshop': ws_id, 'overrides': applied}
 
     app_mod._apply_workshop_params = patched_apply_workshop_params
     app_mod.init_db = patched_init_db
     app_mod.Handler.api_get = patched_api_get
+    orig_body_json = app_mod.Handler.body_json
+    def patched_body_json(self):
+        cached = getattr(self, '_cached_body_json', None)
+        if cached is not None:
+            self._cached_body_json = None
+            return cached
+        return orig_body_json(self)
+    app_mod.Handler.body_json = patched_body_json
     app_mod.Handler.api_post = patched_api_post
