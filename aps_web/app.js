@@ -96,11 +96,19 @@ function devKey(d, f) { return d.id + '|' + f; }
    设备与产能分组由 DEVICES 动态生成，按设备分类排序；换模换型时间归入设备字段 */
 const PARAM_GROUPS = [
   {
-    id: 'device', title: '设备与产能', desc: '每台设备一行，随车间设备台账、开机台数与实测产能变动',
-    params: []   // 由 DEVICE_FIELDS 与 DEVICES 动态生成，见 allParams()
+    id: 'cutting_devices', title: '下料设备与工艺', cloudUnified: true,
+    desc: '单源维护每台下料设备的管径范围、切缝/修口/夹持/回库阈值与台数/DIN产能/换装时间'
   },
   {
-    id: 'shift', title: '班次与人员', desc: '随排班制度、加班政策与人员到岗变动',
+    id: 'surface_priority', title: '优先级与表面处理', cloudUnified: true,
+    desc: '3 级内表面处理 + 成品管（穿舱件）T1 优先级与防混套规则'
+  },
+  {
+    id: 'kitting_config', title: '配料定额与载具', cloudUnified: true,
+    desc: '单源管理配料口径分级、大/中/小管标准工时、实体铁托盘/料架/大管地面位台账与配料区班组'
+  },
+  {
+    id: 'shift', title: '班次与定员', desc: '随排班制度、加班政策与人员到岗变动',
     params: [
       { key: 'shift_hours', label: '每班时长', def: 8, unit: '小时', type: 'num', min: 1, max: 24 },
       { key: 'shift_overtime', label: '可加班时长', def: 3, unit: '小时', type: 'num', min: 0, max: 12 },
@@ -120,7 +128,7 @@ const PARAM_GROUPS = [
     ]
   },
   {
-    id: 'parse', title: '解析规则', desc: '随项目文件结构、图号编码与日期格式变动',
+    id: 'parse', title: '解析与求解', desc: '随项目文件结构、图号编码与求解收敛要求变动',
     params: [
       { key: 'sheet_cutting', label: '切割计划子表名', def: '切割计划', unit: '', type: 'text' },
       { key: 'sheet_tray', label: '托盘需求计划子表名', def: 'Sheet1', unit: '', type: 'text' },
@@ -128,15 +136,10 @@ const PARAM_GROUPS = [
       { key: 'data_row', label: '数据起始行', def: 4, unit: '行', type: 'int', min: 2, max: 50 },
       { key: 'tray_prefix_len', label: '托盘号取图号前几位', def: 4, unit: '位', type: 'int', min: 1, max: 20 },
       { key: 'spool_separator', label: '成品管段号分隔符', def: '-', unit: '', type: 'text' },
-      { key: 'spool_segment', label: '成品管段号取第几段前', def: 2, unit: '', type: 'int', min: 1, max: 10, note: '取第二个分隔符之前的字符' },
+      { key: 'spool_segment', label: '成品管段号取第几段前', def: 2, unit: '段', type: 'int', min: 1, max: 10, note: '取第二个分隔符之前的字符' },
       { key: 'nps_fraction', label: 'NPS 支持分数形式', def: true, unit: '', type: 'bool', note: 'NPS 3/4→0.75、NPS 1 1/2→1.5' },
       { key: 'excel_epoch', label: 'Excel 序列号基准', def: '1899-12-30', unit: '', type: 'text' },
-      { key: 'tray_rank', label: '托盘排名依据', def: '需求日期升序', unit: '', type: 'select', options: ['需求日期升序', '需求计划自带排名列', '按托盘号升序'] }
-    ]
-  },
-  {
-    id: 'solver', title: '求解器', desc: '随排产规模与收敛要求变动',
-    params: [
+      { key: 'tray_rank', label: '托盘排名依据', def: '需求日期升序', unit: '', type: 'select', options: ['需求日期升序', '需求计划自带排名列', '按托盘号升序'] },
       { key: 'ga_generations', label: '遗传算法最大代数', def: 200, unit: '代', type: 'int', min: 10, max: 5000 },
       { key: 'ga_patience', label: '连续无改进停止代数', def: 25, unit: '代', type: 'int', min: 1, max: 500 },
       { key: 'ga_population', label: '种群规模', def: 100, unit: '', type: 'int', min: 10, max: 2000 },
@@ -153,11 +156,11 @@ function allParams() {
     def: d.vals[f.key] !== undefined ? d.vals[f.key] : f.def,
     unit: f.unit, type: f.type, min: f.min, max: f.max, options: f.options
   })));
-  PARAM_GROUPS.filter(g => g.id !== 'device').forEach(g => g.params.forEach(p => out.push(Object.assign({ cat: '', dev: '' }, p))));
+  PARAM_GROUPS.filter(g => g.id !== 'device').forEach(g => (g.params || []).forEach(p => out.push(Object.assign({ cat: '', dev: '' }, p))));
   return out;
 }
 function paramsOfGroup(gid) {
-  if (gid !== 'device') return (PARAM_GROUPS.find(g => g.id === gid) || { params: [] }).params;
+  if (gid !== 'device') return ((PARAM_GROUPS.find(g => g.id === gid) || {}).params) || [];
   return allParams().filter(p => p.cat);
 }
 
@@ -301,7 +304,10 @@ function renderTopWs() {
   const sel = $('#topWsSelect');
   if (sel) { sel.innerHTML = WORKSHOPS.map(w => `<option value="${esc(w.id)}" ${w.id === state.activeWorkshop ? 'selected' : ''}>${esc(w.name)}</option>`).join(''); }
   else return;
-  sel.addEventListener('change', e => switchWorkshop(e.target.value));
+  if (!sel.dataset.bound) {
+    sel.dataset.bound = '1';
+    sel.addEventListener('change', e => switchWorkshop(e.target.value));
+  }
 }
 function switchWorkshop(id) {
   state.activeWorkshop = id;
@@ -310,6 +316,7 @@ function switchWorkshop(id) {
   state.reportDevice = ''; state.reportKeyword = '';
   addParamEvent('切换车间：' + workshopName());
   renderAll();
+  try { window.dispatchEvent(new CustomEvent('aps:workshop-changed', { detail: { workshop: id } })); } catch (_) {}
   toast('已切换到 ' + workshopName() + (hasData() ? '' : '（暂无排产数据）'));
 }
 function renderAll() {
@@ -479,17 +486,37 @@ function renderCloudBar() {
 }
 
 /* ---------- 导航 ---------- */
-const VIEW_TITLES = { dashboard: '看板', import: '原始表导入', output: '交付表输出', report: '工人报工', history: '历史记录', pipeline: '工序管道' };
-function switchView(v) {
+const VIEW_TITLES = { dashboard: '排程看板', import: '参数中心', nesting: '套料排产与配料', report: '现场报工', output: '套料排产与配料', history: '运行与事件流水', pipeline: '工序管道' };
+function switchView(v, subTab) {
+  if (v === 'output') {
+    v = 'nesting';
+    subTab = subTab || 'result';
+  }
   document.querySelectorAll('.tree-l2[data-owner="cutting"] .nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === v));
-  document.querySelectorAll('.view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
+  document.querySelectorAll('#app-cutting > .main > .view').forEach(s => s.classList.toggle('active', s.id === 'view-' + v));
   $('#viewTitle').textContent = VIEW_TITLES[v] || v;
-  $('#crumb').textContent = '工作台 / ' + (VIEW_TITLES[v] || v);
-  $('#chipStage').textContent = '工序：切割下料 · ' + workshopName();
-  if (v === 'report') renderReport();
+  $('#crumb').textContent = '下料与配料 / ' + (VIEW_TITLES[v] || v);
+  $('#chipStage').textContent = '工序：下料与配料 · ' + workshopName();
+  if (v === 'report') {
+    renderReport();
+    if (window.NESTING_STUDIO && typeof window.NESTING_STUDIO.renderReportKitting === 'function') {
+      window.NESTING_STUDIO.renderReportKitting();
+    }
+  }
   if (v === 'history') renderHistory();
-  if (v === 'dashboard') renderDashboard();
-  if (v === 'import') renderParamForm();
+  if (v === 'dashboard') {
+    renderDashboard();
+    if (window.NESTING_STUDIO && typeof window.NESTING_STUDIO.renderDashboardKitting === 'function') {
+      window.NESTING_STUDIO.renderDashboardKitting();
+    }
+  }
+  if (v === 'import') {
+    if (subTab && PARAM_GROUPS.some(g => g.id === subTab)) state.activeParamGroup = subTab;
+    renderParamForm();
+  }
+  if (v === 'nesting' && window.NESTING_STUDIO && typeof window.NESTING_STUDIO.open === 'function') {
+    window.NESTING_STUDIO.open(subTab || '');
+  }
 }
 
 /* ---------- 看板 ---------- */
@@ -512,7 +539,7 @@ function renderDashboard() {
     $('#kpis').innerHTML = isEmptyBatch
       ? `<div class="ws-empty"><div class="ws-empty-icon">◌</div>
       <div class="ws-empty-title">批次 ${esc(CLOUD.batch || '')} · 尚未执行排程</div>
-      <div class="ws-empty-desc">请在「原始表导入」上传套料清单与托盘需求计划，然后在「交付表输出」依次执行列准备 → DIN 核算 → APS 排程，看板与工人报工将自动展示实时结果。</div></div>`
+      <div class="ws-empty-desc">请前往「套料排产与配料」导入下料段与母料并一键执行套料与四阶段排程，看板、派工单与现场报工将自动同步实时结果。<div style="margin-top:10px"><button class="btn btn-primary" type="button" onclick="switchView(\'nesting\')">前往「套料排产与配料」→</button></div></div></div>`
       : `<div class="ws-empty"><div class="ws-empty-icon">◌</div>
       <div class="ws-empty-title">${esc(workshopName())} 暂无排产数据</div>
       <div class="ws-empty-desc">该车间为独立作用域，尚未导入原始表或执行 APS 排程；当前不会展示碳钢管车间的数据。</div></div>`;
@@ -620,27 +647,27 @@ function renderParamForm() {
   renderParamTabs(); renderWorkshopBar();
   const edit = state.paramEdit, saved = load(wsParamsKey(), {});
   const gid = state.activeParamGroup;
-  let html = '';
-  if (gid === 'device') {
-    const ds = DEVICES.filter(d => d.ws === state.activeWorkshop);
-    const head = DEVICE_FIELDS.map(f => `<th>${esc(f.label)}${f.unit ? `<span class="dt-unit">${esc(f.unit)}</span>` : ''}</th>`).join('');
-    if (!ds.length) html = '<div class="empty">该车间暂无设备台账，点击「修改参数」后可新增设备；当前也无排产数据。</div>';
-    else html = `<div class="dev-table-wrap"><table class="dev-table">
-      <thead><tr><th class="dt-name">设备</th>${head}</tr></thead>
-      <tbody>${ds.map(d => {
-        const cells = DEVICE_FIELDS.map(f => {
-          const p = allParams().find(x => x.key === devKey(d, f.key));
-          if (!p) return '<td></td>';
-          const v = state.params[p.key], ch = Object.prototype.hasOwnProperty.call(saved, p.key) && saved[p.key] !== p.def;
-          return `<td class="${ch ? 'dt-changed' : ''}">${devCell(p, v, edit)}</td>`;
-        }).join('');
-        return `<tr><th class="dt-name"><b>${esc(d.name)}</b></th>${cells}</tr>`;
-      }).join('')}</tbody></table></div>`;
-  } else {
-    const ps = paramsOfGroup(gid);
-    html = `<div class="param-form">${ps.map(p => paramItem(p, edit, saved)).join('')}</div>`;
+  const grp = PARAM_GROUPS.find(g => g.id === gid) || PARAM_GROUPS[0];
+  const editBarEl = $('#editBar');
+  const sumEl = $('#paramSummary');
+  const wsBarEl = $('#workshopBar');
+  if (grp && grp.cloudUnified) {
+    if (editBarEl) editBarEl.style.display = 'none';
+    if (sumEl) sumEl.style.display = 'none';
+    if (wsBarEl) wsBarEl.style.display = gid === 'cutting_devices' ? '' : 'none';
+    const host = $('#paramForm');
+    if (window.NESTING_STUDIO && typeof window.NESTING_STUDIO.renderUnifiedParamTab === 'function') {
+      window.NESTING_STUDIO.renderUnifiedParamTab(gid, host);
+    } else if (host) {
+      host.innerHTML = '<div class="empty">正在加载统一参数模块…</div>';
+    }
+    return;
   }
-  $('#paramForm').innerHTML = html;
+  if (editBarEl) editBarEl.style.display = '';
+  if (sumEl) sumEl.style.display = '';
+  if (wsBarEl) wsBarEl.style.display = '';
+  const ps = paramsOfGroup(gid);
+  $('#paramForm').innerHTML = `<div class="param-form">${ps.map(p => paramItem(p, edit, saved)).join('')}</div>`;
   renderParamSummary();
   renderEditBar();
 }
@@ -760,6 +787,7 @@ function renderLockedRules() {
 
 /* ---------- 原始表导入 ---------- */
 function renderImport() {
+  if (!$('#importGrid')) return;
   $('#importGrid').innerHTML = IMPORT_SOURCES.map(s => `<div class="import-card">
     <h3>${esc(s.name)}</h3>
     <div class="ic-desc">${esc(s.desc)}</div>
@@ -797,6 +825,7 @@ function renderImport() {
   renderImportLog();
 }
 function renderImportLog() {
+  if (!$('#importLog')) return;
   $('#importLog').innerHTML = table(['时间', '原始表', '文件名', '大小', '状态'], state.imports.length
     ? state.imports.map(i => [esc(i.time), esc(i.source), esc(i.file), fmt(i.size / 1024, 1) + ' KB', tag('已登记', 'info')])
     : [['—', '尚未导入新文件', '当前展示为 F502 / J001 样本数据', '—', tag('样本', 'gray')]]);
@@ -1327,9 +1356,28 @@ function bindAdvanced() {
     if (b && !b.dataset.bound) { b.dataset.bound = '1'; b.addEventListener('click', fn); }
   };
   bind('#btnCalib', advCalibration);
-  bind('#btnNestOpt', advNestingOptimize);
+  bind('#btnNestOpt', () => switchView('nesting', 'result'));
   bind('#excBtnReschedule', advOpenReschedule);
+  bind('#btnShowHistoryView', () => switchView('history'));
+  bind('#dashGoKittingLink', () => switchView('nesting', 'kitting'));
 }
+
+window.APS_CUTTING_BRIDGE = {
+  getWorkshop: () => state.activeWorkshop,
+  getBatch: () => (typeof CLOUD !== 'undefined' && CLOUD.batch) || '',
+  getBatches: () => (typeof CLOUD !== 'undefined' && CLOUD.batches) || [],
+  cloudAvailable: () => typeof cloudAvailable === 'function' && cloudAvailable(),
+  syncBatch: (b) => {
+    if (typeof setCloudBatch === 'function' && b) setCloudBatch(b);
+    if (typeof syncCloudBatch === 'function') return syncCloudBatch(b || (CLOUD && CLOUD.batch));
+    return Promise.resolve();
+  },
+  switchView: (v, sub) => switchView(v, sub),
+  deliverablesOf: (b) => (typeof deliverablesOf === 'function' ? deliverablesOf(b || '') : Promise.resolve([])),
+  deliverablesZipUrl: (b) => (typeof deliverablesZipUrl === 'function' ? deliverablesZipUrl(b || (CLOUD && CLOUD.batch)) : ''),
+  runAllStages: (opts) => (typeof runAllStages === 'function' ? runAllStages(opts || {}) : Promise.reject(new Error('后端未连接'))),
+  runStage: (stg, opts) => (typeof runStage === 'function' ? runStage(stg, opts || {}) : Promise.reject(new Error('后端未连接'))),
+};
 
 /* ---------- 启动 ---------- */
 document.querySelectorAll('.tree-l2[data-owner="cutting"] .nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));

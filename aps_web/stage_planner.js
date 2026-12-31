@@ -98,7 +98,7 @@
         '<span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
         '<rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="4" width="7" height="7" rx="1.5"/>' +
         '<rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7"/><path d="M17.5 14v7"/></svg></span>' +
-        '<span>配料与组对计划</span>';
+        '<span>组对与后道计划</span>';
       a.addEventListener('click', e => {
         e.preventDefault();
         e.stopPropagation();
@@ -323,10 +323,7 @@
       return h;
     }
 
-    return (
-      renderMatrixSection('一、组对班组日负荷热力图（全车间总节拍器 · 到班组/工位组）', 'fitup', lm.matrix.fitup) +
-      renderMatrixSection('二、配料发料区日工时负荷（小时/天 · 按大/中/小管工时当量核算）', 'kitting', lm.matrix.kitting)
-    );
+    return renderMatrixSection('组对班组日负荷热力图（全车间总节拍器 · 到班组/工位组）', 'fitup', lm.matrix.fitup);
   }
 
   function renderItemsTab(ov, stage) {
@@ -486,9 +483,9 @@
 
     // 顶部控制栏
     html += '<div class="sp-header"><div class="sp-title-group">' +
-      '<div class="sp-title">配料与组对计划' +
+      '<div class="sp-title">组对与后道计划' +
       (run ? (' <span class="sp-badge ' + esc(run.status) + '">' + (run.status === 'published' ? '已发布' : '草稿') + ' #' + run.id + '</span>') : '') +
-      '</div><div class="sp-subtitle">前道三工序（下料→配料→组对）精排到班组日负荷；后道（焊接→NDT次日14:00→试压→放行交接）顺流推演与滞留预警</div></div>';
+      '</div><div class="sp-subtitle">组对班组日负荷精排 + 后道（焊接→NDT次日14:00→试压→放行交接）顺流推演与滞留预警（配料波次已单源迁至「下料与配料」）</div></div>';
 
     html += '<div class="sp-controls">';
     html += '<select id="spProjSel"><option value="all">全部项目</option>';
@@ -516,9 +513,9 @@
 
     // KPI 卡片
     html += '<div class="sp-kpis">' +
-      '<div class="sp-kpi" data-jump-tab="kitting"><div class="sp-kpi-lbl">配料载具与工时当量</div>' +
-      '<div class="sp-kpi-val">' + (summ.kitting_carriers || summ.kitting_pallets || 0) + ' <span style="font-size:13px;font-weight:500">载具</span></div>' +
-      '<div class="sp-kpi-sub">技术托盘 ' + (summ.kitting_tech_pallets || summ.kitting_pallets || 0) + ' · 大管地面位 ' + (summ.kitting_large_ground_slots || 0) + ' · ' + (summ.kitting_total_hours || 0) + 'h</div></div>' +
+      '<div class="sp-kpi" id="spJumpCuttingKit" title="配料波次已迁至下料与配料板块"><div class="sp-kpi-lbl">前道配料衔接（单源管理）</div>' +
+      '<div class="sp-kpi-val" style="font-size:16px">下料与配料 →</div>' +
+      '<div class="sp-kpi-sub">技术托盘 ' + (summ.kitting_tech_pallets || summ.kitting_pallets || 0) + ' · 载具 ' + (summ.kitting_carriers || summ.kitting_pallets || 0) + ' · 点击前往配料作业台</div></div>' +
 
       '<div class="sp-kpi ok" data-jump-tab="fitup"><div class="sp-kpi-lbl">组对排产（管段 / 总寸径）</div>' +
       '<div class="sp-kpi-val">' + (summ.fitup_spools || 0) + ' <span style="font-size:13px;font-weight:500">根</span></div>' +
@@ -545,13 +542,13 @@
     // 4 个 Tab
     html += '<div class="sp-tabs">' +
       '<button class="sp-tab' + (ST.tab === 'overview' ? ' active' : '') + '" data-sp-tab="overview">班组日负荷热力图</button>' +
-      '<button class="sp-tab' + (ST.tab === 'kitting' ? ' active' : '') + '" data-sp-tab="kitting">配料波次日计划</button>' +
+
       '<button class="sp-tab' + (ST.tab === 'fitup' ? ' active' : '') + '" data-sp-tab="fitup">组对班组日计划 & 后道推演</button>' +
       '<button class="sp-tab' + (ST.tab === 'stalls' ? ' active' : '') + '" data-sp-tab="stalls">后道在制滞留预警 (' + (stallSumm.total || 0) + ')</button>' +
       '</div>';
 
+    if (ST.tab === 'kitting') ST.tab = 'fitup';
     if (ST.tab === 'overview') html += renderOverviewTab(ov);
-    else if (ST.tab === 'kitting') html += renderItemsTab(ov, 'kitting');
     else if (ST.tab === 'fitup') html += renderItemsTab(ov, 'fitup');
     else html += renderStallsTab();
 
@@ -575,6 +572,11 @@
     if (btnPub) btnPub.onclick = handlePublish;
     const btnExp = $('spBtnExp');
     if (btnExp) btnExp.onclick = handleExport;
+    const jmpKit = $('spJumpCuttingKit');
+    if (jmpKit) jmpKit.onclick = () => {
+      if (window.EXC && typeof window.EXC.switchPage === 'function') window.EXC.switchPage('cutting');
+      if (typeof window.switchView === 'function') window.switchView('nesting', 'kitting');
+    };
 
     root.querySelectorAll('[data-sp-tab]').forEach(btn => {
       btn.onclick = () => {
