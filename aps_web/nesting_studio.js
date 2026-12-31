@@ -26,6 +26,7 @@
     solving: false,
     scheduling: false,
     editingDevCode: '',
+    isolateOversize: true,
   };
 
   function $(id) { return document.getElementById(id); }
@@ -69,6 +70,7 @@
       if (!r.ok || j.ok === false) {
         const err = new Error(j.error || ('请求失败 (' + r.status + ')'));
         err.status = r.status;
+        err.data = j;
         throw err;
       }
       return j;
@@ -395,6 +397,8 @@
     ST.solving = true;
     render();
     try {
+      const isolate_oversize = $('nsIsolateOvChk') ? !!$('nsIsolateOvChk').checked : !!ST.isolateOversize;
+      ST.isolateOversize = isolate_oversize;
       const r = await apiFetch('/api/nesting/solve', {
         job_id: ST.activeJobId,
         project_no,
@@ -402,6 +406,7 @@
         device_code,
         fallback_lengths,
         use_remnants,
+        isolate_oversize,
       });
       if (r.enrichment) ST.enrichment = r.enrichment;
       await loadJobDetail(ST.activeJobId);
@@ -437,7 +442,7 @@
     }
   }
 
-  async function runSolveAndSchedule() {
+  async function runSolveAndSchedule(overrideBatch) {
     if (!ST.activeJobId) {
       toast('请先新建任务并导入下料段明细', true);
       return;
@@ -447,11 +452,15 @@
     const device_code = devSel === 'auto' ? '' : devSel;
     const fallback_lengths = $('nsFallbackInp') ? $('nsFallbackInp').value : '6000,12000';
     const use_remnants = $('nsUseRemChk') ? ($('nsUseRemChk').checked ? 1 : 0) : 1;
+    const isolate_oversize = $('nsIsolateOvChk') ? !!$('nsIsolateOvChk').checked : !!ST.isolateOversize;
+    ST.isolateOversize = isolate_oversize;
     const project_no = $('nsProjSel') ? $('nsProjSel').value : ((ST.job && ST.job.project_no) || '');
-    const batch = ($('nsPushBatchSel') && $('nsPushBatchSel').value) ||
+    const batch = (typeof overrideBatch === 'string' && overrideBatch) ? overrideBatch : (
+      ($('nsPushBatchSel') && $('nsPushBatchSel').value) ||
       (ST.job && ST.job.batch) ||
       (window.CLOUD && window.CLOUD.batch) ||
-      ST.activeJobId;
+      ST.activeJobId
+    );
 
     ST.scheduling = true;
     render();
@@ -464,6 +473,7 @@
         device_code,
         fallback_lengths,
         use_remnants,
+        isolate_oversize,
       });
       if (r.enrichment) ST.enrichment = r.enrichment;
       await loadJobDetail(ST.activeJobId);
@@ -471,6 +481,13 @@
       const util = r.summary ? r.summary.overall_utilization_pct : 0;
       toast(`一键套料与四阶段排程完成（批次 ${r.batch} · 利用率 ${util}%），可直接前往「交付表输出」查看派工单`);
     } catch (e) {
+      if (e.status === 409 && e.data && e.data.suggested_batch) {
+        const sugg = e.data.suggested_batch;
+        if (window.confirm(e.message + '\n\n是否立即改用新修订批次「' + sugg + '」执行套料并排程？')) {
+          ST.scheduling = false;
+          return runSolveAndSchedule(sugg);
+        }
+      }
       toast(e.message, true);
     } finally {
       ST.scheduling = false;
@@ -500,13 +517,33 @@
     }
   }
 
-  async function pushToBatch() {
+  async function pushToBatch(overrideBatch) {
     if (!ST.activeJobId) return;
-    const batch = ($('nsPushBatchSel') && $('nsPushBatchSel').value) ||
-      (window.CLOUD && window.CLOUD.batch) || 'F502-J001';
+    const batch = (typeof overrideBatch === 'string' && overrideBatch) ? overrideBatch : (
+      ($('nsPushBatchSel') && $('nsPushBatchSel').value) ||
+      (window.CLOUD && window.CLOUD.batch) || 'F502-J001'
+    );
     try {
       const r = await apiFetch('/api/nesting/push-to-batch', { job_id: ST.activeJobId, batch });
       toast('已推送「' + r.filename + '」至批次 ' + r.batch + '，可直接去下料看板/交付表输出运行四阶段排程');
+    } catch (e) {
+      if (e.status === 409 && e.data && e.data.suggested_batch) {
+        const sugg = e.data.suggested_batch;
+        if (window.confirm(e.message + '\n\n是否立即推送至新修订批次「' + sugg + '」？')) {
+          return pushToBatch(sugg);
+        }
+      }
+      toast(e.message, true);
+    }
+  }
+
+  async function releaseReservations() {
+    if (!ST.activeJobId) return;
+    if (!window.confirm('确定释放当前任务预占的车间余料与在库不定尺母料吗？（已核销消耗的余料不会受影响）')) return;
+    try {
+      await apiFetch('/api/nesting/release-reservations', { job_id: ST.activeJobId });
+      await loadAll();
+      toast('已释放当前任务的库存预占');
     } catch (e) {
       toast(e.message, true);
     }
@@ -514,10 +551,14 @@
 
   async function commitRemnants() {
     if (!ST.activeJobId) return;
-    const batch = (window.CLOUD && window.CLOUD.batch) || ST.activeJobId;
+    const batch = (ST.job && ST.job.batch) || (window.CLOUD && window.CLOUD.batch) || ST.activeJobId;
     try {
       const r = await apiFetch('/api/nesting/commit-remnants', { job_id: ST.activeJobId, batch });
-      toast('已将 ' + r.committed_count + ' 根可复用余料回库至车间余料库');
+      let msg = '已回库 ' + (r.committed_count || 0) + ' 根可复用余料';
+      if (r.consumed_parent_remnants) msg += '，核销父余料 ' + r.consumed_parent_remnants + ' 根';
+      if (r.consumed_stock_bars) msg += '，核减不定尺库存 ' + r.consumed_stock_bars + ' 根';
+      if (r.skipped_locked) msg += '（跳过 ' + r.skipped_locked + ' 根已被其他任务占用的余料）';
+      toast(msg);
       await loadAll();
     } catch (e) {
       toast(e.message, true);
@@ -607,6 +648,9 @@
           <input class="ns-input ns-input-md" id="nsFallbackInp" value="${esc(fbStr)}" title="当不定尺库存不足时，允许补领的候选定尺(mm)，逗号分隔" placeholder="补料定尺如 6000,12000">
           <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
             <input type="checkbox" id="nsUseRemChk" ${useRem ? 'checked' : ''}> 余料(${ST.workshopRemnantCount})
+          </label>
+          <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer" title="勾选后超长下料段将被自动隔离并给出拆分/增配定尺建议，不阻断其余管段套料">
+            <input type="checkbox" id="nsIsolateOvChk" ${ST.isolateOversize ? 'checked' : ''}> 隔离超长件
           </label>
           ${canEdit() ? `<button class="btn" id="nsBtnSolve" type="button" ${ST.solving || ST.scheduling ? 'disabled' : ''}>${ST.solving ? '套料中…' : '⚡ 仅套料求解'}</button>` : ''}
           ${canEdit() ? `<button class="btn primary" id="nsBtnSolveSched" type="button" ${ST.solving || ST.scheduling ? 'disabled' : ''}>${ST.scheduling ? '排程执行中…' : '🚀 一键套料并生成下料排程'}</button>` : ''}
@@ -890,7 +934,8 @@
           ${canEdit() ? `
             <select class="ns-select" id="nsPushBatchSel" style="min-width:140px">${batchOpts}</select>
             <button class="btn" id="nsBtnPushBatch" type="button">🚀 一键推送至下料批次</button>
-            <button class="btn" id="nsBtnCommitRem" type="button">♻ 可复用余料回库</button>
+            <button class="btn" id="nsBtnCommitRem" type="button">♻ 完工回库与核销</button>
+            <button class="btn" id="nsBtnReleaseInv" type="button" title="释放当前任务预占的余料与不定尺母料">🔓 释放库存占用</button>
           ` : ''}
         </div>
         <div style="font-size:12px;color:var(--muted)">导出文件严格对齐切割计划 A–N 列，可直接进入四阶段排程</div>
@@ -1040,7 +1085,7 @@
     const btnSolve = $('nsBtnSolve');
     if (btnSolve) btnSolve.onclick = runSolve;
     const btnSolveSched = $('nsBtnSolveSched');
-    if (btnSolveSched) btnSolveSched.onclick = runSolveAndSchedule;
+    if (btnSolveSched) btnSolveSched.onclick = () => runSolveAndSchedule();
     const btnEnrich = $('nsBtnEnrich');
     if (btnEnrich) btnEnrich.onclick = enrichJob;
     const btnSaveSurf = $('nsBtnSaveSurf');
@@ -1071,9 +1116,11 @@
     });
 
     const btnPush = $('nsBtnPushBatch');
-    if (btnPush) btnPush.onclick = pushToBatch;
+    if (btnPush) btnPush.onclick = () => pushToBatch();
     const btnRem = $('nsBtnCommitRem');
     if (btnRem) btnRem.onclick = commitRemnants;
+    const btnRel = $('nsBtnReleaseInv');
+    if (btnRel) btnRel.onclick = releaseReservations;
 
     const btnSaveDev = $('nsBtnSaveDev');
     if (btnSaveDev) btnSaveDev.onclick = saveDevice;
