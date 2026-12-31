@@ -15,6 +15,7 @@ from urllib.parse import urlparse, parse_qs
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from .material_class import build_pipe_class_baselines, check_material_class_conflict
 
 STAGE_ORDER = (
     ('not_started', '未开始', 0),
@@ -41,7 +42,7 @@ DEFAULT_TEAM_RULES = {
 
 ANOMALY_DEFS = (
     ('TECH_WEIGHT_ZERO', 'tech', '管段重量为零或缺失', 'P0', '技术部'),
-    ('TECH_MAT_CLASS_CONFLICT', 'tech', '材质与管道等级冲突', 'P0', '技术部'),
+    ('TECH_MAT_CLASS_CONFLICT', 'tech', '材质与管道等级冲突', 'P1', '技术部'),
     ('TECH_NDT_RULE_CONFLICT', 'tech', '高级别管道NDT比例缺失', 'P0', '技术部'),
     ('TECH_STAGE_PLACEHOLDER', 'tech', '作业阶段为占位符/缺失', 'P1', '技术部'),
     ('TECH_SURFACE_ROUTE_MISSING', 'tech', '需表面处理管段工艺路线缺失', 'P1', '技术部'),
@@ -664,7 +665,7 @@ def parse_spools_xlsx(data, team_rule=None):
     }
 
 
-def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, wip_overdue_days=14, import_today=None):
+def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, wip_overdue_days=14, import_today=None, mat_class_baselines=None, pipe_class_map=None, severity_out=None):
     if rec.get('is_excluded'):
         return []
     hits = []
@@ -692,8 +693,13 @@ def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, 
     high_grade = _is_high_pipe_grade(pgrade)
     if wt <= 0:
         hits.append(('TECH_WEIGHT_ZERO', f'DN{int(dn)} 长度{length:.0f}mm 但重量={wt}kg'))
-    if (mat == 'SS' and pclass.startswith('PSS2')) or (mat == 'C.S' and pclass.startswith('PSS')):
-        hits.append(('TECH_MAT_CLASS_CONFLICT', f'材质={mat} 但管道等级={pclass}'))
+    mc_map = pipe_class_map if isinstance(pipe_class_map, dict) else (team_rule.get('pipe_class_map') if isinstance(team_rule, dict) else None)
+    mc_hit = check_material_class_conflict(rec, baselines=mat_class_baselines, project_pipe_class_map=mc_map)
+    if mc_hit:
+        mc_sev, mc_detail = mc_hit
+        hits.append(('TECH_MAT_CLASS_CONFLICT', mc_detail))
+        if isinstance(severity_out, dict):
+            severity_out['TECH_MAT_CLASS_CONFLICT'] = mc_sev
     if high_grade and (rt + ut + mt + pt) <= 0:
         hits.append(('TECH_NDT_RULE_CONFLICT', f'{pgrade} 级管道 RT/UT/MT/PT 全为 0%'))
     if (not wstage) or ('填入' in wstage):
@@ -990,6 +996,9 @@ ON CONFLICT(project_no, spool_no) DO UPDATE SET {update_clause}
 
     upsert_params = []
     detected_anomalies = {}
+    detected_severities = {}
+    mat_class_baselines = build_pipe_class_baselines(recs)
+    pipe_class_map = cfg.get('pipe_class_map') or (team_rule.get('pipe_class_map') if isinstance(team_rule, dict) else None)
 
     for r in recs:
         sp = r['spool_no']
@@ -997,13 +1006,17 @@ ON CONFLICT(project_no, spool_no) DO UPDATE SET {update_clause}
             excluded_cnt += 1
         else:
             effective_cnt += 1
+            sev_map = {}
             hits = detect_spool_anomalies(
                 r, ref_date=ref_date, team_rule=team_rule,
                 wip_warn_days=cfg['wip_warn_days'], wip_overdue_days=cfg['wip_overdue_days'],
-                import_today=imp_today,
+                import_today=imp_today, mat_class_baselines=mat_class_baselines,
+                pipe_class_map=pipe_class_map, severity_out=sev_map,
             )
             for code, detail in hits:
                 detected_anomalies[(sp, code)] = (r, detail)
+                if code in sev_map:
+                    detected_severities[(sp, code)] = sev_map[code]
 
         old = existing.get(sp)
         if not old:
@@ -1074,17 +1087,18 @@ ON CONFLICT(project_no, spool_no) DO UPDATE SET {update_clause}
     anom_updates = []
     for (sp, code), (r, detail) in detected_anomalies.items():
         meta_a = ANOMALY_META[code]
+        sev_a = detected_severities.get((sp, code), meta_a['severity'])
         old_a = existing_anom.get((sp, code))
         if not old_a:
             anom_inserts.append((
-                project_no, sp, code, meta_a['category'], meta_a['name'], meta_a['severity'], meta_a['dept'],
+                project_no, sp, code, meta_a['category'], meta_a['name'], sev_a, meta_a['dept'],
                 detail, r['area1'], _short_block(r['block_no']), r['fab_pallet'], r['assigned_team'],
                 'open', batch_id, batch_id, 1, ts,
             ))
         else:
             new_status = 'open' if old_a['status'] in ('closed', 'auto_closed') else old_a['status']
             anom_updates.append((
-                meta_a['category'], meta_a['name'], meta_a['severity'], meta_a['dept'],
+                meta_a['category'], meta_a['name'], sev_a, meta_a['dept'],
                 detail, r['area1'], _short_block(r['block_no']), r['fab_pallet'], r['assigned_team'],
                 new_status, batch_id, 1, ts, old_a['id'],
             ))
@@ -1460,7 +1474,7 @@ FROM project_spools WHERE {' AND '.join(where)}
             'key': 'issued', 'label': '发图', 'group': 'prep',
             'cnt': eff_cnt, 'cnt_pct': 100.0 if eff_cnt else 0.0,
             'wt_t': round(total_wt / 1000.0, 2), 'wt_pct': 100.0 if total_wt else 0.0,
-            'filled': bool(eff_cnt > 0), 'wip_cnt': 0, 'median_dwell': 0,
+            'filled': bool(eff_cnt > 0), 'wip_cnt': 0, 'wip_wt_t': 0.0, 'median_dwell': 0,
             'overdue_7d': 0, 'overdue_14d': 0, 'is_bottleneck': False,
         },
         {
@@ -1469,7 +1483,7 @@ FROM project_spools WHERE {' AND '.join(where)}
             'cnt_pct': round(funnel['mat_ready']['cnt'] * 100.0 / eff_cnt, 1) if eff_cnt else 0.0,
             'wt_t': round(funnel['mat_ready']['wt'] / 1000.0, 2),
             'wt_pct': round(funnel['mat_ready']['wt'] * 100.0 / total_wt, 1) if total_wt else 0.0,
-            'filled': bool(funnel['mat_ready']['cnt'] > 0), 'wip_cnt': 0, 'median_dwell': 0,
+            'filled': bool(funnel['mat_ready']['cnt'] > 0), 'wip_cnt': 0, 'wip_wt_t': 0.0, 'median_dwell': 0,
             'overdue_7d': 0, 'overdue_14d': 0, 'is_bottleneck': False,
         },
         {
@@ -1478,7 +1492,7 @@ FROM project_spools WHERE {' AND '.join(where)}
             'cnt_pct': round(funnel['open']['cnt'] * 100.0 / eff_cnt, 1) if eff_cnt else 0.0,
             'wt_t': round(funnel['open']['wt'] / 1000.0, 2),
             'wt_pct': round(funnel['open']['wt'] * 100.0 / total_wt, 1) if total_wt else 0.0,
-            'filled': bool(funnel['open']['cnt'] > 0), 'wip_cnt': 0, 'median_dwell': 0,
+            'filled': bool(funnel['open']['cnt'] > 0), 'wip_cnt': 0, 'wip_wt_t': 0.0, 'median_dwell': 0,
             'overdue_7d': 0, 'overdue_14d': 0, 'is_bottleneck': False,
         },
     ]
@@ -1488,7 +1502,7 @@ FROM project_spools WHERE {' AND '.join(where)}
             'key': f['key'], 'label': f['label'], 'group': grp,
             'cnt': f['cum_cnt'], 'cnt_pct': f['cum_pct'],
             'wt_t': f['cum_wt_t'], 'wt_pct': f['cum_wt_pct'],
-            'filled': True, 'wip_cnt': f['wip_cnt'], 'median_dwell': f['median_dwell'],
+            'filled': True, 'wip_cnt': f['wip_cnt'], 'wip_wt_t': f['wip_wt_t'], 'median_dwell': f['median_dwell'],
             'overdue_7d': f['overdue_7d'], 'overdue_14d': f['overdue_14d'],
             'is_bottleneck': f['is_bottleneck'],
         })
@@ -1889,9 +1903,13 @@ GROUP BY anomaly_code, category, status
         "SELECT COUNT(*) FROM project_anomalies WHERE project_no=? AND status='auto_closed'", (project_no,)
     ).fetchone()[0]
 
+    rule_hints = {
+        'TECH_MAT_CLASS_CONFLICT': '两级规则：项目显式映射硬冲突(P0)；同等级N≥5且主导材质族≥90%的离群管段(P1)',
+    }
     dictionary = [{
         'code': acode, 'category': acat, 'category_label': CATEGORY_LABELS[acat],
         'name': aname, 'severity': asev, 'dept': adept,
+        'rule_hint': rule_hints.get(acode, ''),
         'total': code_counts[acode]['total'], 'open': code_counts[acode]['open'],
         'forwarded': code_counts[acode]['forwarded'], 'ignored': code_counts[acode]['ignored'],
     } for acode, acat, aname, asev, adept in ANOMALY_DEFS]
