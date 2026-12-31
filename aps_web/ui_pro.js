@@ -412,7 +412,6 @@ window.UI_PRO = (function () {
     { id: 'planBtnComplete', perm: 'plan_edit', keepDisabled: true },
     { id: 'planBtnDel', perm: 'plan_delete', keepDisabled: true },
     { id: 'planBtnWeeklyDelSel', perm: 'plan_delete', keepDisabled: true },
-    { id: 'planBtnWeeklyDelFiltered', perm: 'plan_delete', keepDisabled: true },
     // 下料作业
     { id: 'btnNewBatch', perm: 'cut_params' },
     { id: 'btnArchiveBatch', perm: 'cut_params', keepHidden: true },

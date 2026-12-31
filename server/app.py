@@ -63,8 +63,10 @@ def _safe_batch(raw):
 
 
 def _safe_int_ids(raw, limit=1000):
-    if not isinstance(raw, list) or not raw or len(raw) > limit:
-        raise ValueError('记录 ID 列表无效')
+    if not isinstance(raw, list) or not raw:
+        raise ValueError('请至少选择一条记录')
+    if len(raw) > limit:
+        raise ValueError('单次最多处理 %d 条记录，当前共 %d 条，请缩小筛选范围后分批操作' % (limit, len(raw)))
     out = []
     for x in raw:
         if isinstance(x, bool) or not isinstance(x, (int, str)) or not str(x).isdigit():
@@ -2002,7 +2004,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_xlsx(exc.build_report_xlsx(b.get('report') or {}), '计划导入报错详表.xlsx')
         if p == '/api/plan/delete':
             try:
-                ids = _safe_int_ids(b.get('ids', []))
+                ids = _safe_int_ids(b.get('ids', []), limit=10000)
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
             deny = self.owner_guard(user, self.plan_owners(c, ids), 'plan')
@@ -2021,16 +2023,22 @@ class Handler(BaseHTTPRequestHandler):
             if not has_ids and not has_filters:
                 return self.send_json({'ok': False, 'error': '缺少删除条件（ids 或 filters）'}, 400)
             try:
-                ids_arg = _safe_int_ids(b.get('ids')) if has_ids else None
+                ids_arg = _safe_int_ids(b.get('ids'), limit=10000) if has_ids else None
+                exp_cnt = b.get('expected_count') if 'expected_count' in b else None
                 res = plan.delete_weekly_items(
                     c,
                     ids=ids_arg,
                     filters=b.get('filters') if not has_ids else None,
                     actor=user,
                     who=who,
+                    expected_count=exp_cnt,
                 )
+            except plan.WeeklyDeleteBlockedError as e:
+                return self.send_json({'ok': False, 'errs': [str(e)], 'error': str(e), 'details': e.details}, 403)
             except PermissionError as e:
                 return self.send_json({'ok': False, 'errs': [str(e)], 'error': str(e)}, 403)
+            except plan.WeeklyDeleteConflictError as e:
+                return self.send_json({'ok': False, 'error': str(e)}, 409)
             except ValueError as e:
                 return self.send_json({'ok': False, 'error': str(e)}, 400)
             return self.send_json({'ok': True, **res})
