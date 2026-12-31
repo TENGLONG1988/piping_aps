@@ -281,5 +281,44 @@ class TestNestingPreprodHardening(unittest.TestCase):
                 os.environ['APS_ADMIN_PASSWORD'] = orig_admin_pw
 
 
+    def test_08_finished_pipe_penetration_tier1_priority(self):
+        """管段类型为成品管（穿舱件）的管段，即使无内表面处理，在同分段/同托盘内也必须归为 T1 优先级。"""
+        from server import schedule_config as sc
+        t_pen, _, kw_pen = sc.classify_surface_tier('', spool_type='成品管（穿舱件）')
+        self.assertEqual(t_pen, 1)
+        self.assertIn('管段类型:', kw_pen)
+        t_norm, _, _ = sc.classify_surface_tier('', spool_type='常规预制管')
+        self.assertEqual(t_norm, 3)
+
+        c = sqlite3.connect(':memory:')
+        c.row_factory = sqlite3.Row
+        ns.init_nesting_db(c)
+        c.execute('''CREATE TABLE project_spools (
+            project_no TEXT, spool_no TEXT, fab_pallet TEXT, block_no TEXT,
+            in_surface TEXT, spool_type TEXT, is_active INTEGER DEFAULT 1, is_excluded INTEGER DEFAULT 0
+        )''')
+        c.execute('''CREATE TABLE project_demand_plans (
+            project_no TEXT, fab_pallet TEXT, block_no TEXT, install_req_date TEXT, cut_start TEXT
+        )''')
+        c.execute("INSERT INTO project_spools VALUES ('P502','SP-PEN-01','PAL-A','BLK-1','','成品管（穿舱件）',1,0)")
+        c.execute("INSERT INTO project_spools VALUES ('P502','SP-ZN-02','PAL-A','BLK-1','热镀锌','常规预制管',1,0)")
+        c.execute("INSERT INTO project_spools VALUES ('P502','SP-STD-03','PAL-A','BLK-1','','常规预制管',1,0)")
+        c.execute("INSERT INTO project_demand_plans VALUES ('P502','PAL-A','BLK-1','2026-08-01','2026-07-20')")
+        c.execute("INSERT INTO aps_nesting_jobs (id, name, project_no) VALUES ('J-PEN', 'pen-test', 'P502')")
+        c.execute("INSERT INTO aps_nesting_segments (job_id, drawing_no, spool_no, material, nps_raw, d, len_mm, qty, bevel_code, tray) VALUES ('J-PEN','SP-PEN-01-P1','SP-PEN-01','A106B','NPS 6',6.0,1500,1,'BE-BE','PAL-A')")
+        c.execute("INSERT INTO aps_nesting_segments (job_id, drawing_no, spool_no, material, nps_raw, d, len_mm, qty, bevel_code, tray) VALUES ('J-PEN','SP-ZN-02-P1','SP-ZN-02','A106B','NPS 6',6.0,1500,1,'BE-BE','PAL-A')")
+        c.execute("INSERT INTO aps_nesting_segments (job_id, drawing_no, spool_no, material, nps_raw, d, len_mm, qty, bevel_code, tray) VALUES ('J-PEN','SP-STD-03-P1','SP-STD-03','A106B','NPS 6',6.0,1500,1,'BE-BE','PAL-A')")
+        c.commit()
+
+        info = ns.enrich_job_segments(c, 'J-PEN', project_no='P502')
+        self.assertTrue(info['ok'])
+        self.assertEqual(info['tier_counts'], {'T1': 1, 'T2': 1, 'T3': 1})
+        rows = {r['drawing_no']: dict(r) for r in c.execute("SELECT * FROM aps_nesting_segments WHERE job_id='J-PEN'").fetchall()}
+        self.assertEqual(rows['SP-PEN-01-P1']['surface_tier'], 1)
+        self.assertEqual(rows['SP-PEN-01-P1']['spool_type'], '成品管（穿舱件）')
+        self.assertEqual(rows['SP-ZN-02-P1']['surface_tier'], 2)
+        self.assertEqual(rows['SP-STD-03-P1']['surface_tier'], 3)
+        c.close()
+
 if __name__ == '__main__':
     unittest.main()

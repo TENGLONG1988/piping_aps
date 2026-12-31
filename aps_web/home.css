@@ -706,8 +706,9 @@ div.dm-wrap,
   #app-energy.active #energy-view-ledger.active {
     flex: 1 1 auto;
     min-height: 0;
-    overflow: hidden;
-    padding-bottom: 16px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-bottom: 10px;
     display: flex;
     flex-direction: column;
   }
@@ -806,7 +807,7 @@ div.dm-wrap,
     overflow: auto !important;
   }
 
-  /* 紧凑顶部留白：为全部 6 个明细表工作页回收垂直可视空间（保留全部控件与列） */
+  /* 紧凑顶部留白：为全部明细表工作页回收垂直可视空间（隐藏冗余面包屑行，零遮挡） */
   body:has(
     #app-plan.active #plan-view-detail.active,
     #app-plan.active #plan-view-weekly.active,
@@ -823,7 +824,39 @@ div.dm-wrap,
     #app-project.active #project-view-spools.active,
     #app-energy.active #energy-view-ledger.active
   ) .app.active > .main > .exc-topbar {
-    padding: 8px 20px;
+    padding: 5px 16px;
+    min-height: 38px;
+    gap: 8px;
+  }
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active > .main > .topbar .crumb {
+    display: none;
+  }
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active > .main > .topbar h1 {
+    font-size: 15px;
+    margin: 0;
+  }
+
+  #plan-view-detail.active .exc-grid-wrap,
+  #plan-view-weekly.active .exc-grid-wrap,
+  #exc-view-detail.active .exc-grid-wrap,
+  #app-todo.active .todo-gridwrap,
+  #project-view-spools.active #pjSpoolsTableWrap > .pj-table-wrap,
+  #energy-view-ledger.active > #enLedgerWrap.en-table-wrap {
+    min-height: 260px;
   }
 
   #app-plan.active #plan-view-detail.active,
@@ -832,7 +865,7 @@ div.dm-wrap,
   #app-todo.active > .main > .view,
   #app-project.active #project-view-spools.active,
   #app-energy.active #energy-view-ledger.active {
-    padding: 10px 20px 10px;
+    padding: 6px 14px 8px;
     gap: 8px;
   }
 

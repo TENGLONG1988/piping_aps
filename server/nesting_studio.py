@@ -118,6 +118,7 @@ SEG_HEADER_ALIASES = {
     'bevel_code': ('坡口形式', '端面代码', '坡口代码', '坡口', '端面', '代码', 'bevel', 'end', 'code'),
     'tray': ('托盘号', '托盘', '发料托盘', 'tray', 'pallet'),
     'block_no': ('分段号', '分段', '区域', 'block_no', 'block'),
+    'spool_type': ('管段类型', '成品管类型', '管件类型', 'spool_type', 'pipe_type'),
     'in_surface': ('内表面处理', '表面处理', '内防腐', '防腐', '涂层', 'in_surface', 'surface'),
     'note': ('备注', '说明', 'note', 'remark'),
 }
@@ -421,6 +422,7 @@ def init_nesting_db(c):
         ('aps_nesting_jobs', 'project_no', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'material_code', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'spool_no', "TEXT DEFAULT ''"),
+        ('aps_nesting_segments', 'spool_type', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'block_no', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'in_surface', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'manual_in_surface', "TEXT DEFAULT ''"),
@@ -603,11 +605,13 @@ def parse_segments_excel(data_bytes):
             tray = drawing_no[:4]
         wall_thk = str(_g('wall_thk', '')).strip() or _extract_wt_from_desc(material)
         block_no = str(_g('block_no', '')).strip()
+        spool_type = str(_g('spool_type', '')).strip()
         in_surface = str(_g('in_surface', '')).strip()
         note = str(_g('note', '')).strip()
         rows.append({
             'drawing_no': drawing_no,
             'spool_no': spool_no,
+            'spool_type': spool_type,
             'material_code': material_code,
             'material': material,
             'nps_raw': nps_raw or format_nps_label(d_val),
@@ -870,21 +874,23 @@ def enrich_job_segments(c, job_id, project_no=None):
     cur_s = c.execute('SELECT * FROM aps_nesting_segments WHERE job_id=? ORDER BY id ASC', (job_id,))
     segs = [_row_to_dict(cur_s, r) for r in cur_s.fetchall()]
 
-    # 1) 加载 project_spools 映射
+    # 1) 加载 project_spools 映射（同步拉取 spool_type，识别成品管/穿舱件）
     spool_map = {}
     if _table_exists(c, 'project_spools'):
+        _ps_cols = {r[1] for r in c.execute('PRAGMA table_info(project_spools)').fetchall()}
+        _st_expr = "COALESCE(spool_type, '')" if 'spool_type' in _ps_cols else "''"
         if pno:
             rows_sp = c.execute(
-                '''SELECT spool_no, fab_pallet, block_no, COALESCE(in_surface, '') AS in_surface
-                   FROM project_spools
-                   WHERE project_no=? AND COALESCE(is_active,1)=1 AND COALESCE(is_excluded,0)=0''',
+                f'''SELECT spool_no, fab_pallet, block_no, COALESCE(in_surface, '') AS in_surface, {_st_expr} AS spool_type
+                    FROM project_spools
+                    WHERE project_no=? AND COALESCE(is_active,1)=1 AND COALESCE(is_excluded,0)=0''',
                 (pno,),
             ).fetchall()
         else:
             rows_sp = c.execute(
-                '''SELECT spool_no, fab_pallet, block_no, COALESCE(in_surface, '') AS in_surface
-                   FROM project_spools
-                   WHERE COALESCE(is_active,1)=1 AND COALESCE(is_excluded,0)=0'''
+                f'''SELECT spool_no, fab_pallet, block_no, COALESCE(in_surface, '') AS in_surface, {_st_expr} AS spool_type
+                    FROM project_spools
+                    WHERE COALESCE(is_active,1)=1 AND COALESCE(is_excluded,0)=0'''
             ).fetchall()
         for r in rows_sp:
             k = _norm_key(r[0])
@@ -894,6 +900,7 @@ def enrich_job_segments(c, job_id, project_no=None):
                     'fab_pallet': str(r[1] or '').strip(),
                     'block_no': str(r[2] or '').strip(),
                     'in_surface': str(r[3] or '').strip(),
+                    'spool_type': str(r[4] or '').strip(),
                 }
 
     # 2) 加载 project_demand_plans 交期映射（优先 fab_pallet，其次 block_no）
@@ -943,6 +950,7 @@ def enrich_job_segments(c, job_id, project_no=None):
         tray_val = str(seg.get('tray') or '').strip()
         block_val = str(seg.get('block_no') or '').strip()
         spool_val = str(seg.get('spool_no') or '').strip()
+        spool_type_val = str(seg.get('spool_type') or '').strip()
 
         if sp_rec:
             matched_cnt += 1
@@ -953,8 +961,10 @@ def enrich_job_segments(c, job_id, project_no=None):
                 tray_val = sp_rec['fab_pallet']
             if sp_rec['block_no']:
                 block_val = sp_rec['block_no']
+            if sp_rec.get('spool_type'):
+                spool_type_val = sp_rec['spool_type']
             in_surf = manual_surf or sp_rec['in_surface']
-        elif manual_surf:
+        elif manual_surf or spool_type_val:
             manual_cnt += 1
             match_status = 'manual_surface'
             in_surf = manual_surf
@@ -968,7 +978,7 @@ def enrich_job_segments(c, job_id, project_no=None):
                 'tray': tray_val,
             })
 
-        tier = sc.classify_surface_tier(in_surf, rules)[0]
+        tier = sc.classify_surface_tier(in_surf, rules, spool_type=spool_type_val)[0]
         tier_counts['T%d' % tier] = tier_counts.get('T%d' % tier, 0) + int(seg.get('qty') or 1)
 
         # 交期匹配：托盘优先 -> 分段兜底
@@ -986,10 +996,10 @@ def enrich_job_segments(c, job_id, project_no=None):
 
         c.execute(
             '''UPDATE aps_nesting_segments
-               SET spool_no=?, tray=?, block_no=?, in_surface=?,
+               SET spool_no=?, spool_type=?, tray=?, block_no=?, in_surface=?,
                    surface_tier=?, match_status=?, install_req_date=?
                WHERE id=?''',
-            (spool_val, tray_val, block_val, in_surf, tier, match_status, due_date, seg['id']),
+            (spool_val, spool_type_val, tray_val, block_val, in_surf, tier, match_status, due_date, seg['id']),
         )
 
     c.execute(
@@ -1736,14 +1746,14 @@ def install_routes(app_mod):
                 c.executemany(
                     '''INSERT INTO aps_nesting_segments
                        (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray, note,
-                        material_code, spool_no, block_no, in_surface, manual_in_surface, surface_tier, match_status)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                        material_code, spool_no, spool_type, block_no, in_surface, manual_in_surface, surface_tier, match_status)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     [(jid, r['drawing_no'], r['material'], r['nps_raw'], r['d'], r['wall_thk'],
                       r['len_mm'], r['qty'], r['bevel_code'], r['tray'], r['note'],
-                      r.get('material_code', ''), r.get('spool_no', ''),
+                      r.get('material_code', ''), r.get('spool_no', ''), r.get('spool_type', ''),
                       r.get('block_no', ''), r.get('in_surface', ''), r.get('in_surface', ''),
-                      sc.classify_surface_tier(r.get('in_surface', ''), rules)[0],
-                      'manual_surface' if r.get('in_surface') else 'pending') for r in rows],
+                      sc.classify_surface_tier(r.get('in_surface', ''), rules, spool_type=r.get('spool_type', ''))[0],
+                      'manual_surface' if (r.get('in_surface') or r.get('spool_type')) else 'pending') for r in rows],
                 )
                 c.execute('UPDATE aps_nesting_jobs SET updated_at=?, status=? WHERE id=?', (_now_str(), 'draft', jid))
                 c.commit()
@@ -1799,24 +1809,31 @@ def install_routes(app_mod):
                 bevel_code = norm_bevel_code(b.get('bevel_code'))
                 tray = str(b.get('tray') or (drawing_no[:4] if len(drawing_no) >= 4 else '')).strip()
                 wall_thk = str(b.get('wall_thk') or '').strip()
+                spool_type = str(b.get('spool_type') or '').strip()
+                in_surface = str(b.get('in_surface') or '').strip()
+                rules = sc.get_surface_priority_rules(c)
+                stier = sc.classify_surface_tier(in_surface, rules, spool_type=spool_type)[0]
                 note = str(b.get('note') or '').strip()[:200]
                 sid = _safe_int(b.get('id'), 0, 0, 10**9)
                 if sid > 0:
                     c.execute(
                         '''UPDATE aps_nesting_segments SET
                            drawing_no=?, material=?, nps_raw=?, d=?, wall_thk=?,
-                           len_mm=?, qty=?, bevel_code=?, tray=?, note=?
+                           len_mm=?, qty=?, bevel_code=?, tray=?, spool_type=?,
+                           in_surface=?, surface_tier=?, note=?
                            WHERE id=? AND job_id=?''',
                         (drawing_no, material, nps_raw or format_nps_label(d_val), d_val, wall_thk,
-                         len_mm, qty, bevel_code, tray, note, sid, jid),
+                         len_mm, qty, bevel_code, tray, spool_type, in_surface, stier, note, sid, jid),
                     )
                 else:
                     c.execute(
                         '''INSERT INTO aps_nesting_segments
-                           (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray, note)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
+                           (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray,
+                            spool_type, in_surface, manual_in_surface, surface_tier, match_status, note)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                         (jid, drawing_no, material, nps_raw or format_nps_label(d_val), d_val, wall_thk,
-                         len_mm, qty, bevel_code, tray, note),
+                         len_mm, qty, bevel_code, tray, spool_type, in_surface, in_surface, stier,
+                         'manual_surface' if (in_surface or spool_type) else 'pending', note),
                     )
                 c.execute('UPDATE aps_nesting_jobs SET updated_at=? WHERE id=?', (_now_str(), jid))
                 c.commit()
@@ -1927,7 +1944,7 @@ def install_routes(app_mod):
                 tier_counts = {'T1': 0, 'T2': 0, 'T3': 0}
                 for s in raw_segs:
                     q_cnt = max(1, int(s.get('qty') or 1))
-                    stier = int(s.get('surface_tier') or sc.classify_surface_tier(s.get('in_surface', ''), surf_rules)[0])
+                    stier = int(s.get('surface_tier') or sc.classify_surface_tier(s.get('in_surface', ''), surf_rules, spool_type=s.get('spool_type', ''))[0])
                     if stier not in (1, 2, 3):
                         stier = 3
                     raw_tr = str(s.get('tray') or 'DEFAULT').strip() or 'DEFAULT'
@@ -1946,6 +1963,7 @@ def install_routes(app_mod):
                             'h': str(s['bevel_code'] or 'PE-PE'),
                             'wall_thk': str(s.get('wall_thk') or ''),
                             'spool_no': str(s.get('spool_no') or ''),
+                            'spool_type': str(s.get('spool_type') or ''),
                             'material_code': str(s.get('material_code') or ''),
                             'in_surface': str(s.get('in_surface') or ''),
                             'surface_tier': stier,

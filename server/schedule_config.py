@@ -279,11 +279,15 @@ def init_schedule_config_db(c):
         id INTEGER PRIMARY KEY CHECK (id = 1),
         tier1_keywords_json TEXT NOT NULL DEFAULT '["涂塑","FBE","熔结环氧","衬塑","衬胶","3PE","内涂塑"]',
         tier2_keywords_json TEXT NOT NULL DEFAULT '["内环氧","环氧","镀锌","热镀锌","HDG","酸洗","酸洗磷化","酸洗涂油","酸洗钝化","磷化","钝化"]',
+        tier1_spool_types_json TEXT NOT NULL DEFAULT '["成品管","穿舱件","穿舱管","穿舱"]',
         allow_cross_tier_mix INTEGER NOT NULL DEFAULT 0,
         due_window_days INTEGER NOT NULL DEFAULT 3,
         updated_by TEXT DEFAULT '',
         updated_at TEXT DEFAULT ''
     )''')
+    _sr_cols = {r[1] for r in c.execute('PRAGMA table_info(aps_cutting_surface_rules)').fetchall()}
+    if 'tier1_spool_types_json' not in _sr_cols:
+        c.execute('''ALTER TABLE aps_cutting_surface_rules ADD COLUMN tier1_spool_types_json TEXT NOT NULL DEFAULT '["成品管","穿舱件","穿舱管","穿舱"]' ''')
     c.execute('INSERT OR IGNORE INTO aps_cutting_surface_rules (id) VALUES (1)')
 
     c.execute('''CREATE TABLE IF NOT EXISTS aps_fitup_quota_config (
@@ -439,12 +443,13 @@ def delete_fitup_overtime(c, ot_id):
 DEFAULT_SURFACE_PRIORITY_RULES = {
     'tier1_keywords': ['涂塑', 'FBE', '熔结环氧', '衬塑', '衬胶', '3PE', '内涂塑'],
     'tier2_keywords': ['内环氧', '环氧', '镀锌', '热镀锌', 'HDG', '酸洗', '酸洗磷化', '酸洗涂油', '酸洗钝化', '磷化', '钝化'],
+    'tier1_spool_types': ['成品管', '穿舱件', '穿舱管', '穿舱'],
     'allow_cross_tier_mix': 0,
     'due_window_days': 3,
 }
 
 SURFACE_TIER_LABELS = {
-    1: 'T1 涂塑/FBE',
+    1: 'T1 涂塑/FBE/成品管(穿舱件)',
     2: 'T2 内环氧/镀锌/酸洗',
     3: 'T3 无表面处理',
 }
@@ -466,11 +471,20 @@ def _norm_kw_list(val, fallback):
 
 
 def get_surface_priority_rules(c):
-    row = c.execute(
-        '''SELECT tier1_keywords_json, tier2_keywords_json, allow_cross_tier_mix,
-                  due_window_days, updated_by, updated_at
-           FROM aps_cutting_surface_rules WHERE id=1'''
-    ).fetchone()
+    _cols = {r[1] for r in c.execute('PRAGMA table_info(aps_cutting_surface_rules)').fetchall()}
+    has_st = 'tier1_spool_types_json' in _cols
+    if has_st:
+        row = c.execute(
+            '''SELECT tier1_keywords_json, tier2_keywords_json, allow_cross_tier_mix,
+                      due_window_days, updated_by, updated_at, tier1_spool_types_json
+               FROM aps_cutting_surface_rules WHERE id=1'''
+        ).fetchone()
+    else:
+        row = c.execute(
+            '''SELECT tier1_keywords_json, tier2_keywords_json, allow_cross_tier_mix,
+                      due_window_days, updated_by, updated_at
+               FROM aps_cutting_surface_rules WHERE id=1'''
+        ).fetchone()
     if not row:
         return dict(DEFAULT_SURFACE_PRIORITY_RULES, updated_by='', updated_at='')
     try:
@@ -481,9 +495,14 @@ def get_surface_priority_rules(c):
         t2 = json.loads(row[1] or '[]')
     except Exception:
         t2 = list(DEFAULT_SURFACE_PRIORITY_RULES['tier2_keywords'])
+    try:
+        t1_st = json.loads((row[6] if has_st else None) or '[]')
+    except Exception:
+        t1_st = list(DEFAULT_SURFACE_PRIORITY_RULES['tier1_spool_types'])
     return {
         'tier1_keywords': _norm_kw_list(t1, DEFAULT_SURFACE_PRIORITY_RULES['tier1_keywords']),
         'tier2_keywords': _norm_kw_list(t2, DEFAULT_SURFACE_PRIORITY_RULES['tier2_keywords']),
+        'tier1_spool_types': _norm_kw_list(t1_st, DEFAULT_SURFACE_PRIORITY_RULES['tier1_spool_types']),
         'allow_cross_tier_mix': 1 if int(row[2] or 0) else 0,
         'due_window_days': max(0, min(60, int(row[3] if row[3] is not None else 3))),
         'updated_by': row[4] or '',
@@ -495,27 +514,40 @@ def save_surface_priority_rules(c, body, who=''):
     cur = get_surface_priority_rules(c)
     t1 = _norm_kw_list(body.get('tier1_keywords', cur['tier1_keywords']), DEFAULT_SURFACE_PRIORITY_RULES['tier1_keywords'])
     t2 = _norm_kw_list(body.get('tier2_keywords', cur['tier2_keywords']), DEFAULT_SURFACE_PRIORITY_RULES['tier2_keywords'])
+    t1_st = _norm_kw_list(body.get('tier1_spool_types', cur['tier1_spool_types']), DEFAULT_SURFACE_PRIORITY_RULES['tier1_spool_types'])
     mix = 1 if int(body.get('allow_cross_tier_mix', cur['allow_cross_tier_mix']) or 0) else 0
     win = max(0, min(60, int(body.get('due_window_days', cur['due_window_days']) if body.get('due_window_days') is not None else cur['due_window_days'])))
     now = _now_str()
+    _cols = {r[1] for r in c.execute('PRAGMA table_info(aps_cutting_surface_rules)').fetchall()}
+    if 'tier1_spool_types_json' not in _cols:
+        c.execute('''ALTER TABLE aps_cutting_surface_rules ADD COLUMN tier1_spool_types_json TEXT NOT NULL DEFAULT '["成品管","穿舱件","穿舱管","穿舱"]' ''')
     c.execute(
         '''UPDATE aps_cutting_surface_rules SET
-           tier1_keywords_json=?, tier2_keywords_json=?, allow_cross_tier_mix=?,
-           due_window_days=?, updated_by=?, updated_at=?
+           tier1_keywords_json=?, tier2_keywords_json=?, tier1_spool_types_json=?,
+           allow_cross_tier_mix=?, due_window_days=?, updated_by=?, updated_at=?
            WHERE id=1''',
-        (json.dumps(t1, ensure_ascii=False), json.dumps(t2, ensure_ascii=False), mix, win, who or '', now),
+        (json.dumps(t1, ensure_ascii=False), json.dumps(t2, ensure_ascii=False),
+         json.dumps(t1_st, ensure_ascii=False), mix, win, who or '', now),
     )
     c.commit()
     return get_surface_priority_rules(c)
 
 
-def classify_surface_tier(in_surface, rules=None):
-    """返回 (tier: 1|2|3, label: str, matched_kw: str)。先判 T1 再判 T2，避免熔结环氧误落入 T2。"""
+def classify_surface_tier(in_surface, rules=None, spool_type=''):
+    """返回 (tier: 1|2|3, label: str, matched_kw: str)。
+    优先判定管段类型（成品管/穿舱件直接归 T1），再判内表面处理 T1 -> T2 -> T3，避免熔结环氧误落入 T2。
+    """
+    r = rules or DEFAULT_SURFACE_PRIORITY_RULES
+    st_raw = str(spool_type or '').strip()
+    if st_raw and st_raw.upper() not in _EMPTY_SURFACE_TOKENS:
+        st_up = st_raw.upper()
+        for kw in r.get('tier1_spool_types') or DEFAULT_SURFACE_PRIORITY_RULES['tier1_spool_types']:
+            if kw and kw.upper() in st_up:
+                return 1, SURFACE_TIER_LABELS[1], '管段类型:' + kw
     raw = str(in_surface or '').strip()
     if raw.upper() in _EMPTY_SURFACE_TOKENS:
         return 3, SURFACE_TIER_LABELS[3], ''
     up = raw.upper()
-    r = rules or DEFAULT_SURFACE_PRIORITY_RULES
     for kw in r.get('tier1_keywords') or DEFAULT_SURFACE_PRIORITY_RULES['tier1_keywords']:
         if kw and kw.upper() in up:
             return 1, SURFACE_TIER_LABELS[1], kw
