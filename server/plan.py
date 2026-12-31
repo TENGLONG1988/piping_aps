@@ -1191,10 +1191,22 @@ def list_weekly_items(c, q='', cycle='current', status='all', owner='', ref_date
     }
 
 
-def delete_weekly_items(c, ids=None, filters=None, actor=None, who=''):
+class WeeklyDeleteBlockedError(PermissionError):
+    """周计划删除被归属或周期锁定拦截时携带汇总诊断信息。"""
+    def __init__(self, msg, details=None):
+        super().__init__(msg)
+        self.details = details or {}
+
+
+class WeeklyDeleteConflictError(ValueError):
+    """并发变更导致实际命中条数与预期不一致。"""
+
+
+def delete_weekly_items(c, ids=None, filters=None, actor=None, who='', expected_count=None):
     """按勾选 ID 或当前筛选条件批量删除周计划明细，删除后同步刷新周计划校验快照。"""
-    target_pairs = []  # [(id, owner), ...]
+    target_pairs = []  # [(id, owner, plan_date), ...]
     ref_date = None
+    skipped_missing = 0
     if ids is not None:
         clean_ids = []
         seen = set()
@@ -1219,6 +1231,7 @@ def delete_weekly_items(c, ids=None, filters=None, actor=None, who=''):
                 chunk,
             ).fetchall()
             target_pairs.extend((int(r[0]), norm(r[1]), norm(r[2])) for r in rows)
+        skipped_missing = max(0, len(clean_ids) - len(target_pairs))
     elif isinstance(filters, dict):
         ref_date = norm(filters.get('ref_date') or filters.get('date')) or None
         matched = list_weekly_items(
@@ -1231,26 +1244,75 @@ def delete_weekly_items(c, ids=None, filters=None, actor=None, who=''):
             priority=filters.get('priority') or '',
         )
         target_pairs = [(int(r['id']), norm(r.get('owner')), norm(r.get('plan_date'))) for r in (matched.get('rows') or [])]
+        if expected_count is not None:
+            if isinstance(expected_count, bool):
+                raise ValueError('expected_count 无效')
+            try:
+                exp = int(expected_count)
+            except (TypeError, ValueError):
+                raise ValueError('expected_count 无效')
+            if exp != len(target_pairs):
+                raise WeeklyDeleteConflictError(
+                    '数据已变更：弹窗预期删除 %d 条，当前实际匹配 %d 条，已取消删除，请刷新列表后重试' % (exp, len(target_pairs))
+                )
     else:
         raise ValueError('缺少删除条件（ids 或 filters）')
 
     if not target_pairs:
-        return {'deleted': 0, 'ids': [], 'audit': None}
+        return {'deleted': 0, 'ids': [], 'skipped_missing': skipped_missing, 'audit': None}
 
-    # 非管理员归属与周期锁定校验：仅允许删除工程师为本人且未锁定的周计划
+    # 非管理员归属与周期锁定校验：完整扫描所有命中记录并给出准确统计诊断
     if actor and actor.get('role') != 'admin':
         me = norm(actor.get('name'))
         if not me:
-            raise PermissionError('账号未填写姓名，无法匹配周计划归属：请联系管理员补姓名或代为处理')
+            raise WeeklyDeleteBlockedError(
+                '账号未填写姓名，无法匹配周计划归属：请联系管理员补姓名或代为处理',
+                {'total': len(target_pairs), 'deletable_count': 0, 'other_owner_count': len(target_pairs), 'locked_count': 0},
+            )
+        other_counts = {}
+        locked_dates = []
+        locked_count = 0
+        other_count = 0
+        deletable_count = 0
         for _, ow, pdate in target_pairs:
-            if ow != me:
-                raise PermissionError(
-                    '只能删除工程师为本人的周计划：命中记录包含「%s」，需要管理员处理' % (ow or '（空）')
-                )
-            if is_date_locked(pdate, ref_date=ref_date):
-                raise PermissionError(
-                    '上一周期周计划已于周五 24:00 锁定（含 %s），仅管理员可删除' % (pdate[:10] or '历史记录')
-                )
+            is_other = ow != me
+            is_locked = is_date_locked(pdate, ref_date=ref_date)
+            if is_other:
+                other_count += 1
+                lbl = ow or '（空）'
+                other_counts[lbl] = other_counts.get(lbl, 0) + 1
+            if is_locked:
+                locked_count += 1
+                d10 = pdate[:10] if pdate else '历史记录'
+                if d10 not in locked_dates:
+                    locked_dates.append(d10)
+            if not is_other and not is_locked:
+                deletable_count += 1
+        if other_count or locked_count:
+            parts = []
+            if other_count:
+                top = sorted(other_counts.items(), key=lambda x: (-x[1], x[0]))
+                owners_txt = '、'.join('%s×%d' % (k, v) for k, v in top[:5])
+                if len(top) > 5:
+                    owners_txt += ' 等'
+                parts.append('属于他人 %d 条（%s）' % (other_count, owners_txt))
+            if locked_count:
+                locked_dates.sort()
+                dates_txt = '、'.join(locked_dates[:3])
+                if len(locked_dates) > 3:
+                    dates_txt += ' 等'
+                parts.append('已锁定周期 %d 条（含 %s）' % (locked_count, dates_txt))
+            msg = '无法整批删除：共命中 %d 条（其中可删除 %d 条），含%s。请先取消勾选受限记录或联系管理员处理。' % (
+                len(target_pairs), deletable_count, '，'.join(parts)
+            )
+            raise WeeklyDeleteBlockedError(msg, {
+                'total': len(target_pairs),
+                'deletable_count': deletable_count,
+                'other_owner_count': other_count,
+                'other_owners': other_counts,
+                'locked_count': locked_count,
+                'locked_dates': locked_dates[:10],
+            })
 
     target_ids = [pid for pid, _, _ in target_pairs]
     for i in range(0, len(target_ids), 500):
@@ -1261,7 +1323,7 @@ def delete_weekly_items(c, ids=None, filters=None, actor=None, who=''):
         )
     c.commit()
     audit = run_weekly_audit(c, ref_date=ref_date, trigger_type='manual', who=who, save=True)
-    return {'deleted': len(target_ids), 'ids': target_ids, 'audit': audit}
+    return {'deleted': len(target_ids), 'ids': target_ids, 'skipped_missing': skipped_missing, 'audit': audit}
 
 
 WEEKLY_EXPORT_WIDTHS = {
