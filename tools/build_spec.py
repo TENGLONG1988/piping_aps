@@ -80,10 +80,14 @@ def build_param_groups(ws_spec):
     groups = ws_spec['param_groups']
     for i, g in enumerate(groups):
         lines.append('  {')
-        lines.append('    id: %s, title: %s, desc: %s,' % (js_lit(g['id']), js_lit(g['title']), js_lit(g['desc'])))
-        if g.get('dynamic'):
+        if g.get('cloudUnified'):
+            lines.append('    id: %s, title: %s, cloudUnified: true,' % (js_lit(g['id']), js_lit(g['title'])))
+            lines.append('    desc: %s' % js_lit(g['desc']))
+        elif g.get('dynamic'):
+            lines.append('    id: %s, title: %s, desc: %s,' % (js_lit(g['id']), js_lit(g['title']), js_lit(g['desc'])))
             lines.append('    params: []   // 由 DEVICE_FIELDS 与 DEVICES 动态生成，见 allParams()')
         else:
+            lines.append('    id: %s, title: %s, desc: %s,' % (js_lit(g['id']), js_lit(g['title']), js_lit(g['desc'])))
             lines.append('    params: [')
             for j, p in enumerate(g['params']):
                 parts = ['key: %s' % js_lit(p['key']), 'label: %s' % js_lit(p['label']),

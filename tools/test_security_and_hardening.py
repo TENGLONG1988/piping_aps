@@ -127,8 +127,9 @@ def test_project_sync_bar_and_compact_top_chrome():
     # Shared compact top chrome and empty-container guards across all sibling detail views
     for sel in ('.pj-sync-bar:empty', '.active-filter-bar:empty', '.plan-pills:empty', '.todo-sum:empty'):
         assert sel in home_css, f'home.css missing empty collapse guard for {sel}'
-    assert 'padding: 8px 20px;' in home_css, 'home.css missing compact detail topbar padding'
-    assert 'padding: 10px 20px 10px;' in home_css, 'home.css missing compact detail view padding'
+    assert 'padding: 5px 16px;' in home_css, 'home.css missing compact detail topbar padding'
+    assert 'padding: 6px 14px 8px;' in home_css, 'home.css missing compact detail view padding'
+    assert '.topbar .crumb' in home_css, 'home.css missing crumb collapse rule'
 
 
 if __name__ == '__main__':

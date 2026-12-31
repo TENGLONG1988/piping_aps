@@ -67,14 +67,26 @@
   ],
   "param_groups": [
     {
-      "id": "device",
-      "title": "设备与产能",
-      "desc": "每台设备一行，随车间设备台账、开机台数与实测产能变动",
-      "dynamic": true
+      "id": "cutting_devices",
+      "title": "下料设备与工艺",
+      "cloudUnified": true,
+      "desc": "单源维护每台下料设备的管径范围、切缝/修口/夹持/回库阈值与台数/DIN产能/换装时间"
+    },
+    {
+      "id": "surface_priority",
+      "title": "优先级与表面处理",
+      "cloudUnified": true,
+      "desc": "3 级内表面处理 + 成品管（穿舱件）T1 优先级与防混套规则"
+    },
+    {
+      "id": "kitting_config",
+      "title": "配料定额与载具",
+      "cloudUnified": true,
+      "desc": "单源管理配料口径分级、大/中/小管标准工时、实体铁托盘/料架/大管地面位台账与配料区班组"
     },
     {
       "id": "shift",
-      "title": "班次与人员",
+      "title": "班次与定员",
       "desc": "随排班制度、加班政策与人员到岗变动",
       "params": [
         {
@@ -177,8 +189,8 @@
     },
     {
       "id": "parse",
-      "title": "解析规则",
-      "desc": "随项目文件结构、图号编码与日期格式变动",
+      "title": "解析与求解",
+      "desc": "随项目文件结构、图号编码与求解收敛要求变动",
       "params": [
         {
           "key": "sheet_cutting",
@@ -232,7 +244,7 @@
           "key": "spool_segment",
           "label": "成品管段号取第几段前",
           "def": 2,
-          "unit": "",
+          "unit": "段",
           "type": "int",
           "min": 1,
           "max": 10,
@@ -264,14 +276,7 @@
             "需求计划自带排名列",
             "按托盘号升序"
           ]
-        }
-      ]
-    },
-    {
-      "id": "solver",
-      "title": "求解器",
-      "desc": "随排产规模与收敛要求变动",
-      "params": [
+        },
         {
           "key": "ga_generations",
           "label": "遗传算法最大代数",
