@@ -359,3 +359,87 @@
 [data-theme="dark"] .ns-tag-new { color: #fcd34d; }
 [data-theme="dark"] .ns-bar-offcut-reus { color: #6ee7b7; }
 [data-theme="dark"] .ns-bar-offcut-scrap { color: #cbd5e1; }
+
+/* 3级内表面处理档位与诊断告警 */
+.ns-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ns-tier-1 { background: rgba(220, 38, 38, 0.14); color: #b91c1c; border: 1px solid rgba(220, 38, 38, 0.35); }
+.ns-tier-2 { background: rgba(217, 119, 6, 0.14); color: #b45309; border: 1px solid rgba(217, 119, 6, 0.35); }
+.ns-tier-3 { background: rgba(100, 116, 139, 0.14); color: #475569; border: 1px solid rgba(100, 116, 139, 0.3); }
+[data-theme="dark"] .ns-tier-1 { color: #fca5a5; }
+[data-theme="dark"] .ns-tier-2 { color: #fcd34d; }
+[data-theme="dark"] .ns-tier-3 { color: #cbd5e1; }
+
+.ns-tier-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--card, #fff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 8px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+}
+.ns-warn-box {
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  background: rgba(245, 158, 11, 0.10);
+  border: 1px solid rgba(217, 119, 6, 0.40);
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+[data-theme="dark"] .ns-warn-box { color: #fde68a; }
+
+.ns-param-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--card, #fff);
+}
+.ns-param-card h3 {
+  margin: 0 0 8px 0;
+  font-size: 14.5px;
+}
+.ns-surf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.ns-surf-field label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  margin-bottom: 4px;
+}
+.ns-surf-field textarea, .ns-surf-field input[type="number"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--bg, #f8fafc);
+  color: var(--text, #0f172a);
+  font-size: 12.5px;
+}
+.ns-info-banner {
+  padding: 10px 14px;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  font-size: 12.5px;
+  line-height: 1.5;
+}

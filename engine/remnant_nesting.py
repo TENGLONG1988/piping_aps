@@ -39,7 +39,7 @@ def _ffd_upper_bound(lengths, usable_len, kerf):
     return max(1, len(bins))
 
 
-def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0):
+def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0, allow_cross_tier_mix=True):
     """纯 Python 确定性 Best-Fit Decreasing 兜底求解器（无 OR-Tools 或超大组时使用）。"""
     # 优先级：remnant -> stock_pool -> new_stock；同类内优先长度最紧凑
     type_rank = {'remnant': 0, 'stock_pool': 1, 'new_stock': 2}
@@ -48,7 +48,7 @@ def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0):
         key=lambda b: (type_rank.get(b['type'], 9), -b['usable_mm'], b['id']),
     )
     # 按托盘聚集 + 长度降序排列下料段
-    ordered_segs = sorted(segs, key=lambda s: (-s['len_mm'], s['tray'], s['id']))
+    ordered_segs = sorted(segs, key=lambda s: (s.get('install_req_date') or '9999-12-31', int(s.get('surface_tier') or 3), -s['len_mm'], s['tray'], s['id']))
 
     opened = []  # [{'meta': ..., 'rem': int, 'segs': [...], 'trays': set()}]
     unused = list(ordered_bins)
@@ -58,10 +58,14 @@ def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0):
         # 1) 在已打开的母料里找最佳匹配（优先同托盘，其次剩余空间最小）
         best_idx = -1
         best_key = None
+        seg_tier = int(seg.get('surface_tier') or 3)
         for idx, ob in enumerate(opened):
             if ob['rem'] >= need:
+                if (not allow_cross_tier_mix) and (seg_tier not in ob['tiers']):
+                    continue
+                same_tier = 0 if seg_tier in ob['tiers'] else 1
                 same_tray = 0 if seg['tray'] in ob['trays'] else 1
-                key = (same_tray, ob['rem'] - need)
+                key = (same_tier, same_tray, ob['rem'] - need)
                 if best_key is None or key < best_key:
                     best_key = key
                     best_idx = idx
@@ -69,6 +73,7 @@ def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0):
             opened[best_idx]['rem'] -= need
             opened[best_idx]['segs'].append(seg)
             opened[best_idx]['trays'].add(seg['tray'])
+            opened[best_idx]['tiers'].add(seg_tier)
             continue
 
         # 2) 打开一根新候选母料：优先 remnant -> stock_pool -> new_stock，同类找能装下且最接近的
@@ -90,6 +95,7 @@ def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0):
             'rem': bm['usable_mm'] - need,
             'segs': [seg],
             'trays': {seg['tray']},
+            'tiers': {seg_tier},
         })
 
     used_bins = []
@@ -140,6 +146,8 @@ def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0):
             'reusable': reusable,
             'utilization_pct': util_b,
             'trays': bin_trays,
+            'surface_tier': min((int(x.get('surface_tier') or 3) for x in assigned), default=3),
+            'install_req_date': min([x.get('install_req_date') for x in assigned if x.get('install_req_date')], default=''),
             'segments': assigned,
         })
 
@@ -168,7 +176,7 @@ def _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reusable_mm, t0):
 def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
                    min_reusable_mm=500, tray_mix_penalty=500, time_limit_sec=3.0,
                    trim_head_mm=0, trim_tail_mm=0, stock_items=None,
-                   fallback_lengths_mm=None):
+                   fallback_lengths_mm=None, allow_cross_tier_mix=True):
     """对同管径同材质的一组下料段执行余料+不定尺母料优先的 1D-CSP 联合套料。
 
     参数:
@@ -234,13 +242,22 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
                 'error': '下料段 %s 长度 %d mm（含切缝 %d mm）超出最大母料有效长度 %d mm（已扣修口/夹持 %d mm）'
                          % (s.get('id', idx), l_mm, kerf, max_usable, trim_total),
             }
+        stier = int(s.get('surface_tier') or 3)
+        raw_tray = str(s.get('raw_tray') or s.get('tray') or 'DEFAULT')
+        eff_tray = str(s.get('sched_tray') or s.get('tray') or 'DEFAULT')
         segs.append({
             'idx': idx,
             'id': str(s.get('id', 'SEG-%d' % (idx + 1))),
             'len_mm': l_mm,
-            'tray': str(s.get('tray') or 'DEFAULT'),
+            'tray': eff_tray if not allow_cross_tier_mix else raw_tray,
+            'raw_tray': raw_tray,
+            'sched_tray': eff_tray,
             'h': str(s.get('h') or 'BE-BE'),
             'wall_thk': str(s.get('wall_thk') or ''),
+            'spool_no': str(s.get('spool_no') or ''),
+            'in_surface': str(s.get('in_surface') or ''),
+            'surface_tier': stier,
+            'install_req_date': str(s.get('install_req_date') or ''),
             'note': str(s.get('note') or ''),
         })
 
@@ -282,7 +299,14 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
         fit_lens = [l for l in seg_lens if l + kerf <= usable]
         if not fit_lens:
             continue
-        ub_fl = _ffd_upper_bound(fit_lens, usable, kerf)
+        if not allow_cross_tier_mix:
+            by_tier = defaultdict(list)
+            for s in segs:
+                if s['len_mm'] + kerf <= usable:
+                    by_tier[int(s.get('surface_tier') or 3)].append(s['len_mm'])
+            ub_fl = sum(_ffd_upper_bound(tl, usable, kerf) for tl in by_tier.values())
+        else:
+            ub_fl = _ffd_upper_bound(fit_lens, usable, kerf)
         for k in range(1, ub_fl + 1):
             tag = ('NEW-%02d' % k) if len(cand_lens) == 1 else ('NEW%d-%02d' % (fl, k))
             bins_meta.append({
@@ -295,7 +319,7 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
     n_bin = len(bins_meta)
     # 无 OR-Tools 或超大规模组时自动切入确定性 BFD 求解器
     if cp_model is None or n_seg > 90 or n_bin > 160:
-        return _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reus, t0)
+        return _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reus, t0, allow_cross_tier_mix=allow_cross_tier_mix)
 
     trays = sorted({s['tray'] for s in segs})
 
@@ -321,6 +345,22 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
             model.Add(sum(terms) <= bins_meta[b]['usable_mm'] * y[b])
         else:
             model.Add(y[b] == 0)
+
+    # 2b. 3级内表面处理硬隔离（默认禁止不同 surface_tier 混套于同一根母管）
+    if not allow_cross_tier_mix:
+        tiers_present = sorted({int(s.get('surface_tier') or 3) for s in segs})
+        if len(tiers_present) > 1:
+            for b in range(n_bin):
+                tier_vars = []
+                for tr in tiers_present:
+                    t_segs = [x[(i, b)] for i in range(n_seg) if int(segs[i].get('surface_tier') or 3) == tr and (i, b) in x]
+                    if t_segs:
+                        tv = model.NewBoolVar('stier_%d_%d' % (b, tr))
+                        for xv in t_segs:
+                            model.Add(xv <= tv)
+                        tier_vars.append(tv)
+                if len(tier_vars) > 1:
+                    model.Add(sum(tier_vars) <= 1)
 
     # 对称性破缺：同类型且同长度的母料按序号依次启用
     sym_groups = defaultdict(list)
@@ -366,7 +406,7 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
 
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         # CP-SAT 超时未出可行解时，自动降级 BFD 保底
-        return _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reus, t0)
+        return _bfd_solve_group(segs, bins_meta, kerf, trim_total, min_reus, t0, allow_cross_tier_mix=allow_cross_tier_mix)
 
     used_bins = []
     used_remnants = 0
@@ -420,9 +460,12 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
             'reusable': reusable,
             'utilization_pct': util_b,
             'trays': bin_trays,
+            'surface_tier': min((int(x.get('surface_tier') or 3) for x in assigned), default=3),
+            'install_req_date': min([x.get('install_req_date') for x in assigned if x.get('install_req_date')], default=''),
             'segments': assigned,
         })
 
+    used_bins.sort(key=lambda bn: (bn.get('install_req_date') or '9999-12-31', int(bn.get('surface_tier') or 3), bn.get('bin_id', '')))
     total_demand_mm = sum(s['len_mm'] for s in segs)
     total_consumed_mm = sum(b['stock_len_mm'] for b in used_bins)
     util = round(100.0 * total_demand_mm / total_consumed_mm, 2) if total_consumed_mm else 0.0
@@ -448,7 +491,7 @@ def optimize_group(segments, remnants=None, stock_length_mm=6000, kerf_mm=3,
 def optimize_batch(segments_all, remnants_all=None, stock_length_mm=6000, kerf_mm=3,
                    min_reusable_mm=500, tray_mix_penalty=500, time_limit_sec=3.0,
                    trim_head_mm=0, trim_tail_mm=0, stock_items_all=None,
-                   fallback_lengths_mm=None, device_resolver=None):
+                   fallback_lengths_mm=None, device_resolver=None, allow_cross_tier_mix=True):
     """按 (d, mat) 分组对整批下料段执行余料+不定尺联合套料，并与零余料基线对比降本效果。"""
     by_key = defaultdict(list)
     for s in segments_all:
@@ -482,12 +525,14 @@ def optimize_batch(segments_all, remnants_all=None, stock_length_mm=6000, kerf_m
         g_fallbacks = dev_cfg.get('fallback_lengths_mm', fallback_lengths_mm)
         base_len = int(round(float(g_fallbacks[0] if g_fallbacks else stock_length_mm)))
 
+        g_cross_tier = dev_cfg.get('allow_cross_tier_mix', allow_cross_tier_mix)
         res = optimize_group(
             segs, remnants=rems, stock_length_mm=base_len,
             kerf_mm=g_kerf, min_reusable_mm=g_min_r,
             tray_mix_penalty=g_mix_p, time_limit_sec=time_limit_sec,
             trim_head_mm=g_trim_h, trim_tail_mm=g_trim_t,
             stock_items=stks, fallback_lengths_mm=g_fallbacks,
+            allow_cross_tier_mix=bool(g_cross_tier),
         )
         is_ok = res.get('status') in ('OPTIMAL', 'FEASIBLE')
         base_usable = max(1, base_len - int(round(float(g_trim_h or 0))) - int(round(float(g_trim_t or 0))))

@@ -404,9 +404,19 @@ def ensure_schema(conn):
 # ---------------------------------------------------------------------------
 # 2. 核心排程求解器（前紧：配料波次 + 组对班组；后顺：焊接→NDT 14:00→试压→交接）
 # ---------------------------------------------------------------------------
+def _fit_sort_key(sp):
+    return (
+        sp['install_req_date'] or '9999-12-31',
+        int(sp.get('surface_tier') or 3),
+        -sp['inch_dia'],
+        sp['spool_no'],
+    )
+
+
 def _load_candidate_spools(conn, project_no='all', policy=None):
     """按双条件准入与缺件剔除，加载待配料/待组对管段池。"""
     pol = policy or sc_mod.get_policy(conn)
+    surf_rules = sc_mod.get_surface_priority_rules(conn)
     req_open = bool(pol.get('require_open_date', 1))
     req_exc = bool(pol.get('require_exc_closed', 1))
     kit_req_cut = bool(pol.get('kitting_require_cut_date', 1))
@@ -458,7 +468,8 @@ def _load_candidate_spools(conn, project_no='all', policy=None):
 
     sql = (
         'SELECT project_no, spool_no, fab_pallet, block_no, material, dn_mm, weight_kg, '
-        '       assigned_team, open_date, cut_date, fit_date, current_stage '
+        '       assigned_team, open_date, cut_date, fit_date, current_stage, '
+        "       COALESCE(in_surface, '') AS in_surface "
         'FROM project_spools WHERE ' + ' AND '.join(where)
     )
     rows = conn.execute(sql, params).fetchall()
@@ -514,6 +525,8 @@ def _load_candidate_spools(conn, project_no='all', policy=None):
             'open_date': open_d,
             'cut_date': cut_d,
             'install_req_date': req_date,
+            'in_surface': (r['in_surface'] or '').strip(),
+            'surface_tier': sc_mod.classify_surface_tier(r['in_surface'], surf_rules)[0],
         }
 
         if kit_req_cut and not cut_d:
@@ -777,12 +790,7 @@ def generate_stage_plan(conn, params=None, username=''):
     # ------------------------------------------------------------------
     # Step A: 组对班组日计划（全车间总节拍器 · 按管工项目分配 + 加班计划，暂不分大小管）
     # ------------------------------------------------------------------
-    def _fit_sort_key(sp):
-        return (
-            sp['install_req_date'] or '9999-12-31',
-            -sp['inch_dia'],
-            sp['spool_no'],
-        )
+    # 使用模块级 _fit_sort_key（交期 -> 3级内表面处理 -> 寸径降序 -> 管段号）
 
     sorted_fit_spools = sorted(fitup_pool, key=_fit_sort_key)
     earliest_fit_d = advance_workdays(start_d, min_lead_days, cal_map)

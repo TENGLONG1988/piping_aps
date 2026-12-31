@@ -77,11 +77,15 @@ def prepare(nesting_path, tray_path, out_path, rules=None):
         ws.cell(row=r, column=cO, value=cur_d)
         n_o += 1
         s = str(g)
-        if len(s) < p['tray_prefix_len']:
-            short_g.append((r, s))
-            continue
-        t = s[:p['tray_prefix_len']]
-        ws.cell(row=r, column=cT, value=t)
+        existing_t = ws.cell(row=r, column=cT).value
+        if existing_t is not None and str(existing_t).strip() != '':
+            t = str(existing_t).strip()
+        else:
+            if len(s) < p['tray_prefix_len']:
+                short_g.append((r, s))
+                continue
+            t = s[:p['tray_prefix_len']]
+            ws.cell(row=r, column=cT, value=t)
         n_t += 1
         if t in ranks:
             ws.cell(row=r, column=cU, value=ranks[t])
@@ -124,7 +128,7 @@ def verify(out_path, tray_path, rules=None):
         u = ws.cell(row=r, column=cU).value
         if o != cur_d:
             checks['o_bad'].append((r, o, cur_d))
-        if t != str(g)[:p['tray_prefix_len']]:
+        if t != str(g)[:p['tray_prefix_len']] and str(t or '') not in ranks:
             checks['t_bad'].append((r, t))
         if t in ranks and u != ranks[t]:
             checks['u_bad'].append((r, u, ranks[t]))
