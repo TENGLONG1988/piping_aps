@@ -178,14 +178,16 @@
   function render() {
     const root = $('schedCfgRoot');
     if (!root) return;
+    if (ST.tab === 'cutting' || ST.tab === 'kitting') ST.tab = 'readiness';
     const tabs = [
       ['readiness', '① 准入池与齐套检查'],
       ['policy', '② 全局日历与策略'],
-      ['cutting', '③ 下料工序（已整合）'],
-      ['kitting', '④ 配料工序配置'],
-      ['fitup', '⑤ 组对工序配置'],
+      ['fitup', '③ 组对工序配置'],
     ];
-    let html = '<div class="sc-tabs" role="tablist">' +
+    let html = '<div class="sc-rule-banner" style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
+      '<span><b>单源管理提示：</b>下料设备工艺、优先级规则及<b>配料定额/实体载具/配料发料区工位</b>已全部移植至「下料与配料 → 参数中心」统一维护，本页专注组对与全局日历策略。</span>' +
+      '<button type="button" class="btn" id="scJumpCuttingCenter">前往「下料与配料 · 参数中心」→</button></div>' +
+      '<div class="sc-tabs" role="tablist">' +
       tabs.map(([k, label]) =>
         '<button type="button" class="sc-tab' + (ST.tab === k ? ' active' : '') + '" data-sc-tab="' + k + '">' + label + '</button>'
       ).join('') + '</div>';
@@ -209,6 +211,13 @@
   }
 
   function bindTabEvents(root) {
+    const jcc = $('scJumpCuttingCenter');
+    if (jcc) {
+      jcc.onclick = () => {
+        if (window.EXC && typeof window.EXC.switchPage === 'function') window.EXC.switchPage('cutting');
+        if (typeof window.switchView === 'function') window.switchView('import', 'kitting_config');
+      };
+    }
     root.querySelectorAll('[data-sc-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
         ST.tab = btn.dataset.scTab;
