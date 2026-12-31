@@ -203,3 +203,9 @@ CREATE POLICY p_read  ON aps_fitup_overtime     FOR SELECT USING (aps_current_ro
 CREATE POLICY p_write ON aps_fitup_overtime     FOR ALL    USING (aps_current_role() IN ('editor','admin'));
 CREATE POLICY p_read  ON aps_fitup_quota_config FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
 CREATE POLICY p_write ON aps_fitup_quota_config FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- 下料/套料内表面处理优先级规则（1 张表）
+ALTER TABLE aps_cutting_surface_rules ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON aps_cutting_surface_rules FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_cutting_surface_rules FOR ALL    USING (aps_current_role() IN ('editor','admin'));
