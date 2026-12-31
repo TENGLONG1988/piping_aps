@@ -179,6 +179,7 @@ FROM project_spools WHERE {' AND '.join(where)}
     fit_qc_cnt = weld_qc_cnt = test_qc_cnt = test_rep_cnt = rel_rep_cnt = 0
     inst_fit_cnt = inst_weld_cnt = inst_ndt_cnt = 0
     wait_hoist_cnt = wait_install_cnt = 0
+    wait_hoist_wt = wait_install_wt = 0.0
 
     teams = defaultdict(lambda: {
         'total': 0, 'wt': 0.0, 'inch': 0.0,
@@ -274,12 +275,12 @@ FROM project_spools WHERE {' AND '.join(where)}
         if d_hand:
             funnel['handover']['cnt'] += 1; funnel['handover']['wt'] += wt; funnel['handover']['inch'] += inch_v
             daily[d_hand]['handover'] += 1; daily[d_hand]['handover_wt'] += wt
-            if not d_hoist: wait_hoist_cnt += 1
+            if not d_hoist: wait_hoist_cnt += 1; wait_hoist_wt += wt
         if d_pin: has_paint_data = True; funnel['paint_in']['cnt'] += 1; funnel['paint_in']['wt'] += wt; funnel['paint_in']['inch'] += inch_v
         if d_pout: has_paint_data = True; funnel['paint_out']['cnt'] += 1; funnel['paint_out']['wt'] += wt; funnel['paint_out']['inch'] += inch_v
         if d_hoist:
             funnel['hoist']['cnt'] += 1; funnel['hoist']['wt'] += wt; funnel['hoist']['inch'] += inch_v; daily[d_hoist]['hoist'] += 1
-            if not d_idone: wait_install_cnt += 1
+            if not d_idone: wait_install_cnt += 1; wait_install_wt += wt
         if d_ifit: inst_fit_cnt += 1
         if d_iweld: inst_weld_cnt += 1
         if d_indt: inst_ndt_cnt += 1
@@ -422,7 +423,7 @@ FROM project_spools WHERE {' AND '.join(where)}
             'wt_t': round(wt / 1000.0, 2), 'wt_pct': round(wt * 100.0 / total_wt, 1) if total_wt else 0.0,
             'inch': round(inch_v, 1), 'inch_pct': round(inch_v * 100.0 / total_inch, 1) if total_inch else 0.0,
             'filled': filled,
-            'wip_cnt': fe.get('wip_cnt', 0), 'median_dwell': fe.get('median_dwell', 0),
+            'wip_cnt': fe.get('wip_cnt', 0), 'wip_wt_t': fe.get('wip_wt_t', 0.0), 'median_dwell': fe.get('median_dwell', 0),
             'overdue_7d': fe.get('overdue_7d', 0), 'overdue_14d': fe.get('overdue_14d', 0),
             'is_bottleneck': fe.get('is_bottleneck', False),
         }
@@ -441,8 +442,12 @@ FROM project_spools WHERE {' AND '.join(where)}
         grp = 'deliver' if f['key'] in ('handover', 'paint_in', 'paint_out') else 'fab'
         process_bars.append(_bar_item(f['key'], f['label'], grp, f['cum_cnt'], funnel[f['key']]['wt'], funnel[f['key']]['inch'], True, f))
     if has_field_data:
-        process_bars.append(_bar_item('hoist', '外场吊装', 'field', funnel['hoist']['cnt'], funnel['hoist']['wt'], funnel['hoist']['inch'], True))
-        process_bars.append(_bar_item('install_done', '安装完成', 'field', funnel['install_done']['cnt'], funnel['install_done']['wt'], funnel['install_done']['inch'], True))
+        process_bars.append(_bar_item('hoist', '外场吊装', 'field', funnel['hoist']['cnt'], funnel['hoist']['wt'], funnel['hoist']['inch'], True, {
+            'wip_cnt': wait_hoist_cnt, 'wip_wt_t': round(wait_hoist_wt / 1000.0, 2),
+        }))
+        process_bars.append(_bar_item('install_done', '安装完成', 'field', funnel['install_done']['cnt'], funnel['install_done']['wt'], funnel['install_done']['inch'], True, {
+            'wip_cnt': wait_install_cnt, 'wip_wt_t': round(wait_install_wt / 1000.0, 2),
+        }))
 
     stage_dist = []
     for sk, slbl in (

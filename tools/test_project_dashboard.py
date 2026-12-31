@@ -36,6 +36,14 @@ def _make_workbook(rows):
 def run_tests():
     c = sqlite3.connect(':memory:')
     pj.init_project_db(c)
+    # 配置显式管道等级映射规则，验证 Tier 2 TECH_MAT_CLASS_CONFLICT (P0)
+    pj.save_project_config(c, {
+        'project_no': 'S416-1',
+        'team_rule': {
+            **pj.DEFAULT_TEAM_RULES['S416-1'],
+            'pipe_class_map': {'PSS2*': ['DSS']},
+        },
+    }, who='tester')
 
     # 1. 构造 4 根测试管段（含 1 根不制作、1 根 C.S DN150 集萃、1 根 C.S DN50 惠森、1 根 SS DN200 惠森）
     rows_v1 = [

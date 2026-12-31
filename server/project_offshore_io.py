@@ -11,6 +11,7 @@ from collections import Counter
 import openpyxl
 
 from . import project as pj
+from .material_class import build_pipe_class_baselines, check_material_class_conflict
 from .project import (
     DEFAULT_TEAM_RULES,
     MILESTONE_FIELDS,
@@ -383,7 +384,7 @@ def parse_spools_xlsx(data, team_rule=None):
     }
 
 
-def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, wip_overdue_days=14, import_today=None, present_cols=None):
+def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, wip_overdue_days=14, import_today=None, present_cols=None, mat_class_baselines=None, pipe_class_map=None, severity_out=None):
     if rec.get('is_excluded'):
         return []
     hits = []
@@ -411,8 +412,13 @@ def detect_spool_anomalies(rec, ref_date=None, team_rule=None, wip_warn_days=7, 
     high_grade = _is_high_pipe_grade(pgrade)
     if wt <= 0:
         hits.append(('TECH_WEIGHT_ZERO', f'DN{int(dn)} 长度{length:.0f}mm 但重量={wt}kg'))
-    if (mat == 'SS' and pclass.startswith('PSS2')) or (mat == 'C.S' and pclass.startswith('PSS')):
-        hits.append(('TECH_MAT_CLASS_CONFLICT', f'材质={mat} 但管道等级={pclass}'))
+    mc_map = pipe_class_map if isinstance(pipe_class_map, dict) else (team_rule.get('pipe_class_map') if isinstance(team_rule, dict) else None)
+    mc_hit = check_material_class_conflict(rec, baselines=mat_class_baselines, project_pipe_class_map=mc_map)
+    if mc_hit:
+        mc_sev, mc_detail = mc_hit
+        hits.append(('TECH_MAT_CLASS_CONFLICT', mc_detail))
+        if isinstance(severity_out, dict):
+            severity_out['TECH_MAT_CLASS_CONFLICT'] = mc_sev
     if high_grade and (rt + ut + mt + pt) <= 0:
         hits.append(('TECH_NDT_RULE_CONFLICT', f'{pgrade} 级管道 RT/UT/MT/PT 全为 0%'))
     if (not wstage) or ('填入' in wstage):
@@ -756,6 +762,9 @@ ON CONFLICT(project_no, spool_no) DO UPDATE SET {update_clause}
 
     upsert_params = []
     detected_anomalies = {}
+    detected_severities = {}
+    mat_class_baselines = build_pipe_class_baselines(recs)
+    pipe_class_map = cfg.get('pipe_class_map') or (team_rule.get('pipe_class_map') if isinstance(team_rule, dict) else None)
 
     for r in recs:
         sp = r['spool_no']
@@ -763,13 +772,18 @@ ON CONFLICT(project_no, spool_no) DO UPDATE SET {update_clause}
             excluded_cnt += 1
         else:
             effective_cnt += 1
+            sev_map = {}
             hits = detect_spool_anomalies(
                 r, ref_date=ref_date, team_rule=team_rule,
                 wip_warn_days=cfg['wip_warn_days'], wip_overdue_days=cfg['wip_overdue_days'],
                 import_today=imp_today, present_cols=present_cols,
+                mat_class_baselines=mat_class_baselines, pipe_class_map=pipe_class_map,
+                severity_out=sev_map,
             )
             for code, detail in hits:
                 detected_anomalies[(sp, code)] = (r, detail)
+                if code in sev_map:
+                    detected_severities[(sp, code)] = sev_map[code]
 
         old = existing.get(sp)
         if not old:
@@ -840,17 +854,18 @@ ON CONFLICT(project_no, spool_no) DO UPDATE SET {update_clause}
     anom_updates = []
     for (sp, code), (r, detail) in detected_anomalies.items():
         meta_a = pj.ANOMALY_META[code]
+        sev_a = detected_severities.get((sp, code), meta_a['severity'])
         old_a = existing_anom.get((sp, code))
         if not old_a:
             anom_inserts.append((
-                project_no, sp, code, meta_a['category'], meta_a['name'], meta_a['severity'], meta_a['dept'],
+                project_no, sp, code, meta_a['category'], meta_a['name'], sev_a, meta_a['dept'],
                 detail, r['area1'], _short_block(r['block_no']), r['fab_pallet'], r['assigned_team'],
                 'open', batch_id, batch_id, 1, ts,
             ))
         else:
             new_status = 'open' if old_a['status'] in ('closed', 'auto_closed') else old_a['status']
             anom_updates.append((
-                meta_a['category'], meta_a['name'], meta_a['severity'], meta_a['dept'],
+                meta_a['category'], meta_a['name'], sev_a, meta_a['dept'],
                 detail, r['area1'], _short_block(r['block_no']), r['fab_pallet'], r['assigned_team'],
                 new_status, batch_id, 1, ts, old_a['id'],
             ))

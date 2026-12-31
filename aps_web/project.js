@@ -585,6 +585,8 @@ window.PROJECT = (function () {
       const hPct = isPending ? 18 : (pct > 0 ? Math.max(3, Math.min(100, pct)) : 0);
       const gapCnt = Math.max(0, eff - (b.cnt || 0));
       let subHtml = '';
+      const PENDING_LBL = { cut: '待组对', fit: '待焊接', weld: '待放行', release: '待交接' };
+      const wipText = isWt ? (fmt(b.wip_wt_t || 0, 1) + 't') : (fmt(b.wip_cnt || 0, 0) + '根');
       if (b.key === 'issued') {
         subHtml = '有效盘子' + (k.excluded_cnt > 0 ? ' (剔' + k.excluded_cnt + ')' : '');
       } else if (isPending) {
@@ -595,14 +597,30 @@ window.PROJECT = (function () {
         subHtml = '<span style="color:var(--green)">最终交付</span>';
       } else if (b.key === 'paint_in' || b.key === 'paint_out') {
         subHtml = '涂装节点';
+      } else if (b.key === 'ndt' || b.key === 'test') {
+        subHtml = '质检节点';
+      } else if (b.key === 'hoist') {
+        subHtml = (b.wip_cnt || 0) > 0 ? ('待吊装 <b>' + wipText + '</b>') : '已交接待吊装';
+      } else if (b.key === 'install_done') {
+        subHtml = (b.wip_cnt || 0) > 0 ? ('待安装 <b>' + wipText + '</b>') : '<span style="color:var(--green)">安装闭环</span>';
       } else {
         subHtml = (b.is_bottleneck ? '<span class="pj-pbar-tag bad">瓶颈</span> ' : '') +
-          '在制 <b>' + fmt(b.wip_cnt || 0, 0) + '</b>';
+          (PENDING_LBL[b.key] || '待下道') + ' <b>' + wipText + '</b>';
+      }
+      let drillHint = ' · 点击查看累计完成管段明细';
+      let wipTip = '';
+      if (PENDING_LBL[b.key]) {
+        wipTip = ' · 本道已完' + PENDING_LBL[b.key] + ' ' + fmt(b.wip_cnt || 0, 0) + ' 根 (' + fmt(b.wip_wt_t || 0, 2) + 't)' +
+          ((b.wip_cnt || 0) > 0 ? ('，中位滞留 ' + b.median_dwell + ' 天') : '');
+        drillHint = ' · 点击查看当前滞留（' + PENDING_LBL[b.key] + '）管段明细';
+      } else if (b.key === 'hoist') {
+        wipTip = ' · 已交接待吊装 ' + fmt(b.wip_cnt || 0, 0) + ' 根 (' + fmt(b.wip_wt_t || 0, 2) + 't)';
+      } else if (b.key === 'install_done') {
+        wipTip = ' · 已吊装待安装 ' + fmt(b.wip_cnt || 0, 0) + ' 根 (' + fmt(b.wip_wt_t || 0, 2) + 't)';
       }
       const tip = b.label + '：' + fmt(b.cnt, 0) + ' 根 (' + b.cnt_pct + '%) · ' + fmt(b.wt_t, 2) + 't (' + b.wt_pct + '%)' +
         (isPending ? '（表头已对接，待后续补录数据）' : '') +
-        (b.wip_cnt > 0 ? (' · 本道在制 ' + b.wip_cnt + ' 根，中位滞留 ' + b.median_dwell + ' 天') : '') +
-        ' · 点击查看管段明细';
+        wipTip + drillHint;
       return '<div class="pj-pbar-col clickable' + (b.is_bottleneck ? ' is-bottleneck' : '') + (isPending ? ' is-pending' : '') + '" data-drill-stage="' + esc(b.key) + '" title="' + esc(tip) + '">' +
         '<div class="pj-pbar-top">' +
           '<div class="pj-pbar-pct">' + (isPending ? '—' : (fmt(pct, 1) + '%')) + '</div>' +
@@ -1086,8 +1104,8 @@ window.PROJECT = (function () {
       return '<div class="pj-dict-col">' +
         '<div class="pj-dict-head"><span>' + clbl + '</span><span>' + sum + ' 项</span></div>' +
         items.map(x =>
-          '<div class="pj-dict-item' + (ST.anCode === x.code ? ' active' : '') + '" data-dict-code="' + esc(x.code) + '">' +
-            '<span><span class="pj-sev ' + x.severity + '">' + x.severity + '</span> ' + esc(x.name) + '</span>' +
+          '<div class="pj-dict-item' + (ST.anCode === x.code ? ' active' : '') + '" data-dict-code="' + esc(x.code) + '"' + (x.rule_hint ? (' title="' + esc(x.rule_hint) + '"') : '') + '>' +
+            '<span><span class="pj-sev ' + x.severity + '">' + x.severity + '</span> ' + esc(x.name) + (x.rule_hint ? ' <span style="color:var(--ink-4);font-size:10px">ⓘ</span>' : '') + '</span>' +
             '<span style="font-variant-numeric:tabular-nums">' + (x.total > 0 ? '<b>' + x.total + '</b>' : '<span style="color:var(--ink-4)">0</span>') +
             (x.forwarded > 0 ? ' <span class="pj-pill blue">转' + x.forwarded + '</span>' : '') + '</span>' +
           '</div>'
@@ -1234,11 +1252,21 @@ window.PROJECT = (function () {
     wrap.querySelectorAll('[data-an-close]').forEach(b => {
       b.addEventListener('click', async () => {
         if (!canManageProject()) { toast('无「项目规则与异常」权限', true); return; }
+        if (b.disabled || b.dataset.busy === '1') return;
+        const origText = b.textContent;
+        b.dataset.busy = '1';
+        b.disabled = true;
+        b.textContent = '闭环中…';
         try {
           await apiPost('anomalies/status', { ids: [Number(b.dataset.anClose)], status: 'closed' });
           toast('已标记闭环');
           loadAnomalies();
-        } catch (e) { toast('操作失败：' + e.message, true); }
+        } catch (e) {
+          b.dataset.busy = '';
+          b.disabled = false;
+          b.textContent = origText;
+          toast('操作失败：' + e.message, true);
+        }
       });
     });
     if ($('pjAnPrev')) $('pjAnPrev').addEventListener('click', () => { ST.anPage = Math.max(1, ST.anPage - 1); loadAnomalies(); });
@@ -1291,7 +1319,9 @@ window.PROJECT = (function () {
   function openForwardModal(ids, filterObj) {
     if (!canManageProject()) { toast('无「项目规则与异常」权限', true); return; }
     const userOpts = ST.users.map(u => '<option value="' + esc(u.name) + '">').join('');
-    const defDue = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+    const dueDt = new Date();
+    dueDt.setDate(dueDt.getDate() + 3);
+    const defDue = dueDt.getFullYear() + '-' + String(dueDt.getMonth() + 1).padStart(2, '0') + '-' + String(dueDt.getDate()).padStart(2, '0');
     $('excModalTitle').textContent = ids ? ('转发处理（已勾选 ' + ids.length + ' 项异常）') : '按当前筛选批量转发处理';
     $('excModalBody').innerHTML =
       '<div class="form-grid">' +
@@ -1313,8 +1343,14 @@ window.PROJECT = (function () {
       if (ta) { ta.select(); navigator.clipboard && navigator.clipboard.writeText(ta.value); toast('已复制到剪贴板，可直接粘贴至企微群'); }
     };
     $('pjFwdSubmit').onclick = async () => {
+      const btn = $('pjFwdSubmit');
+      if (!btn || btn.disabled || btn.dataset.busy === '1') return;
       const assignee = ($('pjFwdAssignee').value || '').trim();
       if (!assignee) { toast('请填写处理责任人', true); return; }
+      const origText = btn.textContent;
+      btn.dataset.busy = '1';
+      btn.disabled = true;
+      btn.textContent = '转发中…';
       try {
         const res = await apiPost('anomalies/forward', {
           project_no: ST.project, ids: ids, filter: filterObj,
@@ -1324,9 +1360,17 @@ window.PROJECT = (function () {
         $('pjFwdResult').style.display = 'block';
         $('pjWecomText').value = res.wecom_text || '';
         $('pjFwdCopy').style.display = '';
-        $('pjFwdSubmit').style.display = 'none';
+        btn.style.display = 'none';
+        btn.dataset.busy = '';
+        btn.disabled = false;
+        btn.textContent = origText;
         loadAnomalies();
-      } catch (e) { toast('转发失败：' + e.message, true); }
+      } catch (e) {
+        btn.dataset.busy = '';
+        btn.disabled = false;
+        btn.textContent = origText;
+        toast('转发失败：' + e.message, true);
+      }
     };
     if (window.EXC && EXC.setModalSize) EXC.setModalSize('');
     $('excMask').classList.add('active');
