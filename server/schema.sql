@@ -182,3 +182,24 @@ CREATE POLICY p_read  ON aps_stage_plan_runs  FOR SELECT USING (aps_current_role
 CREATE POLICY p_write ON aps_stage_plan_runs  FOR ALL    USING (aps_current_role() IN ('editor','admin'));
 CREATE POLICY p_read  ON aps_stage_plan_items FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
 CREATE POLICY p_write ON aps_stage_plan_items FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- 配料工序深度配置与实体载具台账（2 张表）
+ALTER TABLE aps_kitting_config   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_kitting_carriers ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON aps_kitting_config   FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_kitting_config   FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_kitting_carriers FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_kitting_carriers FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+
+-- 组对工序管工项目分配、加班计划与定额导入配置（3 张表）
+ALTER TABLE aps_fitup_allocations  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_fitup_overtime     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE aps_fitup_quota_config ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY p_read  ON aps_fitup_allocations  FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_fitup_allocations  FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_fitup_overtime     FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_fitup_overtime     FOR ALL    USING (aps_current_role() IN ('editor','admin'));
+CREATE POLICY p_read  ON aps_fitup_quota_config FOR SELECT USING (aps_current_role() IN ('viewer','editor','admin'));
+CREATE POLICY p_write ON aps_fitup_quota_config FOR ALL    USING (aps_current_role() IN ('editor','admin'));
