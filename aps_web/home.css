@@ -805,6 +805,77 @@ div.dm-wrap,
     max-height: none !important;
     overflow: auto !important;
   }
+
+  /* 紧凑顶部留白：为全部 6 个明细表工作页回收垂直可视空间（保留全部控件与列） */
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active > .main > .topbar,
+  body:has(
+    #app-plan.active #plan-view-detail.active,
+    #app-plan.active #plan-view-weekly.active,
+    #app-exception.active #exc-view-detail.active,
+    #app-todo.active,
+    #app-project.active #project-view-spools.active,
+    #app-energy.active #energy-view-ledger.active
+  ) .app.active > .main > .exc-topbar {
+    padding: 8px 20px;
+  }
+
+  #app-plan.active #plan-view-detail.active,
+  #app-plan.active #plan-view-weekly.active,
+  #app-exception.active #exc-view-detail.active,
+  #app-todo.active > .main > .view,
+  #app-project.active #project-view-spools.active,
+  #app-energy.active #energy-view-ledger.active {
+    padding: 10px 20px 10px;
+    gap: 8px;
+  }
+
+  #plan-view-detail.active > .panel > .panel-head,
+  #plan-view-weekly.active > .panel > .panel-head,
+  #exc-view-detail.active > .panel > .panel-head,
+  #app-todo.active > .main > .view > .panel > .panel-head {
+    padding: 8px 14px;
+  }
+
+  #plan-view-detail.active > .panel > .panel-body,
+  #plan-view-weekly.active > .panel > .panel-body,
+  #exc-view-detail.active > .panel > .panel-body,
+  #app-todo.active > .main > .view > .panel > .panel-body {
+    padding: 8px 14px;
+  }
+
+  #project-view-spools.active > .pj-panel {
+    padding: 10px 12px;
+  }
+
+  #project-view-spools.active > .pj-panel > .pj-toolbar,
+  #energy-view-ledger.active > .en-toolbar {
+    margin-bottom: 8px;
+    gap: 6px;
+  }
+
+  #app-todo.active .todo-sum {
+    margin-bottom: 8px;
+  }
+
+  #app-todo.active .todo-batch {
+    padding: 6px 10px;
+    margin-bottom: 8px;
+  }
+}
+
+/* 全局空状态条自动塌缩，杜绝空容器占据顶部垂直高度 */
+.pj-sync-bar:empty,
+.active-filter-bar:empty,
+.plan-pills:empty,
+.todo-sum:empty {
+  display: none !important;
 }
 
 @media (max-width: 900px) {
