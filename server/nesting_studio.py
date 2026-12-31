@@ -25,19 +25,34 @@ from server import schedule_config as sc
 
 # 常见 DN (mm) -> NPS (inch) 对照表，便于通用 Excel 既支持 NPS 也支持 DN
 DN_TO_NPS = {
+    6: 0.125, 8: 0.25, 10: 0.375,
     15: 0.5, 20: 0.75, 25: 1.0, 32: 1.25, 40: 1.5, 50: 2.0, 65: 2.5,
     80: 3.0, 100: 4.0, 125: 5.0, 150: 6.0, 200: 8.0, 250: 10.0,
     300: 12.0, 350: 14.0, 400: 16.0, 450: 18.0, 500: 20.0, 550: 22.0,
     600: 24.0, 650: 26.0, 700: 28.0, 750: 30.0, 800: 32.0, 850: 34.0,
-    900: 36.0, 1000: 40.0, 1050: 42.0, 1100: 44.0, 1200: 48.0, 1400: 56.0,
+    900: 36.0, 950: 38.0, 1000: 40.0, 1050: 42.0, 1100: 44.0, 1200: 48.0, 1400: 56.0,
 }
 
-# 默认下料设备工艺参数（与 spec/rules.json 四台标准设备对齐，可按车间实际自由增改）
+# ASME B36.10 / GB/T 17395 常见外径(mm) -> NPS(inch) 映射（支持 Φ168×7 / 219.1*8.18 解析）
+OD_MM_TO_NPS = [
+    (13.7, 0.25), (17.1, 0.375), (21.3, 0.5), (22.0, 0.5), (25.0, 0.75), (26.7, 0.75),
+    (32.0, 1.0), (33.4, 1.0), (34.0, 1.0), (38.0, 1.25), (42.2, 1.25), (45.0, 1.5),
+    (48.3, 1.5), (57.0, 2.0), (60.3, 2.0), (73.0, 2.5), (76.0, 2.5), (88.9, 3.0), (89.0, 3.0),
+    (108.0, 4.0), (114.3, 4.0), (133.0, 5.0), (141.3, 5.0), (159.0, 6.0), (168.0, 6.0), (168.3, 6.0),
+    (219.0, 8.0), (219.1, 8.0), (273.0, 10.0), (273.1, 10.0), (323.9, 12.0), (325.0, 12.0),
+    (355.6, 14.0), (377.0, 14.0), (406.4, 16.0), (426.0, 16.0), (457.0, 18.0), (480.0, 18.0),
+    (508.0, 20.0), (530.0, 20.0), (610.0, 24.0), (630.0, 24.0), (711.0, 28.0), (762.0, 30.0),
+    (813.0, 32.0), (914.0, 36.0), (1016.0, 40.0), (1219.0, 48.0),
+]
+
+# 默认下料设备工艺与产能参数（与 spec/workshops.json 对齐，含碳钢与有色车间）
 DEFAULT_CUTTING_DEVICES = [
     ('SAW', '无齿锯', 'ws_carbon', 0.5, 2.0, 3.0, 15.0, 20.0, 500.0, 500, '[6000]', 1, '小径直切设备，切缝 3mm，夹持端头余量小'),
     ('PLASMA_S', '小相贯', 'ws_carbon', 2.5, 12.0, 4.0, 25.0, 40.0, 600.0, 500, '[6000, 12000]', 1, '中小径相贯线等离子切割，含卡盘夹持尾料'),
     ('PLASMA_L', '大相贯', 'ws_carbon', 14.0, 36.0, 5.0, 30.0, 50.0, 800.0, 500, '[6000, 12000]', 1, '大径厚壁相贯线等离子切割'),
     ('FLAME', '磁力火焰', 'ws_carbon', 14.0, 60.0, 6.0, 30.0, 50.0, 800.0, 500, '[6000, 12000]', 1, '特大径/超厚壁火焰切割，切缝较宽'),
+    ('NF_SAW', '有色金属专用锯床', 'ws_nonferrous', 0.5, 200.0, 3.0, 15.0, 20.0, 500.0, 500, '[6000]', 1, '有色金属管材专用锯切设备'),
+    ('NF_PLASMA', '有色金属等离子切割机', 'ws_nonferrous', 2.5, 200.0, 4.0, 25.0, 40.0, 600.0, 500, '[6000, 12000]', 1, '有色金属管材等离子切割设备'),
 ]
 
 _CODE_RE = re.compile(r'^[A-Za-z0-9_.\-]{2,40}$')
@@ -67,6 +82,7 @@ STOCK_HEADER_ALIASES = {
     'material_code': ('材料编码', '物料编码', '料号', 'material_code', 'mat_code'),
     'material': ('材料描述', '材质', '材料', '钢种', 'material', 'mat'),
     'nps_raw': ('管径', 'nps', '公称直径', 'dn', '口径', '规格', 'size', 'd'),
+    'wall_thk': ('壁厚', 'sch', '壁厚等级', 'schedule', 'thk', 'wall'),
     'len_mm': ('长度', '实际长度', '母料长度', '长度(mm)', '实际长度(mm)', 'length', 'len', 'len_mm'),
     'qty': ('根数', '数量', '支数', 'qty', 'quantity', 'count'),
     'priority': ('优先顺序', '优先级', '顺序', 'priority', 'prio'),
@@ -139,10 +155,24 @@ def parse_nps_value(raw):
 
 _NPS_EXPLICIT_RE = re.compile(r'NPS\s*(\d+(?:\s+\d+/\d+|/\d+|\.\d+)?)', re.I)
 _INCH_RE = re.compile(r'(\d+(?:\s+\d+/\d+|/\d+|\.\d+)?)\s*(?:"|″|”|寸|in\b)', re.I)
+_OD_WT_RE = re.compile(r'(?:[ΦφØøD]|OD\s*)?(\d{2,4}(?:\.\d{1,2})?)\s*[×xX*]\s*(\d{1,2}(?:\.\d{1,2})?)')
+
+
+def _od_mm_to_nps(od_mm):
+    best_nps = None
+    best_diff = 9999.0
+    for ref_od, ref_nps in OD_MM_TO_NPS:
+        diff = abs(od_mm - ref_od)
+        if diff < best_diff:
+            best_diff = diff
+            best_nps = ref_nps
+    if best_nps is not None and best_diff <= max(2.5, od_mm * 0.03):
+        return best_nps
+    return None
 
 
 def _extract_nps_from_desc(raw):
-    """从材料描述/编码中保守提取管径（仅匹配 DN/NPS/英寸标记，避免误匹配 ASME B36.10 等标准号）。"""
+    """从材料描述/编码中提取管径（支持 DN / NPS / 英寸 / 国产外径×壁厚如 Φ168×7、219.1*8.18）。"""
     if raw is None:
         return None
     s = str(raw).strip()
@@ -160,7 +190,30 @@ def _extract_nps_from_desc(raw):
     m_in = _INCH_RE.search(s)
     if m_in:
         return parse_nps_value(m_in.group(1))
+    m_od = _OD_WT_RE.search(s)
+    if m_od:
+        try:
+            od_val = float(m_od.group(1))
+            nps_v = _od_mm_to_nps(od_val)
+            if nps_v is not None:
+                return nps_v
+        except Exception:
+            pass
     return None
+
+
+def _extract_wt_from_desc(raw):
+    """从材料描述中提取壁厚（如 Φ168×7 -> 7mm，SCH80 -> SCH80）。"""
+    s = str(raw or '').strip()
+    if not s:
+        return ''
+    m_od = _OD_WT_RE.search(s)
+    if m_od:
+        return m_od.group(2) + 'mm'
+    m_sch = re.search(r'\b(SCH\s*\d+S?|STD|XS|XXS)\b', s, re.I)
+    if m_sch:
+        return m_sch.group(1).upper().replace(' ', '')
+    return ''
 
 
 def _pick_sheet(wb, preferred_names):
@@ -188,14 +241,32 @@ def format_nps_label(d_val):
     return 'NPS %g' % d_f
 
 
+def _map_single_end(tok):
+    t = str(tok or '').strip().upper()
+    if t in ('BE', 'BW', 'V', 'BEVEL', '坡口', '对焊', '斜口'):
+        return 'BE'
+    if t in ('PE', 'SW', 'TE', 'PLAIN', '平口', '直切', '承插', '螺纹'):
+        return 'PE'
+    return None
+
+
 def norm_bevel_code(raw):
-    s = str(raw or '').strip().upper().replace('/', '-').replace('_', '-')
+    s = str(raw or '').strip().upper()
+    if not s:
+        return 'PE-PE'
+    s = re.sub(r'[/_\s—–]+', '-', s)
     if s in ('BE-BE', 'BE-PE', 'PE-BE', 'PE-PE'):
         return s
-    if s == 'BE':
-        return 'BE-BE'
-    if s == 'PE':
-        return 'PE-PE'
+    parts = [p for p in s.split('-') if p]
+    if len(parts) >= 2:
+        e1 = _map_single_end(parts[0])
+        e2 = _map_single_end(parts[1])
+        if e1 and e2:
+            return '%s-%s' % (e1, e2)
+    if len(parts) == 1:
+        e = _map_single_end(parts[0])
+        if e:
+            return '%s-%s' % (e, e)
     return 'PE-PE'
 
 
@@ -291,35 +362,57 @@ def init_nesting_db(c):
     c.execute('CREATE INDEX IF NOT EXISTS idx_nesting_segs_job ON aps_nesting_segments(job_id)')
     c.execute('CREATE INDEX IF NOT EXISTS idx_nesting_stock_job ON aps_nesting_stock(job_id)')
     sc.init_schedule_config_db(c)
-    for tbl, col, ddl in (
+    c.execute('''CREATE TABLE IF NOT EXISTS aps_nesting_stock_reservations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_id TEXT NOT NULL,
+        stock_id INTEGER NOT NULL,
+        qty INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT DEFAULT ''
+    )''')
+    c.execute('CREATE INDEX IF NOT EXISTS idx_nesting_stk_res_job ON aps_nesting_stock_reservations(job_id)')
+
+    _existing_tbls = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    _mig_list = [
         ('aps_nesting_jobs', 'project_no', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'material_code', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'spool_no', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'block_no', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'in_surface', "TEXT DEFAULT ''"),
+        ('aps_nesting_segments', 'manual_in_surface', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'surface_tier', 'INTEGER NOT NULL DEFAULT 3'),
         ('aps_nesting_segments', 'match_status', "TEXT DEFAULT 'pending'"),
         ('aps_nesting_segments', 'install_req_date', "TEXT DEFAULT ''"),
         ('aps_nesting_stock', 'material_code', "TEXT DEFAULT ''"),
+        ('aps_nesting_stock', 'wall_thk', "TEXT DEFAULT ''"),
         ('aps_nesting_stock', 'priority', 'INTEGER NOT NULL DEFAULT 0'),
         ('aps_cutting_device_profiles', 'machine_count', 'INTEGER NOT NULL DEFAULT 1'),
         ('aps_cutting_device_profiles', 'din_per_hour', 'REAL NOT NULL DEFAULT 15.0'),
         ('aps_cutting_device_profiles', 'setup_min', 'REAL NOT NULL DEFAULT 8.0'),
-    ):
+    ]
+    if 'remnants' in _existing_tbls:
+        _mig_list.extend([
+            ('remnants', 'material_code', "TEXT DEFAULT ''"),
+            ('remnants', 'material', "TEXT DEFAULT ''"),
+            ('remnants', 'd', 'REAL DEFAULT 0'),
+            ('remnants', 'wall_thk', "TEXT DEFAULT ''"),
+            ('remnants', 'heat_no', "TEXT DEFAULT ''"),
+            ('remnants', 'status', "TEXT DEFAULT 'available'"),
+            ('remnants', 'reserved_by_job', "TEXT DEFAULT ''"),
+            ('remnants', 'source_bin', "TEXT DEFAULT ''"),
+        ])
+    for tbl, col, ddl in _mig_list:
         cols = {r[1] for r in c.execute(f'PRAGMA table_info({tbl})').fetchall()}
         if col not in cols:
             c.execute(f'ALTER TABLE {tbl} ADD COLUMN {col} {ddl}')
 
-    cnt = c.execute('SELECT COUNT(*) FROM aps_cutting_device_profiles').fetchone()[0]
-    if cnt == 0:
-        ts = _now_str()
-        c.executemany(
-            '''INSERT OR IGNORE INTO aps_cutting_device_profiles
-               (code, name, workshop, d_min, d_max, kerf_mm, trim_head_mm, trim_tail_mm,
-                min_reusable_mm, tray_mix_penalty, default_stock_lengths, enabled, note, updated_by, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-            [row + ('system', ts) for row in DEFAULT_CUTTING_DEVICES],
-        )
+    ts = _now_str()
+    c.executemany(
+        '''INSERT OR IGNORE INTO aps_cutting_device_profiles
+           (code, name, workshop, d_min, d_max, kerf_mm, trim_head_mm, trim_tail_mm,
+            min_reusable_mm, tray_mix_penalty, default_stock_lengths, enabled, note, updated_by, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+        [row + ('system', ts) for row in DEFAULT_CUTTING_DEVICES],
+    )
     c.commit()
 
 
@@ -452,7 +545,7 @@ def parse_segments_excel(data_bytes):
         tray = str(_g('tray', '')).strip()
         if not tray and len(drawing_no) >= 4:
             tray = drawing_no[:4]
-        wall_thk = str(_g('wall_thk', '')).strip()
+        wall_thk = str(_g('wall_thk', '')).strip() or _extract_wt_from_desc(material)
         block_no = str(_g('block_no', '')).strip()
         in_surface = str(_g('in_surface', '')).strip()
         note = str(_g('note', '')).strip()
@@ -523,6 +616,7 @@ def parse_stock_excel(data_bytes):
             continue
         qty = _safe_int(_g('qty', 1), 1, 1, 500)
         priority = _safe_int(_g('priority', 0), 0, 0, 9999)
+        wall_thk = str(_g('wall_thk', '')).strip() or _extract_wt_from_desc(material)
         heat_no = str(_g('heat_no', '')).strip()
         note = str(_g('note', '')).strip()
         rows.append({
@@ -531,6 +625,7 @@ def parse_stock_excel(data_bytes):
             'material': material,
             'nps_raw': nps_raw or format_nps_label(d_val),
             'd': d_val,
+            'wall_thk': wall_thk,
             'len_mm': len_mm,
             'qty': qty,
             'priority': priority,
@@ -786,7 +881,9 @@ def enrich_job_segments(c, job_id, project_no=None):
                 sp_rec = spool_map[cand]
                 break
 
-        explicit_surf = str(seg.get('in_surface') or '').strip()
+        manual_surf = str(seg.get('manual_in_surface') or '').strip()
+        if not manual_surf and seg.get('match_status') == 'manual_surface':
+            manual_surf = str(seg.get('in_surface') or '').strip()
         tray_val = str(seg.get('tray') or '').strip()
         block_val = str(seg.get('block_no') or '').strip()
         spool_val = str(seg.get('spool_no') or '').strip()
@@ -800,11 +897,11 @@ def enrich_job_segments(c, job_id, project_no=None):
                 tray_val = sp_rec['fab_pallet']
             if sp_rec['block_no']:
                 block_val = sp_rec['block_no']
-            in_surf = explicit_surf or sp_rec['in_surface']
-        elif explicit_surf:
+            in_surf = manual_surf or sp_rec['in_surface']
+        elif manual_surf:
             manual_cnt += 1
             match_status = 'manual_surface'
-            in_surf = explicit_surf
+            in_surf = manual_surf
         else:
             match_status = 'unmatched'
             in_surf = ''
@@ -844,9 +941,15 @@ def enrich_job_segments(c, job_id, project_no=None):
         (pno, _now_str(), job_id),
     )
     c.commit()
+    cross_proj_warn = ''
+    if not pno and _table_exists(c, 'project_spools'):
+        p_cnt = c.execute("SELECT COUNT(DISTINCT project_no) FROM project_spools WHERE COALESCE(project_no,'') != ''").fetchone()[0]
+        if p_cnt > 1:
+            cross_proj_warn = '当前任务未绑定项目号，库内存在 %d 个项目，建议绑定具体项目号以避免同名托盘跨项目串单' % p_cnt
     return {
         'ok': True,
         'project_no': pno,
+        'cross_project_warning': cross_proj_warn,
         'total_segments': len(segs),
         'matched_count': matched_cnt,
         'manual_surface_count': manual_cnt,
@@ -963,6 +1066,124 @@ def build_cutting_plan_xlsx(job, result, use_composite_tray=False):
     widths = [7, 14, 24, 12, 10, 7, 18, 10, 10, 7, 8, 10, 10, 26]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+
+
+def _release_job_inventory(c, job_id):
+    """原子释放某套料任务预占的余料与在库不定尺母料。"""
+    if _table_exists(c, 'remnants'):
+        cols = {r[1] for r in c.execute('PRAGMA table_info(remnants)').fetchall()}
+        if 'reserved_by_job' in cols and 'status' in cols:
+            c.execute(
+                "UPDATE remnants SET status='available', reserved_by_job='' WHERE reserved_by_job=?",
+                (job_id,),
+            )
+    if _table_exists(c, 'aps_nesting_stock_reservations'):
+        c.execute('DELETE FROM aps_nesting_stock_reservations WHERE job_id=?', (job_id,))
+
+
+def _reserve_job_inventory(c, job_id, result):
+    """原子预占本次排程命中的余料与在库不定尺母料（防止多任务重复领料）。"""
+    _release_job_inventory(c, job_id)
+    rem_reserved = 0
+    stk_reserved = 0
+    stk_counts = {}
+    ts = _now_str()
+    for grp in (result.get('groups') or []):
+        for bn in (grp.get('bins') or []):
+            btype = bn.get('type')
+            if btype == 'remnant':
+                rid = str(bn.get('source_remnant_id') or bn.get('bin_id') or '').strip()
+                if rid and _table_exists(c, 'remnants'):
+                    cur = c.execute(
+                        '''UPDATE remnants SET status='reserved', reserved_by_job=?
+                           WHERE (remnant_no=? OR rkey=?)
+                             AND (COALESCE(status,'available')='available' OR reserved_by_job=?)''',
+                        (job_id, rid, rid, job_id),
+                    )
+                    rem_reserved += cur.rowcount
+            elif btype == 'stock_pool':
+                sid_raw = str(bn.get('source_stock_id') or '').strip()
+                if sid_raw.isdigit():
+                    sid = int(sid_raw)
+                    stk_counts[sid] = stk_counts.get(sid, 0) + 1
+    if stk_counts and _table_exists(c, 'aps_nesting_stock_reservations'):
+        for sid, q in stk_counts.items():
+            c.execute(
+                'INSERT INTO aps_nesting_stock_reservations(job_id, stock_id, qty, created_at) VALUES (?,?,?,?)',
+                (job_id, sid, q, ts),
+            )
+            stk_reserved += q
+    return {'remnants_reserved': rem_reserved, 'stock_bars_reserved': stk_reserved}
+
+
+def build_warehouse_picking_xlsx(job, result):
+    """生成车间仓库可直接执行的双 Sheet Excel：Sheet1《母管领料汇总单》+ Sheet2《余料回库标签单》。"""
+    wb = openpyxl.Workbook()
+    fill_h = PatternFill('solid', fgColor='1E3A5F')
+    font_h = Font(bold=True, color='FFFFFF')
+
+    ws1 = wb.active
+    ws1.title = '母管领料汇总单'
+    ws1.append(['来源区域', '材料编码', '材料描述', '管径(NPS)', '壁厚', '炉批号', '单根长度(mm)', '领用根数', '合计长度(m)', '涉及母管编号'])
+    for ci in range(1, 11):
+        cell = ws1.cell(row=1, column=ci)
+        cell.fill = fill_h
+        cell.font = font_h
+        cell.alignment = Alignment(horizontal='center')
+
+    agg = {}
+    src_map = {'remnant': '1-车间余料区', 'stock_pool': '2-在库不定尺区', 'new_stock': '3-标准新料补领区'}
+    for grp in (result.get('groups') or []):
+        d_val = grp.get('d', 0)
+        mat = str(grp.get('mat') or '')
+        mc = str(grp.get('material_code') or '')
+        wt = str(grp.get('wall_thk') or '')
+        for bn in (grp.get('bins') or []):
+            s_lbl = src_map.get(bn.get('type'), bn.get('type') or '')
+            heat = str(bn.get('heat_no') or '')
+            slen = int(round(float(bn.get('stock_len_mm') or 0)))
+            key = (s_lbl, mc, mat, format_nps_label(d_val), wt, heat, slen)
+            rec = agg.setdefault(key, {'cnt': 0, 'ids': []})
+            rec['cnt'] += 1
+            rec['ids'].append(str(bn.get('bin_id') or ''))
+
+    for key, rec in sorted(agg.items()):
+        s_lbl, mc, mat, nps, wt, heat, slen = key
+        ws1.append([s_lbl, mc, mat, nps, wt, heat, slen, rec['cnt'], round(slen * rec['cnt'] / 1000.0, 3), ', '.join(rec['ids'][:10])])
+    for i, w in enumerate([16, 18, 26, 12, 10, 14, 14, 10, 12, 28], 1):
+        ws1.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+    ws2 = wb.create_sheet('余料回库标签单')
+    ws2.append(['建议余料编号', '材料编码', '材料描述', '管径(NPS)', '壁厚', '炉批号', '可回库余长(mm)', '来源母管号', '归属表面档位'])
+    for ci in range(1, 10):
+        cell = ws2.cell(row=1, column=ci)
+        cell.fill = fill_h
+        cell.font = font_h
+        cell.alignment = Alignment(horizontal='center')
+
+    jid_tail = str(job.get('id') or 'JOB')[-4:]
+    for g_idx, grp in enumerate(result.get('groups') or [], 1):
+        d_val = grp.get('d', 0)
+        mat = str(grp.get('mat') or '')
+        mc = str(grp.get('material_code') or '')
+        wt = str(grp.get('wall_thk') or '')
+        for b_idx, bn in enumerate(grp.get('bins') or [], 1):
+            if bn.get('reusable') and float(bn.get('offcut_mm') or 0) > 0:
+                rno = 'REM-%s-%d-%d' % (jid_tail, g_idx, b_idx)
+                t_lbl = sc.SURFACE_TIER_LABELS.get(int(bn.get('surface_tier') or 3), 'T3-无表面处理/常规')
+                ws2.append([
+                    rno, mc, mat, format_nps_label(d_val), wt,
+                    str(bn.get('heat_no') or ''), int(round(float(bn.get('offcut_mm') or 0))),
+                    str(bn.get('bin_id') or ''), t_lbl,
+                ])
+    for i, w in enumerate([16, 18, 26, 12, 10, 14, 16, 16, 22], 1):
+        ws2.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -1175,6 +1396,26 @@ def install_routes(app_mod):
             finally:
                 c.close()
 
+        if p == '/api/nesting/export-picking':
+            job_id = (q.get('job_id') or q.get('id') or [''])[0].strip()
+            if not job_id:
+                return self.send_json({'ok': False, 'error': '缺少 job_id'}, 400)
+            c = app_mod.db()
+            try:
+                _ensure_tables(c)
+                cur = c.execute('SELECT * FROM aps_nesting_jobs WHERE id=?', (job_id,))
+                job = _row_to_dict(cur, cur.fetchone())
+                if not job:
+                    return self.send_json({'ok': False, 'error': '套料任务不存在'}, 404)
+                res = json.loads(job.get('result_json') or '{}')
+                if not res.get('groups'):
+                    return self.send_json({'ok': False, 'error': '该任务尚未执行套料求解，无法导出领料单'}, 400)
+                data = build_warehouse_picking_xlsx(job, res)
+                fname = '领料汇总与余料回库单_%s.xlsx' % re.sub(r'[^A-Za-z0-9_\-\u4e00-\u9fa5]', '_', job_id)
+                return _send_xlsx(self, data, fname)
+            finally:
+                c.close()
+
         return orig_api_get(self, p, q)
 
     def patched_api_post(self, p):
@@ -1289,6 +1530,7 @@ def install_routes(app_mod):
             if p == '/api/nesting/jobs/delete':
                 b = self.body_json()
                 jid = str(b.get('id') or '').strip()
+                _release_job_inventory(c, jid)
                 c.execute('DELETE FROM aps_nesting_segments WHERE job_id=?', (jid,))
                 c.execute('DELETE FROM aps_nesting_stock WHERE job_id=?', (jid,))
                 c.execute('DELETE FROM aps_nesting_jobs WHERE id=?', (jid,))
@@ -1319,12 +1561,12 @@ def install_routes(app_mod):
                 c.executemany(
                     '''INSERT INTO aps_nesting_segments
                        (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray, note,
-                        material_code, spool_no, block_no, in_surface, surface_tier, match_status)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                        material_code, spool_no, block_no, in_surface, manual_in_surface, surface_tier, match_status)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     [(jid, r['drawing_no'], r['material'], r['nps_raw'], r['d'], r['wall_thk'],
                       r['len_mm'], r['qty'], r['bevel_code'], r['tray'], r['note'],
                       r.get('material_code', ''), r.get('spool_no', ''),
-                      r.get('block_no', ''), r.get('in_surface', ''),
+                      r.get('block_no', ''), r.get('in_surface', ''), r.get('in_surface', ''),
                       sc.classify_surface_tier(r.get('in_surface', ''), rules)[0],
                       'manual_surface' if r.get('in_surface') else 'pending') for r in rows],
                 )
@@ -1404,9 +1646,9 @@ def install_routes(app_mod):
                     c.execute('DELETE FROM aps_nesting_stock WHERE job_id=?', (jid,))
                 c.executemany(
                     '''INSERT INTO aps_nesting_stock
-                       (job_id, stock_no, material, nps_raw, d, len_mm, qty, heat_no, source_type, status, note, material_code, priority)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                    [(jid, r['stock_no'], r['material'], r['nps_raw'], r['d'], r['len_mm'],
+                       (job_id, stock_no, material, nps_raw, d, wall_thk, len_mm, qty, heat_no, source_type, status, note, material_code, priority)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    [(jid, r['stock_no'], r['material'], r['nps_raw'], r['d'], r.get('wall_thk', ''), r['len_mm'],
                       r['qty'], r['heat_no'], 'stock_pool', 'available', r['note'],
                       r.get('material_code', ''), int(r.get('priority') or 0)) for r in rows],
                 )
@@ -1515,6 +1757,14 @@ def install_routes(app_mod):
                             'note': str(s.get('note') or ''),
                         })
 
+                other_res = {}
+                if _table_exists(c, 'aps_nesting_stock_reservations'):
+                    for rr in c.execute(
+                        'SELECT stock_id, SUM(qty) FROM aps_nesting_stock_reservations WHERE job_id != ? GROUP BY stock_id',
+                        (jid,),
+                    ).fetchall():
+                        other_res[int(rr[0])] = int(rr[1] or 0)
+
                 cur_k = c.execute(
                     """SELECT * FROM aps_nesting_stock
                        WHERE (job_id=? OR job_id='') AND status='available'
@@ -1525,33 +1775,51 @@ def install_routes(app_mod):
                 stock_items = []
                 for r in cur_k.fetchall():
                     rd = _row_to_dict(cur_k, r)
+                    avail_q = max(0, int(rd['qty'] or 1) - other_res.get(int(rd['id']), 0))
+                    if avail_q <= 0:
+                        continue
                     stock_items.append({
                         'id': rd['stock_no'],
+                        'source_stock_id': str(rd['id']),
                         'len_mm': float(rd['len_mm']),
                         'd': float(rd['d']),
                         'mat': str(rd['material'] or ''),
-                        'qty': int(rd['qty'] or 1),
+                        'material_code': str(rd.get('material_code') or ''),
+                        'wall_thk': str(rd.get('wall_thk') or ''),
+                        'qty': avail_q,
+                        'priority': int(rd.get('priority') or 0),
                         'heat_no': str(rd.get('heat_no') or ''),
                     })
 
                 remnants_list = []
-                if use_rem:
+                if use_rem and _table_exists(c, 'remnants'):
                     cur_r = c.execute(
                         '''SELECT r.remnant_no, r.rkey, r.remnant_len,
-                                  COALESCE(dr.d, 0) AS d, COALESCE(dr.material, '') AS material
+                                  COALESCE(NULLIF(r.d, 0), dr.d, 0) AS d,
+                                  COALESCE(NULLIF(r.material, ''), dr.material, '') AS material,
+                                  COALESCE(r.material_code, '') AS material_code,
+                                  COALESCE(r.wall_thk, '') AS wall_thk,
+                                  COALESCE(r.heat_no, '') AS heat_no
                            FROM remnants r
                            LEFT JOIN detail_rows dr ON dr.batch = r.batch
                              AND (dr.device || '|' || dr.raw_no || '|' || dr.cut_no) = r.rkey
-                           WHERE r.remnant_len > 0'''
+                           WHERE r.remnant_len > 0
+                             AND (COALESCE(r.status, 'available') = 'available' OR r.reserved_by_job = ?)''',
+                        (jid,),
                     )
                     for r in cur_r.fetchall():
                         rd = _row_to_dict(cur_r, r)
                         if float(rd['d'] or 0) > 0:
+                            rid = rd['remnant_no'] or rd['rkey']
                             remnants_list.append({
-                                'id': rd['remnant_no'] or rd['rkey'],
+                                'id': rid,
+                                'source_remnant_id': rid,
                                 'len_mm': float(rd['remnant_len']),
                                 'd': float(rd['d']),
                                 'mat': str(rd['material'] or ''),
+                                'material_code': str(rd.get('material_code') or ''),
+                                'wall_thk': str(rd.get('wall_thk') or ''),
+                                'heat_no': str(rd.get('heat_no') or ''),
                             })
 
                 devices = list_devices(c)
@@ -1569,6 +1837,12 @@ def install_routes(app_mod):
                         'fallback_lengths_mm': fallbacks or dv.get('default_stock_lengths_list') or [6000, 12000],
                     }
 
+                max_gap_days = int(
+                    b.get('max_mix_date_gap_days')
+                    if b.get('max_mix_date_gap_days') is not None
+                    else surf_rules.get('due_window_days', 7)
+                )
+                isolate_ov = bool(b.get('isolate_oversize', False))
                 res = rn.optimize_batch(
                     segs_expanded,
                     remnants_all=remnants_list,
@@ -1577,6 +1851,8 @@ def install_routes(app_mod):
                     time_limit_sec=time_limit,
                     device_resolver=_dev_resolver,
                     allow_cross_tier_mix=allow_cross_tier,
+                    max_mix_date_gap_days=max_gap_days,
+                    isolate_oversize=isolate_ov,
                 )
 
                 summary = {
@@ -1624,6 +1900,14 @@ def install_routes(app_mod):
                 b = self.body_json()
                 jid = str(b.get('job_id') or '').strip()
                 batch = app_mod._safe_batch(b.get('batch') or jid)
+                if _table_exists(c, 'reports'):
+                    rep_cnt = c.execute('SELECT COUNT(*) FROM reports WHERE batch=?', (batch,)).fetchone()[0]
+                    if rep_cnt > 0 and not b.get('force_overwrite') and not b.get('freeze_completed'):
+                        return self.send_json({
+                            'ok': False,
+                            'error': '批次 %s 已有 %d 条现场报工记录，为防止冲毁报工进度，请新建批次或开启冻结已完成母料后再排程' % (batch, rep_cnt),
+                            'report_count': rep_cnt,
+                        }, 409)
                 code, payload, job, res, segs_expanded = _run_solve_for_job(jid, b)
                 if code != 200:
                     return self.send_json(payload, code)
@@ -1668,10 +1952,12 @@ def install_routes(app_mod):
                     'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
                     (batch, 'tray', tray_fname, len(tray_bytes), tray_path, who, app_mod.now()),
                 )
+                inv_res = _reserve_job_inventory(c, jid, res)
                 c.execute('UPDATE aps_nesting_jobs SET batch=?, updated_at=? WHERE id=?', (batch, _now_str(), jid))
                 app_mod.log_event(
                     c, batch, '一键套料排程',
-                    '任务 %s 绑定项目 %s（直通项目需求+3级表面处理优先级）' % (jid, job.get('project_no') or '未绑定'),
+                    '任务 %s 绑定项目 %s（直通项目需求+3级表面处理优先级，预占余料 %d 根 / 不定尺 %d 根）'
+                    % (jid, job.get('project_no') or '未绑定', inv_res['remnants_reserved'], inv_res['stock_bars_reserved']),
                     who,
                 )
                 c.commit()
@@ -1700,15 +1986,16 @@ def install_routes(app_mod):
                     'project_no': job.get('project_no') or '',
                     'summary': payload.get('summary'),
                     'enrichment': payload.get('enrichment'),
+                    'reservations': inv_res,
                     'stages': stage_results,
                     'result': res,
                 })
 
-            # 8) 一键推送套料清单至下料批次（打通 column_prep -> din -> aps -> worker_sheet）
+            # 8) 一键推送套料清单至下料批次（与 solve-and-schedule 统一口径：复合托盘 + 优先级表 + 库存预占）
             if p == '/api/nesting/push-to-batch':
                 b = self.body_json()
                 jid = str(b.get('job_id') or '').strip()
-                batch = app_mod._safe_batch(b.get('batch') or '')
+                batch = app_mod._safe_batch(b.get('batch') or jid)
                 cur = c.execute('SELECT * FROM aps_nesting_jobs WHERE id=?', (jid,))
                 job = _row_to_dict(cur, cur.fetchone())
                 if not job:
@@ -1716,10 +2003,11 @@ def install_routes(app_mod):
                 res = json.loads(job.get('result_json') or '{}')
                 if not res.get('groups'):
                     return self.send_json({'ok': False, 'error': '请先执行套料求解再推送'}, 400)
-                data = build_cutting_plan_xlsx(job, res)
+                data = build_cutting_plan_xlsx(job, res, use_composite_tray=True)
                 d_dir = os.path.join(app_mod.STORAGE, 'imports', batch)
                 os.makedirs(d_dir, exist_ok=True)
-                fname = '套料清单_%s.xlsx' % re.sub(r'[^A-Za-z0-9_\-]', '_', jid)
+                safe_jid = re.sub(r'[^A-Za-z0-9_\-]', '_', jid)
+                fname = '套料清单_%s.xlsx' % safe_jid
                 fpath = os.path.join(d_dir, fname)
                 with open(fpath, 'wb') as f:
                     f.write(data)
@@ -1727,12 +2015,24 @@ def install_routes(app_mod):
                     'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
                     (batch, 'nesting', fname, len(data), fpath, who, app_mod.now()),
                 )
+                cur_s = c.execute('SELECT * FROM aps_nesting_segments WHERE job_id=? ORDER BY id ASC', (jid,))
+                seg_rows = [_row_to_dict(cur_s, r) for r in cur_s.fetchall()]
+                tray_bytes = build_demand_tray_xlsx(seg_rows, use_composite_key=True)
+                tray_fname = '托盘需求优先级_%s.xlsx' % safe_jid
+                tray_path = os.path.join(d_dir, tray_fname)
+                with open(tray_path, 'wb') as f:
+                    f.write(tray_bytes)
+                c.execute(
+                    'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
+                    (batch, 'tray', tray_fname, len(tray_bytes), tray_path, who, app_mod.now()),
+                )
+                inv_res = _reserve_job_inventory(c, jid, res)
                 c.execute('UPDATE aps_nesting_jobs SET batch=?, updated_at=? WHERE id=?', (batch, _now_str(), jid))
-                app_mod.log_event(c, batch, '套料推送', '从下料段套料推送 ' + fname, who)
+                app_mod.log_event(c, batch, '套料推送', '从下料段套料推送 ' + fname + '（含项目需求+3级表面优先级）', who)
                 c.commit()
-                return self.send_json({'ok': True, 'batch': batch, 'filename': fname, 'size': len(data)})
+                return self.send_json({'ok': True, 'batch': batch, 'filename': fname, 'tray_filename': tray_fname, 'size': len(data), 'reservations': inv_res})
 
-            # 9) 将产生的可复用余料一键回库到车间 remnants 表
+            # 9) 将产生的可复用余料一键回库到车间 remnants 表（写入完整物理规格，立即可供后续任务复算）
             if p == '/api/nesting/commit-remnants':
                 b = self.body_json()
                 jid = str(b.get('job_id') or '').strip()
@@ -1744,24 +2044,117 @@ def install_routes(app_mod):
                 res = json.loads(job.get('result_json') or '{}')
                 added = 0
                 for g_idx, grp in enumerate(res.get('groups') or [], 1):
+                    g_d = float(grp.get('d') or 0)
+                    g_mat = str(grp.get('mat') or '')
+                    g_mc = str(grp.get('material_code') or '')
+                    g_wt = str(grp.get('wall_thk') or '')
                     for b_idx, bn in enumerate(grp.get('bins') or [], 1):
                         if bn.get('reusable') and float(bn.get('offcut_mm') or 0) > 0:
                             rkey = 'NEST|%s|G%d-B%d' % (jid, g_idx, b_idx)
                             rno = 'REM-%s-%d-%d' % (jid[-4:], g_idx, b_idx)
                             c.execute(
                                 '''INSERT OR REPLACE INTO remnants
-                                   (batch, rkey, remnant_len, remnant_no, operator, created_at)
-                                   VALUES (?,?,?,?,?,?)''',
-                                (batch, rkey, float(bn['offcut_mm']), rno, who, app_mod.now()),
+                                   (batch, rkey, remnant_len, remnant_no, operator, created_at,
+                                    material_code, material, d, wall_thk, heat_no, status, reserved_by_job, source_bin)
+                                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                                (batch, rkey, float(bn['offcut_mm']), rno, who, app_mod.now(),
+                                 g_mc, g_mat, g_d, g_wt, str(bn.get('heat_no') or ''),
+                                 'available', '', str(bn.get('bin_id') or '')),
                             )
                             added += 1
                 c.commit()
                 return self.send_json({'ok': True, 'committed_count': added})
 
+            # 10) 释放套料任务预占的余料与不定尺母料
+            if p == '/api/nesting/release-reservations':
+                b = self.body_json()
+                jid = str(b.get('job_id') or '').strip()
+                if not jid:
+                    return self.send_json({'ok': False, 'error': '缺少 job_id'}, 400)
+                _release_job_inventory(c, jid)
+                c.commit()
+                return self.send_json({'ok': True, 'job_id': jid})
+
             return self.send_json({'ok': False, 'error': '未知套料接口: ' + p}, 404)
         finally:
             c.close()
 
+
+    orig_apply_ws_params = app_mod._apply_workshop_params
+
+    def patched_apply_workshop_params(c, batch, rules, ws_spec):
+        eff_rules, eff_ws_spec, ws_obj, snap = orig_apply_ws_params(c, batch, rules, ws_spec)
+        ws_id = snap.get('workshop') or 'ws_carbon'
+        applied = dict(snap.get('overrides') or {})
+        cal = eff_rules['aps']['calendar']
+
+        def _num(v, cast=float):
+            try:
+                return cast(v)
+            except Exception:
+                return None
+
+        try:
+            tbls = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if 'aps_schedule_config' in tbls:
+                cp = sc.get_cutting_params(c) or {}
+                if cp.get('updated_by') and cp.get('updated_by') != 'system':
+                    for ck, tk, cast in (('daily_hours', 'shift_hours', float), ('overtime_hours', 'overtime_hours', float)):
+                        if tk not in applied:
+                            v = _num(cp.get(ck), cast)
+                            if v is not None and v >= 0:
+                                cal[tk] = v
+                                applied['cutting_params.' + ck] = v
+                    if 'cutting_params.daily_hours' in applied or 'cutting_params.overtime_hours' in applied:
+                        cal['daily_window_min'] = int(round((float(cal['shift_hours']) + float(cal['overtime_hours'])) * 60))
+                        applied['daily_window_min'] = cal['daily_window_min']
+                    if 'crew_total' not in applied:
+                        v_crew = _num(cp.get('crew_total'), int)
+                        if v_crew is not None and v_crew >= 1:
+                            eff_rules['aps']['crew_total'] = v_crew
+                            applied['cutting_params.crew_total'] = v_crew
+            if 'aps_cutting_device_profiles' in tbls:
+                _code_to_dev = {
+                    'SAW': 'dev_saw', 'PLASMA_S': 'dev_small',
+                    'PLASMA_L': 'dev_big', 'FLAME': 'dev_flame',
+                    'NF_SAW': 'dev_nf_saw', 'NF_PLASMA': 'dev_nf_plasma',
+                }
+                dev_map_pre = {d.get('id'): d for d in ws_obj.get('devices', []) if d.get('id')}
+                shift_h_now = float(cal.get('shift_hours') or 8.0)
+                prows = c.execute(
+                    '''SELECT code, name, d_min, d_max, machine_count, din_per_hour, setup_min, enabled, updated_by
+                       FROM aps_cutting_device_profiles WHERE workshop=?''',
+                    (ws_id,),
+                ).fetchall()
+                for pr in prows:
+                    code_u = str(pr['code'] or '').strip().upper()
+                    did = _code_to_dev.get(code_u)
+                    if not did:
+                        for d_id, d_obj in dev_map_pre.items():
+                            if str(d_obj.get('name') or '').strip() == str(pr['name'] or '').strip():
+                                did = d_id
+                                break
+                    if did and did in dev_map_pre:
+                        vals = dev_map_pre[did].get('vals') or {}
+                        if code_u == 'PLASMA_S' and float(pr['d_min'] or 0) > 0 and float(vals.get('dmin') or 0) > float(pr['d_min']):
+                            vals['dmin'] = float(pr['d_min'])
+                        if str(pr['updated_by'] or '') != 'system':
+                            vals['count'] = int(pr['machine_count'] or 1) if int(pr['enabled'] or 0) else 0
+                            vals['dmin'] = float(pr['d_min'] or 0.0)
+                            vals['dmax'] = float(pr['d_max'] or 200.0)
+                            dph = float(pr['din_per_hour'] or 0.0)
+                            if dph > 0:
+                                vals['rate'] = max(1, int(round(dph * shift_h_now)))
+                            vals['changeover'] = max(0, int(round(float(pr['setup_min'] or 0.0))))
+                            applied['device_profile.' + code_u] = {
+                                'target_id': did, 'count': vals['count'], 'rate': vals['rate'],
+                                'dmin': vals['dmin'], 'dmax': vals['dmax'], 'changeover': vals['changeover'],
+                            }
+        except Exception:
+            pass
+        return eff_rules, eff_ws_spec, ws_obj, {'workshop': ws_id, 'overrides': applied}
+
+    app_mod._apply_workshop_params = patched_apply_workshop_params
     app_mod.init_db = patched_init_db
     app_mod.Handler.api_get = patched_api_get
     app_mod.Handler.api_post = patched_api_post
