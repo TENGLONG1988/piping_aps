@@ -1,21 +1,39 @@
 /* ==========================================================================
    下料段套料工作台（nesting_studio.css）
-   严格遵循 Single Scroll Authority：外层锁视口，仅激活内容区内部单一纵向滚动
+   紧凑顶部 + 零遮挡滚动：压缩顶栏与冗余留白，明细表与排料图拥有充足双向滚动视口
    ========================================================================== */
 #app-cutting:has(#view-nesting.active) > .main {
-  height: calc(100vh - 52px);
+  height: calc(100vh - 54px);
+  min-height: calc(100vh - 54px);
   overflow: hidden !important;
   display: flex;
   flex-direction: column;
 }
+
+/* 压缩顶部 header.topbar，消除套料与排产页顶部大块留白 */
+#app-cutting:has(#view-nesting.active) > .main > .topbar {
+  padding: 6px 16px;
+  gap: 8px;
+  min-height: 40px;
+  position: static;
+}
+#app-cutting:has(#view-nesting.active) > .main > .topbar .crumb {
+  display: none;
+}
+#app-cutting:has(#view-nesting.active) > .main > .topbar h1 {
+  font-size: 15px;
+  margin: 0;
+  line-height: 1.2;
+}
+
 #view-nesting.active {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden !important;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-bottom: 6px;
+  gap: 6px;
+  padding: 8px 14px 10px !important;
 }
 
 .ns-wrap {
@@ -23,40 +41,48 @@
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
-  gap: 10px;
+  gap: 6px;
 }
 
-/* 顶部任务栏 + 工序演进条 */
+/* 顶部任务栏（紧凑化，不浪费纵向空间） */
 .ns-jobbar {
   flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 6px 8px;
+  padding: 6px 10px;
   background: var(--card, #ffffff);
   border: 1px solid var(--line, #e2e8f0);
-  border-radius: 10px;
+  border-radius: 8px;
 }
 .ns-jobbar-left, .ns-jobbar-right {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+}
+.ns-jobbar .btn,
+.ns-toolbar .btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  line-height: 26px;
 }
 .ns-select, .ns-input {
-  height: 32px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 8px;
   border: 1px solid var(--line, #cbd5e1);
   border-radius: 6px;
   background: var(--bg, #ffffff);
   color: var(--ink, #0f172a);
-  font-size: 13px;
+  font-size: 12.5px;
+  box-sizing: border-box;
 }
-.ns-select { min-width: 190px; }
-.ns-input-sm { width: 88px; }
-.ns-input-md { width: 140px; }
+.ns-select { min-width: 150px; max-width: 240px; }
+.ns-input-sm { width: 82px; }
+.ns-input-md { width: 128px; }
 
 .ns-roadmap {
   font-size: 11px;
@@ -64,7 +90,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 999px;
   background: rgba(37, 99, 235, 0.08);
   border: 1px solid rgba(37, 99, 235, 0.22);
@@ -77,25 +103,27 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   border-bottom: 1px solid var(--line, #e2e8f0);
-  padding: 0 4px;
+  padding: 0 2px;
 }
 .ns-tab-list {
   display: flex;
-  gap: 4px;
+  gap: 2px;
+  overflow-x: auto;
 }
 .ns-tab {
   appearance: none;
   border: none;
   background: transparent;
   color: var(--muted, #64748b);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  padding: 8px 14px;
+  padding: 5px 12px;
   cursor: pointer;
   border-bottom: 2px solid transparent;
   transition: color .15s, border-color .15s;
+  white-space: nowrap;
 }
 .ns-tab:hover { color: var(--ink, #0f172a); }
 .ns-tab.active {
@@ -104,22 +132,24 @@
 }
 .ns-tab-badge {
   display: inline-block;
-  margin-left: 5px;
-  padding: 1px 6px;
+  margin-left: 4px;
+  padding: 0 5px;
   border-radius: 999px;
   font-size: 11px;
   background: rgba(148, 163, 184, 0.18);
   color: var(--ink, #334155);
 }
 
-/* 主体内容面板：唯一纵向滚动容器 */
+/* 主体内容面板：允许纵向滚动，彻底杜绝子卡片/表格被裁切遮挡 */
 .ns-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  overflow: hidden;
+  gap: 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
 }
 .ns-toolbar {
   flex: 0 0 auto;
@@ -127,8 +157,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 6px 10px;
   background: var(--card, #ffffff);
   border: 1px solid var(--line, #e2e8f0);
   border-radius: 8px;
@@ -137,23 +167,29 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-.ns-scroll-pane {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  background: var(--card, #ffffff);
-  border: 1px solid var(--line, #e2e8f0);
-  border-radius: 10px;
-  padding: 0;
+  gap: 6px;
 }
 
-/* 表格 */
+/* 明细/排料滚动区：保证最小可视高度且支持双向滚动，绝不遮挡右侧列与底部行 */
+.ns-scroll-pane {
+  flex: 1 1 auto;
+  min-height: 360px;
+  overflow: auto;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--line, #e2e8f0);
+  border-radius: 8px;
+  padding: 0;
+}
+.ns-param-card .ns-scroll-pane {
+  min-height: 220px;
+  max-height: 55vh;
+}
+
+/* 表格（紧凑排版，单屏多展示明细行） */
 .ns-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .ns-table thead th {
   position: sticky;
@@ -163,12 +199,12 @@
   color: var(--muted, #475569);
   font-weight: 600;
   text-align: left;
-  padding: 9px 10px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--line, #e2e8f0);
   white-space: nowrap;
 }
 .ns-table tbody td {
-  padding: 7px 10px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--line, #f1f5f9);
   color: var(--ink, #0f172a);
   vertical-align: middle;
@@ -178,54 +214,55 @@
 }
 .ns-num { font-variant-numeric: tabular-nums; text-align: right; }
 
-/* 快捷录入行 */
+/* 快捷录入行（按需展开） */
 .ns-add-form {
   flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 6px 10px;
   background: rgba(37, 99, 235, 0.04);
   border: 1px dashed rgba(37, 99, 235, 0.3);
   border-radius: 8px;
 }
 
-/* KPI 汇总条 */
+/* KPI 汇总条（紧凑单行，把高度让给排料图） */
 .ns-kpis {
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 6px;
 }
 .ns-kpi {
   background: var(--card, #ffffff);
   border: 1px solid var(--line, #e2e8f0);
   border-radius: 8px;
-  padding: 9px 12px;
+  padding: 6px 10px;
 }
-.ns-kpi-lbl { font-size: 11.5px; color: var(--muted, #64748b); }
+.ns-kpi-lbl { font-size: 11px; color: var(--muted, #64748b); }
 .ns-kpi-val {
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--ink, #0f172a);
   font-variant-numeric: tabular-nums;
-  margin-top: 2px;
+  margin-top: 1px;
+  line-height: 1.2;
 }
 .ns-kpi-val.good { color: #059669; }
 .ns-kpi-val.brand { color: var(--brand, #2563eb); }
-.ns-kpi-sub { font-size: 11px; color: var(--muted, #64748b); margin-top: 2px; }
+.ns-kpi-sub { font-size: 10.5px; color: var(--muted, #64748b); margin-top: 1px; }
 
 /* 1D 排料条形图 */
 .ns-plan-inner {
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 .ns-group-card {
   border: 1px solid var(--line, #e2e8f0);
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
 }
 .ns-group-head {
@@ -233,21 +270,21 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px;
+  gap: 6px;
+  padding: 7px 10px;
   background: rgba(148, 163, 184, 0.1);
   border-bottom: 1px solid var(--line, #e2e8f0);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .ns-group-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  font-size: 12px;
+  gap: 8px;
+  font-size: 11.5px;
   color: var(--muted, #475569);
 }
 .ns-bin-row {
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--line, #f1f5f9);
 }
 .ns-bin-row:last-child { border-bottom: none; }
@@ -256,27 +293,37 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-  font-size: 12px;
+  gap: 6px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
 }
 .ns-tag {
   display: inline-flex;
   align-items: center;
-  padding: 1px 7px;
+  padding: 1px 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
 }
 .ns-tag-rem { background: rgba(16, 185, 129, 0.15); color: #047857; }
 .ns-tag-stk { background: rgba(37, 99, 235, 0.14); color: #1d4ed8; }
 .ns-tag-new { background: rgba(245, 158, 11, 0.16); color: #b45309; }
 .ns-tag-scrap { background: rgba(100, 116, 139, 0.16); color: #475569; }
+.ns-type-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
 
 .ns-bar-track {
   display: flex;
   width: 100%;
-  height: 30px;
+  height: 28px;
   border-radius: 6px;
   overflow: hidden;
   background: rgba(148, 163, 184, 0.18);
@@ -333,16 +380,16 @@
 }
 
 .ns-empty {
-  padding: 36px 20px;
+  padding: 28px 18px;
   text-align: center;
   color: var(--muted, #64748b);
   font-size: 13px;
 }
 
 .ns-btn-xs {
-  height: 26px;
-  padding: 0 8px;
-  font-size: 12px;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
   border-radius: 5px;
   cursor: pointer;
 }
@@ -359,14 +406,15 @@
 [data-theme="dark"] .ns-tag-new { color: #fcd34d; }
 [data-theme="dark"] .ns-bar-offcut-reus { color: #6ee7b7; }
 [data-theme="dark"] .ns-bar-offcut-scrap { color: #cbd5e1; }
+[data-theme="dark"] .ns-type-badge { color: #fca5a5; }
 
-/* 3级内表面处理档位与诊断告警 */
+/* 3级优先级档位与诊断告警 */
 .ns-tier-pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -378,68 +426,70 @@
 [data-theme="dark"] .ns-tier-3 { color: #cbd5e1; }
 
 .ns-tier-strip {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 6px;
+  padding: 5px 10px;
   background: var(--card, #fff);
   border: 1px solid var(--border, #e2e8f0);
   border-radius: 8px;
-  margin-bottom: 10px;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .ns-warn-box {
-  padding: 10px 14px;
+  flex: 0 0 auto;
+  padding: 7px 10px;
   border-radius: 8px;
-  margin-bottom: 10px;
   background: rgba(245, 158, 11, 0.10);
   border: 1px solid rgba(217, 119, 6, 0.40);
   color: #92400e;
-  font-size: 12.5px;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.45;
 }
 [data-theme="dark"] .ns-warn-box { color: #fde68a; }
 
 .ns-param-card {
-  margin-top: 14px;
-  padding: 14px 16px;
-  border-radius: 10px;
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border-radius: 8px;
   border: 1px solid var(--border, #e2e8f0);
   background: var(--card, #fff);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .ns-param-card h3 {
-  margin: 0 0 8px 0;
-  font-size: 14.5px;
+  margin: 0;
+  font-size: 13.5px;
 }
 .ns-surf-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 10px;
-  margin-bottom: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
 }
 .ns-surf-field label {
   display: block;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted, #64748b);
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 .ns-surf-field textarea, .ns-surf-field input[type="number"] {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 8px;
+  padding: 5px 7px;
   border-radius: 6px;
   border: 1px solid var(--border, #cbd5e1);
   background: var(--bg, #f8fafc);
   color: var(--text, #0f172a);
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .ns-info-banner {
-  padding: 10px 14px;
+  padding: 8px 12px;
   border-radius: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
   background: rgba(37, 99, 235, 0.08);
   border: 1px solid rgba(37, 99, 235, 0.25);
-  font-size: 12.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.45;
 }
