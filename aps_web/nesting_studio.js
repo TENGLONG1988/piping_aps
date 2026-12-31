@@ -488,8 +488,9 @@
       <div class="ns-toolbar">
         <div class="ns-toolbar-group">
           <a class="btn" href="/api/nesting/template" download>⬇ 下载通用导入模板 (.xlsx)</a>
+          <a class="btn" href="/api/nesting/template-cut-segments" download="1、下料段模板.xlsx">⬇ 1、下料段模板 (.xlsx)</a>
           ${canEdit() ? `<label class="btn primary" style="cursor:pointer">⬆ 导入下料段 Excel<input type="file" id="nsSegFile" accept=".xlsx,.xlsm" style="display:none"></label>` : ''}
-          <span style="font-size:12px;color:var(--muted)">支持通用表头自动识别（图号/材质/管径NPS或DN/下料长度/数量/端面代码/托盘号）</span>
+          <span style="font-size:12px;color:var(--muted)">兼容通用表头及《1、下料段模板.xlsx》（材料编码/材料描述/管段号/下料段号/坡口形式/长度；材料描述须含如 NPS 6 / DN150 / 6"）</span>
         </div>
       </div>
       ${canEdit() ? `
@@ -544,6 +545,7 @@
       <div class="ns-toolbar">
         <div class="ns-toolbar-group">
           <a class="btn" href="/api/nesting/stock-template" download>⬇ 下载不定尺母料模板 (.xlsx)</a>
+          <a class="btn" href="/api/nesting/template-raw-materials" download="2、原材料模板.xlsx">⬇ 2、原材料模板 (.xlsx)</a>
           ${canEdit() ? `<label class="btn primary" style="cursor:pointer">⬆ 导入不定尺母料 Excel<input type="file" id="nsStkFile" accept=".xlsx,.xlsm" style="display:none"></label>` : ''}
           <span style="font-size:12px;color:var(--muted)">${remNote}</span>
         </div>
