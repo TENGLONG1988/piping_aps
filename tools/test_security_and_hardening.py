@@ -115,6 +115,22 @@ def test_single_scroll_authority_css():
         assert view_sel in home_css, f'home.css missing locked viewport rule for {view_sel}'
 
 
+def test_project_sync_bar_and_compact_top_chrome():
+    pj_js = (ROOT / 'aps_web' / 'project.js').read_text(encoding='utf-8')
+    pj_css = (ROOT / 'aps_web' / 'project.css').read_text(encoding='utf-8')
+    home_css = (ROOT / 'aps_web' / 'home.css').read_text(encoding='utf-8')
+    # Both import timestamps must remain wired inside inline header strip
+    assert 'id="pjSyncBar"' in pj_js, 'project.js missing pjSyncBar'
+    assert 'p.last_batch' in pj_js and 'p.last_demand_batch' in pj_js, 'project.js missing import timestamp sources'
+    assert 'margin: 0;' in pj_css and 'padding: 3px 20px;' in pj_css, 'project.css missing ultra-compact sync bar'
+    assert '.pj-sync-bar:empty' in pj_css, 'project.css missing empty sync bar collapse rule'
+    # Shared compact top chrome and empty-container guards across all sibling detail views
+    for sel in ('.pj-sync-bar:empty', '.active-filter-bar:empty', '.plan-pills:empty', '.todo-sum:empty'):
+        assert sel in home_css, f'home.css missing empty collapse guard for {sel}'
+    assert 'padding: 8px 20px;' in home_css, 'home.css missing compact detail topbar padding'
+    assert 'padding: 10px 20px 10px;' in home_css, 'home.css missing compact detail view padding'
+
+
 if __name__ == '__main__':
     test_dockerignore_excludes_runtime_and_secrets()
     test_schema_sql_covers_all_tables_and_matches_auth_roles()
@@ -122,4 +138,5 @@ if __name__ == '__main__':
     test_perf_hardening_helpers()
     test_docs_no_stale_drift()
     test_single_scroll_authority_css()
-    print('PASS: test_security_and_hardening.py (6/6)')
+    test_project_sync_bar_and_compact_top_chrome()
+    print('PASS: test_security_and_hardening.py (7/7)')
