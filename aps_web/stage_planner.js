@@ -313,7 +313,7 @@
           '<td>' + esc(row.daily_cap_value) + ' ' + esc(row.cap_unit) + '</td>';
         (row.cells || []).forEach(c => {
           const lbl = c.status === 'off' ? '休/检' : (c.used + '/' + c.cap);
-          const sub = c.status === 'off' ? '0%' : (c.pct + '%');
+          const sub = c.status === 'off' ? '0%' : (c.pct + '%' + (c.has_overtime ? ' ·加班' : ''));
           h += '<td class="sp-hm-cell" data-drill-stage="' + stageKey + '" data-drill-wc="' + esc(row.code) + '" data-drill-date="' + esc(c.date) + '">' +
             '<div class="sp-hm-pill ' + esc(c.status) + '"><span>' + esc(lbl) + '</span><span style="font-size:10px;opacity:.8">' + esc(sub) + '</span></div></td>';
         });
@@ -325,13 +325,16 @@
 
     return (
       renderMatrixSection('一、组对班组日负荷热力图（全车间总节拍器 · 到班组/工位组）', 'fitup', lm.matrix.fitup) +
-      renderMatrixSection('二、配料发料区托盘波次负荷（紧咬下料完工与齐套状态）', 'kitting', lm.matrix.kitting)
+      renderMatrixSection('二、配料发料区日工时负荷（小时/天 · 按大/中/小管工时当量核算）', 'kitting', lm.matrix.kitting)
     );
   }
 
   function renderItemsTab(ov, stage) {
     const editable = canEdit();
-    const wcs = (ov.workcenters || []).filter(w => w.stage === stage && w.enabled);
+    const matrixRows = (ov.load_matrix && ov.load_matrix.matrix && ov.load_matrix.matrix[stage]) || [];
+    const wcs = (stage === 'fitup' && matrixRows.length)
+      ? matrixRows
+      : (ov.workcenters || []).filter(w => w.stage === stage && w.enabled);
     const dates = (ov.load_matrix && ov.load_matrix.dates) || [];
     const data = ST.itemsData || { items: [], total: 0, page: 1, page_size: ST.pageSize };
     const items = data.items || [];
@@ -375,7 +378,7 @@
     if (stage === 'fitup') {
       h += '<th>后道顺流推演（焊接 → NDT次日14:00 → 试压 → 交接）</th><th>交期状态</th>';
     } else {
-      h += '<th>波次备注</th>';
+      h += '<th>管径档位</th><th>物理载具（铁托盘 / 大管位）</th><th>实体包号</th><th>标准工时(分)</th>';
     }
     if (editable) h += '<th>微调</th>';
     h += '</tr></thead><tbody>';
@@ -406,7 +409,12 @@
           '</div></td>';
         h += '<td>' + dueBadge(it.due_status) + '</td>';
       } else {
-        h += '<td>' + esc(it.note || '-') + '</td>';
+        const bCn = { small: '小管', medium: '中管', large: '大管' };
+        const isGround = it.carrier_type === 'ground_slot';
+        h += '<td><span class="sp-badge ' + (it.dn_band === 'large' ? 'at_risk' : 'on_time') + '">' + esc(bCn[it.dn_band] || it.dn_band || '-') + '</span></td>' +
+          '<td>' + esc(it.carrier_name || it.carrier_code || '-') + (isGround ? ' <span class="sp-badge at_risk">不进铁托盘</span>' : '') + '</td>' +
+          '<td>' + esc(it.pack_label || it.note || '-') + '</td>' +
+          '<td><strong>' + (it.labor_min != null ? Number(it.labor_min).toFixed(1) : '-') + '</strong> 分</td>';
       }
 
       if (editable) {
@@ -508,9 +516,9 @@
 
     // KPI 卡片
     html += '<div class="sp-kpis">' +
-      '<div class="sp-kpi" data-jump-tab="kitting"><div class="sp-kpi-lbl">配料波次（托盘 / 管段）</div>' +
-      '<div class="sp-kpi-val">' + (summ.kitting_pallets || 0) + ' <span style="font-size:13px;font-weight:500">托盘</span></div>' +
-      '<div class="sp-kpi-sub">含 ' + (summ.kitting_spools || 0) + ' 根齐套待发管段</div></div>' +
+      '<div class="sp-kpi" data-jump-tab="kitting"><div class="sp-kpi-lbl">配料载具与工时当量</div>' +
+      '<div class="sp-kpi-val">' + (summ.kitting_carriers || summ.kitting_pallets || 0) + ' <span style="font-size:13px;font-weight:500">载具</span></div>' +
+      '<div class="sp-kpi-sub">技术托盘 ' + (summ.kitting_tech_pallets || summ.kitting_pallets || 0) + ' · 大管地面位 ' + (summ.kitting_large_ground_slots || 0) + ' · ' + (summ.kitting_total_hours || 0) + 'h</div></div>' +
 
       '<div class="sp-kpi ok" data-jump-tab="fitup"><div class="sp-kpi-lbl">组对排产（管段 / 总寸径）</div>' +
       '<div class="sp-kpi-val">' + (summ.fitup_spools || 0) + ' <span style="font-size:13px;font-weight:500">根</span></div>' +
@@ -531,7 +539,7 @@
 
     // 双模排产提示条
     html += '<div class="sp-mode-banner">' +
-      '<span><strong>「前紧后顺」排产原则：</strong>配料按托盘波次发料、组对排到班组日负荷红线（不锁死工人与胎架，留给班组长现场微调）；后道焊接完成日 D 当晚 NDT、<strong>次日 14:00 出结果</strong>后自动推演试压与放行交接。</span>' +
+      '<span><strong>「组对拉动配料（Pull）+ 后道顺流推演」：</strong>先按管工项目分配与加班计划排定组对总节拍，再按提前期窗口倒排拉动配料波次（实体铁托盘/大管地面位）；后道焊接完成日 D 当晚 NDT、<strong>次日 14:00 出结果</strong>后自动推演试压与放行交接。</span>' +
       '</div>';
 
     // 4 个 Tab
