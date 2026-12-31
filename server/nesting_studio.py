@@ -21,6 +21,7 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from engine import remnant_nesting as rn
+from server import schedule_config as sc
 
 # 常见 DN (mm) -> NPS (inch) 对照表，便于通用 Excel 既支持 NPS 也支持 DN
 DN_TO_NPS = {
@@ -56,6 +57,8 @@ SEG_HEADER_ALIASES = {
     'qty': ('数量', '根数', '件数', 'qty', 'quantity', 'count'),
     'bevel_code': ('坡口形式', '端面代码', '坡口代码', '坡口', '端面', '代码', 'bevel', 'end', 'code'),
     'tray': ('托盘号', '托盘', '发料托盘', 'tray', 'pallet'),
+    'block_no': ('分段号', '分段', '区域', 'block_no', 'block'),
+    'in_surface': ('内表面处理', '表面处理', '内防腐', '防腐', '涂层', 'in_surface', 'surface'),
     'note': ('备注', '说明', 'note', 'remark'),
 }
 
@@ -287,11 +290,21 @@ def init_nesting_db(c):
     )''')
     c.execute('CREATE INDEX IF NOT EXISTS idx_nesting_segs_job ON aps_nesting_segments(job_id)')
     c.execute('CREATE INDEX IF NOT EXISTS idx_nesting_stock_job ON aps_nesting_stock(job_id)')
+    sc.init_schedule_config_db(c)
     for tbl, col, ddl in (
+        ('aps_nesting_jobs', 'project_no', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'material_code', "TEXT DEFAULT ''"),
         ('aps_nesting_segments', 'spool_no', "TEXT DEFAULT ''"),
+        ('aps_nesting_segments', 'block_no', "TEXT DEFAULT ''"),
+        ('aps_nesting_segments', 'in_surface', "TEXT DEFAULT ''"),
+        ('aps_nesting_segments', 'surface_tier', 'INTEGER NOT NULL DEFAULT 3'),
+        ('aps_nesting_segments', 'match_status', "TEXT DEFAULT 'pending'"),
+        ('aps_nesting_segments', 'install_req_date', "TEXT DEFAULT ''"),
         ('aps_nesting_stock', 'material_code', "TEXT DEFAULT ''"),
         ('aps_nesting_stock', 'priority', 'INTEGER NOT NULL DEFAULT 0'),
+        ('aps_cutting_device_profiles', 'machine_count', 'INTEGER NOT NULL DEFAULT 1'),
+        ('aps_cutting_device_profiles', 'din_per_hour', 'REAL NOT NULL DEFAULT 15.0'),
+        ('aps_cutting_device_profiles', 'setup_min', 'REAL NOT NULL DEFAULT 8.0'),
     ):
         cols = {r[1] for r in c.execute(f'PRAGMA table_info({tbl})').fetchall()}
         if col not in cols:
@@ -440,6 +453,8 @@ def parse_segments_excel(data_bytes):
         if not tray and len(drawing_no) >= 4:
             tray = drawing_no[:4]
         wall_thk = str(_g('wall_thk', '')).strip()
+        block_no = str(_g('block_no', '')).strip()
+        in_surface = str(_g('in_surface', '')).strip()
         note = str(_g('note', '')).strip()
         rows.append({
             'drawing_no': drawing_no,
@@ -453,6 +468,8 @@ def parse_segments_excel(data_bytes):
             'qty': qty,
             'bevel_code': bevel_code,
             'tray': tray,
+            'block_no': block_no,
+            'in_surface': in_surface,
             'note': note,
         })
     return rows, warnings
@@ -624,8 +641,262 @@ def build_raw_materials_template_xlsx():
     return buf.getvalue()
 
 
-def build_cutting_plan_xlsx(job, result):
-    """将套料求解结果导出为严格符合 spec/rules.json 的「切割计划」A–N 列标准 .xlsx。"""
+def _table_exists(c, name):
+    r = c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+    return bool(r)
+
+
+def list_projects_for_nesting(c):
+    """汇总项目看板（project_demand_plans / project_spools）中的可用项目列表。"""
+    proj_map = {}
+    if _table_exists(c, 'project_demand_plans'):
+        for r in c.execute(
+            '''SELECT project_no, COUNT(*) AS demand_cnt,
+                      MIN(NULLIF(TRIM(install_req_date), '')) AS earliest_due
+               FROM project_demand_plans
+               WHERE COALESCE(TRIM(project_no), '') != ''
+               GROUP BY project_no'''
+        ).fetchall():
+            pno = str(r[0]).strip()
+            proj_map[pno] = {
+                'project_no': pno,
+                'demand_count': int(r[1] or 0),
+                'earliest_due': str(r[2] or ''),
+                'spool_count': 0,
+            }
+    if _table_exists(c, 'project_spools'):
+        for r in c.execute(
+            '''SELECT project_no, COUNT(*) AS spool_cnt
+               FROM project_spools
+               WHERE COALESCE(TRIM(project_no), '') != ''
+                 AND COALESCE(is_active, 1) = 1
+                 AND COALESCE(is_excluded, 0) = 0
+               GROUP BY project_no'''
+        ).fetchall():
+            pno = str(r[0]).strip()
+            item = proj_map.setdefault(pno, {
+                'project_no': pno, 'demand_count': 0, 'earliest_due': '', 'spool_count': 0,
+            })
+            item['spool_count'] = int(r[1] or 0)
+    return sorted(proj_map.values(), key=lambda x: (-x['demand_count'], -x['spool_count'], x['project_no']))
+
+
+def _norm_key(v):
+    return str(v or '').strip().upper()
+
+
+def _extract_spool_candidates(seg):
+    """为下料段生成按优先级排列的管段号候选键（先显式 spool_no，再 drawing_no 原值与去尾缀）。"""
+    cands = []
+    for raw in (seg.get('spool_no'), seg.get('drawing_no')):
+        s = _norm_key(raw)
+        if not s:
+            continue
+        if s not in cands:
+            cands.append(s)
+        # 去掉 -P1 / #1 等切段尾缀作为次级候选
+        stripped = re.sub(r'(?:-P\d+|#\d+)$', '', s)
+        if stripped and stripped not in cands:
+            cands.append(stripped)
+    return cands
+
+
+def enrich_job_segments(c, job_id, project_no=None):
+    """关联项目台账(project_spools)与项目需求计划(project_demand_plans)，回填内表面处理/优先级档位/需求交期。
+
+    设计硬约束（红蓝对抗审计要求）：
+    - 绝不静默降级：凡未匹配到 project_spools 的下料段、或未匹配到 project_demand_plans 的托盘/分段，
+      均显式记录在 unmatched_segments / missing_demand_trays 诊断告警中返回给前端。
+    """
+    cur = c.execute('SELECT * FROM aps_nesting_jobs WHERE id=?', (job_id,))
+    job = _row_to_dict(cur, cur.fetchone())
+    if not job:
+        return {'ok': False, 'error': '套料任务不存在'}
+
+    pno = str(project_no if project_no is not None else (job.get('project_no') or '')).strip()
+    rules = sc.get_surface_priority_rules(c)
+
+    cur_s = c.execute('SELECT * FROM aps_nesting_segments WHERE job_id=? ORDER BY id ASC', (job_id,))
+    segs = [_row_to_dict(cur_s, r) for r in cur_s.fetchall()]
+
+    # 1) 加载 project_spools 映射
+    spool_map = {}
+    if _table_exists(c, 'project_spools'):
+        if pno:
+            rows_sp = c.execute(
+                '''SELECT spool_no, fab_pallet, block_no, COALESCE(in_surface, '') AS in_surface
+                   FROM project_spools
+                   WHERE project_no=? AND COALESCE(is_active,1)=1 AND COALESCE(is_excluded,0)=0''',
+                (pno,),
+            ).fetchall()
+        else:
+            rows_sp = c.execute(
+                '''SELECT spool_no, fab_pallet, block_no, COALESCE(in_surface, '') AS in_surface
+                   FROM project_spools
+                   WHERE COALESCE(is_active,1)=1 AND COALESCE(is_excluded,0)=0'''
+            ).fetchall()
+        for r in rows_sp:
+            k = _norm_key(r[0])
+            if k and k not in spool_map:
+                spool_map[k] = {
+                    'spool_no': str(r[0] or '').strip(),
+                    'fab_pallet': str(r[1] or '').strip(),
+                    'block_no': str(r[2] or '').strip(),
+                    'in_surface': str(r[3] or '').strip(),
+                }
+
+    # 2) 加载 project_demand_plans 交期映射（优先 fab_pallet，其次 block_no）
+    demand_by_pallet = {}
+    demand_by_block = {}
+    if _table_exists(c, 'project_demand_plans'):
+        if pno:
+            rows_dp = c.execute(
+                '''SELECT fab_pallet, block_no, install_req_date, cut_start
+                   FROM project_demand_plans WHERE project_no=?''',
+                (pno,),
+            ).fetchall()
+        else:
+            rows_dp = c.execute(
+                '''SELECT fab_pallet, block_no, install_req_date, cut_start
+                   FROM project_demand_plans'''
+            ).fetchall()
+        for r in rows_dp:
+            pal = _norm_key(r[0])
+            blk = _norm_key(r[1])
+            dt = str(r[2] or r[3] or '').strip()[:10]
+            if not dt or len(dt) < 10:
+                continue
+            if pal:
+                if pal not in demand_by_pallet or dt < demand_by_pallet[pal]:
+                    demand_by_pallet[pal] = dt
+            if blk:
+                if blk not in demand_by_block or dt < demand_by_block[blk]:
+                    demand_by_block[blk] = dt
+
+    matched_cnt = 0
+    manual_cnt = 0
+    unmatched_segs = []
+    missing_demand_set = []
+    tier_counts = {'T1': 0, 'T2': 0, 'T3': 0}
+
+    for seg in segs:
+        sp_rec = None
+        for cand in _extract_spool_candidates(seg):
+            if cand in spool_map:
+                sp_rec = spool_map[cand]
+                break
+
+        explicit_surf = str(seg.get('in_surface') or '').strip()
+        tray_val = str(seg.get('tray') or '').strip()
+        block_val = str(seg.get('block_no') or '').strip()
+        spool_val = str(seg.get('spool_no') or '').strip()
+
+        if sp_rec:
+            matched_cnt += 1
+            match_status = 'matched'
+            if not spool_val:
+                spool_val = sp_rec['spool_no']
+            if sp_rec['fab_pallet']:
+                tray_val = sp_rec['fab_pallet']
+            if sp_rec['block_no']:
+                block_val = sp_rec['block_no']
+            in_surf = explicit_surf or sp_rec['in_surface']
+        elif explicit_surf:
+            manual_cnt += 1
+            match_status = 'manual_surface'
+            in_surf = explicit_surf
+        else:
+            match_status = 'unmatched'
+            in_surf = ''
+            unmatched_segs.append({
+                'id': seg['id'],
+                'drawing_no': seg['drawing_no'],
+                'spool_no': spool_val,
+                'tray': tray_val,
+            })
+
+        tier = sc.classify_surface_tier(in_surf, rules)[0]
+        tier_counts['T%d' % tier] = tier_counts.get('T%d' % tier, 0) + int(seg.get('qty') or 1)
+
+        # 交期匹配：托盘优先 -> 分段兜底
+        due_date = ''
+        tk = _norm_key(tray_val)
+        bk = _norm_key(block_val)
+        if tk and tk in demand_by_pallet:
+            due_date = demand_by_pallet[tk]
+        elif bk and bk in demand_by_block:
+            due_date = demand_by_block[bk]
+        else:
+            miss_key = tray_val or block_val or seg['drawing_no']
+            if miss_key and miss_key not in missing_demand_set:
+                missing_demand_set.append(miss_key)
+
+        c.execute(
+            '''UPDATE aps_nesting_segments
+               SET spool_no=?, tray=?, block_no=?, in_surface=?,
+                   surface_tier=?, match_status=?, install_req_date=?
+               WHERE id=?''',
+            (spool_val, tray_val, block_val, in_surf, tier, match_status, due_date, seg['id']),
+        )
+
+    c.execute(
+        'UPDATE aps_nesting_jobs SET project_no=?, updated_at=? WHERE id=?',
+        (pno, _now_str(), job_id),
+    )
+    c.commit()
+    return {
+        'ok': True,
+        'project_no': pno,
+        'total_segments': len(segs),
+        'matched_count': matched_cnt,
+        'manual_surface_count': manual_cnt,
+        'unmatched_count': len(unmatched_segs),
+        'tier_counts': tier_counts,
+        'unmatched_segments': unmatched_segs[:50],
+        'missing_demand_trays': missing_demand_set[:50],
+        'rules': rules,
+    }
+
+
+def build_demand_tray_xlsx(segments, use_composite_key=True):
+    """根据项目需求计划交期与 3 级内表面处理档位动态生成「托盘需求计划」标准 .xlsx。
+
+    列结构严格兼容 engine/column_prep.py::tray_rank 与 engine/aps_schedule.py::tray_deadlines：
+    - 第 1 列：托盘号（复合键模式下为 `<托盘号>::T1/T2/T3`，同交期内字典序自然满足 T1 < T2 < T3）
+    - 第 2 列：需求日期（YYYY-MM-DD；缺失需求交期的托盘降级为 2099-12-31 排在队尾，不硬阻断）
+    """
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = '托盘需求计划'
+    ws.append(['托盘号', '需求日期'])
+
+    tray_due = {}
+    for seg in (segments or []):
+        raw_tray = str(seg.get('raw_tray') or seg.get('tray') or 'DEFAULT').strip() or 'DEFAULT'
+        tier = int(seg.get('surface_tier') or 3)
+        if tier not in (1, 2, 3):
+            tier = 3
+        key = ('%s::T%d' % (raw_tray, tier)) if use_composite_key else raw_tray
+        due = str(seg.get('install_req_date') or '').strip()[:10]
+        if not due or len(due) < 10:
+            due = '2099-12-31'
+        if key not in tray_due or due < tray_due[key]:
+            tray_due[key] = due
+
+    for key, due in sorted(tray_due.items(), key=lambda x: (x[1], x[0])):
+        ws.append([key, due])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def build_cutting_plan_xlsx(job, result, use_composite_tray=False):
+    """将套料求解结果导出为严格符合 spec/rules.json 的「切割计划」A–N 列标准 .xlsx。
+
+    当 use_composite_tray=True 时，同步预填第 20 列（T 列）为复合调度托盘键（如 E201::T1），
+    供 engine/column_prep.py 原样保留并联动项目需求优先级与 3 级内表面处理排序。
+    """
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = '切割计划'
@@ -645,6 +916,8 @@ def build_cutting_plan_xlsx(job, result):
         cell.fill = fill
         cell.font = font_h
         cell.alignment = Alignment(horizontal='center')
+    if use_composite_tray:
+        ws.cell(row=3, column=20, value='托盘')
 
     cur_row = 4
     raw_seq = 0
@@ -662,7 +935,9 @@ def build_cutting_plan_xlsx(job, result):
             raw_seq += 1
             src_label = {'remnant': '车间余料', 'stock_pool': '在库不定尺', 'new_stock': '补领新料'}.get(b.get('type'), '')
             reus_label = '可回库余料' if b.get('reusable') else '废料'
-            remark = '%s | %s | %s' % (dev_name, src_label, reus_label)
+            b_tier = int(b.get('surface_tier') or 3)
+            tier_tag = sc.SURFACE_TIER_LABELS.get(b_tier, 'T3-无表面处理/常规')
+            remark = '%s | %s | %s | %s' % (dev_name, src_label, reus_label, tier_tag)
             for s_idx, seg in enumerate(segs):
                 if s_idx == 0:
                     ws.cell(row=cur_row, column=1, value=raw_seq)
@@ -678,6 +953,11 @@ def build_cutting_plan_xlsx(job, result):
                 ws.cell(row=cur_row, column=8, value=seg.get('h', 'PE-PE'))
                 ws.cell(row=cur_row, column=9, value=seg.get('len_mm', 0))
                 ws.cell(row=cur_row, column=10, value=1)
+                if use_composite_tray:
+                    raw_tr = str(seg.get('raw_tray') or seg.get('tray') or 'DEFAULT').strip() or 'DEFAULT'
+                    stier = int(seg.get('surface_tier') or 3)
+                    sched_tr = str(seg.get('sched_tray') or ('%s::T%d' % (raw_tr, stier)))
+                    ws.cell(row=cur_row, column=20, value=sched_tr)
                 cur_row += 1
 
     widths = [7, 14, 24, 12, 10, 7, 18, 10, 10, 7, 8, 10, 10, 26]
@@ -766,6 +1046,26 @@ def install_routes(app_mod):
         if p == '/api/nesting/template-raw-materials':
             return _send_xlsx(self, build_raw_materials_template_xlsx(), '2、原材料模板.xlsx')
 
+        if p == '/api/nesting/projects':
+            c = app_mod.db()
+            try:
+                _ensure_tables(c)
+                return self.send_json({'ok': True, 'projects': list_projects_for_nesting(c)})
+            finally:
+                c.close()
+
+        if p == '/api/nesting/surface-rules':
+            c = app_mod.db()
+            try:
+                _ensure_tables(c)
+                return self.send_json({
+                    'ok': True,
+                    'rules': sc.get_surface_priority_rules(c),
+                    'tier_labels': sc.SURFACE_TIER_LABELS,
+                })
+            finally:
+                c.close()
+
         if p == '/api/nesting/devices':
             c = app_mod.db()
             try:
@@ -779,7 +1079,7 @@ def install_routes(app_mod):
             try:
                 _ensure_tables(c)
                 cur = c.execute(
-                    '''SELECT id, name, batch, workshop, device_mode, device_code,
+                    '''SELECT id, name, batch, project_no, workshop, device_mode, device_code,
                               fallback_lengths, use_remnants, status, summary_json,
                               created_by, created_at, updated_at
                        FROM aps_nesting_jobs ORDER BY updated_at DESC, created_at DESC LIMIT 100'''
@@ -909,12 +1209,16 @@ def install_routes(app_mod):
                 enabled = 1 if int(b.get('enabled', 1)) else 0
                 workshop = str(b.get('workshop') or 'ws_carbon').strip()
                 note = str(b.get('note') or '').strip()[:200]
+                machine_cnt = _safe_int(b.get('machine_count'), 1, 1, 20)
+                din_per_h = _safe_float(b.get('din_per_hour'), 15.0, 1.0, 500.0)
+                setup_m = _safe_float(b.get('setup_min'), 8.0, 0.0, 120.0)
                 ts = _now_str()
                 c.execute(
                     '''INSERT INTO aps_cutting_device_profiles
                        (code, name, workshop, d_min, d_max, kerf_mm, trim_head_mm, trim_tail_mm,
-                        min_reusable_mm, tray_mix_penalty, default_stock_lengths, enabled, note, updated_by, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        min_reusable_mm, tray_mix_penalty, default_stock_lengths, enabled, note,
+                        machine_count, din_per_hour, setup_min, updated_by, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                        ON CONFLICT(code) DO UPDATE SET
                         name=excluded.name, workshop=excluded.workshop,
                         d_min=excluded.d_min, d_max=excluded.d_max,
@@ -923,8 +1227,12 @@ def install_routes(app_mod):
                         tray_mix_penalty=excluded.tray_mix_penalty,
                         default_stock_lengths=excluded.default_stock_lengths,
                         enabled=excluded.enabled, note=excluded.note,
+                        machine_count=excluded.machine_count,
+                        din_per_hour=excluded.din_per_hour,
+                        setup_min=excluded.setup_min,
                         updated_by=excluded.updated_by, updated_at=excluded.updated_at''',
-                    (code, name, workshop, d_min, d_max, kerf, trim_h, trim_t, min_r, mix_p, def_lens, enabled, note, who, ts),
+                    (code, name, workshop, d_min, d_max, kerf, trim_h, trim_t, min_r, mix_p, def_lens,
+                     enabled, note, machine_cnt, din_per_h, setup_m, who, ts),
                 )
                 c.commit()
                 return self.send_json({'ok': True, 'devices': list_devices(c)})
@@ -936,6 +1244,22 @@ def install_routes(app_mod):
                 c.commit()
                 return self.send_json({'ok': True, 'devices': list_devices(c)})
 
+            if p == '/api/nesting/surface-rules':
+                b = self.body_json()
+                saved = sc.save_surface_priority_rules(c, b, who)
+                return self.send_json({'ok': True, 'rules': saved, 'tier_labels': sc.SURFACE_TIER_LABELS})
+
+            if p == '/api/nesting/enrich':
+                b = self.body_json()
+                jid = str(b.get('job_id') or '').strip()
+                pno = b.get('project_no')
+                info = enrich_job_segments(c, jid, project_no=pno)
+                if not info.get('ok'):
+                    return self.send_json(info, 404)
+                cur_s = c.execute('SELECT * FROM aps_nesting_segments WHERE job_id=? ORDER BY id ASC', (jid,))
+                info['segments'] = [_row_to_dict(cur_s, r) for r in cur_s.fetchall()]
+                return self.send_json(info)
+
             # 2) 新建/删除套料任务
             if p == '/api/nesting/jobs/create':
                 b = self.body_json()
@@ -944,6 +1268,7 @@ def install_routes(app_mod):
                 if c.execute('SELECT 1 FROM aps_nesting_jobs WHERE id=?', (jid,)).fetchone():
                     jid = jid + '-' + str(int(time.time() * 1000) % 1000)
                 batch = str(b.get('batch') or '').strip()
+                project_no = str(b.get('project_no') or '').strip()
                 workshop = str(b.get('workshop') or 'ws_carbon').strip()
                 device_mode = 'manual' if b.get('device_mode') == 'manual' else 'auto'
                 device_code = str(b.get('device_code') or '').strip().upper()
@@ -952,10 +1277,10 @@ def install_routes(app_mod):
                 ts = _now_str()
                 c.execute(
                     '''INSERT INTO aps_nesting_jobs
-                       (id, name, batch, workshop, device_mode, device_code, fallback_lengths,
+                       (id, name, batch, project_no, workshop, device_mode, device_code, fallback_lengths,
                         use_remnants, status, summary_json, result_json, created_by, created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
-                    (jid, name[:80], batch, workshop, device_mode, device_code, fallbacks,
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                    (jid, name[:80], batch, project_no, workshop, device_mode, device_code, fallbacks,
                      use_rem, 'draft', '{}', '{}', who, ts, ts),
                 )
                 c.commit()
@@ -990,17 +1315,26 @@ def install_routes(app_mod):
                     return self.send_json({'ok': False, 'error': '未解析到有效下料段数据'}, 400)
                 if replace:
                     c.execute('DELETE FROM aps_nesting_segments WHERE job_id=?', (jid,))
+                rules = sc.get_surface_priority_rules(c)
                 c.executemany(
                     '''INSERT INTO aps_nesting_segments
-                       (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray, note, material_code, spool_no)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                       (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray, note,
+                        material_code, spool_no, block_no, in_surface, surface_tier, match_status)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     [(jid, r['drawing_no'], r['material'], r['nps_raw'], r['d'], r['wall_thk'],
                       r['len_mm'], r['qty'], r['bevel_code'], r['tray'], r['note'],
-                      r.get('material_code', ''), r.get('spool_no', '')) for r in rows],
+                      r.get('material_code', ''), r.get('spool_no', ''),
+                      r.get('block_no', ''), r.get('in_surface', ''),
+                      sc.classify_surface_tier(r.get('in_surface', ''), rules)[0],
+                      'manual_surface' if r.get('in_surface') else 'pending') for r in rows],
                 )
                 c.execute('UPDATE aps_nesting_jobs SET updated_at=?, status=? WHERE id=?', (_now_str(), 'draft', jid))
                 c.commit()
-                return self.send_json({'ok': True, 'imported': len(rows), 'warnings': warnings[:20]})
+                job_row = c.execute('SELECT project_no FROM aps_nesting_jobs WHERE id=?', (jid,)).fetchone()
+                enr = None
+                if job_row and str(job_row[0] or '').strip():
+                    enr = enrich_job_segments(c, jid, project_no=str(job_row[0]).strip())
+                return self.send_json({'ok': True, 'imported': len(rows), 'warnings': warnings[:20], 'enrichment': enr})
 
             # 4) 单条增/改/删下料段
             if p == '/api/nesting/segments/save':
@@ -1118,14 +1452,25 @@ def install_routes(app_mod):
                 c.commit()
                 return self.send_json({'ok': True})
 
-            # 7) 执行 1D-CSP 联合套料求解
-            if p == '/api/nesting/solve':
-                b = self.body_json()
-                jid = str(b.get('job_id') or '').strip()
+            def _run_solve_for_job(jid, b):
                 cur = c.execute('SELECT * FROM aps_nesting_jobs WHERE id=?', (jid,))
                 job = _row_to_dict(cur, cur.fetchone())
                 if not job:
-                    return self.send_json({'ok': False, 'error': '套料任务不存在'}, 404)
+                    return 404, {'ok': False, 'error': '套料任务不存在'}, None, None, None
+
+                pno = str(b.get('project_no') if b.get('project_no') is not None else (job.get('project_no') or '')).strip()
+                enr = None
+                if pno or b.get('auto_enrich'):
+                    enr = enrich_job_segments(c, jid, project_no=pno)
+                    cur = c.execute('SELECT * FROM aps_nesting_jobs WHERE id=?', (jid,))
+                    job = _row_to_dict(cur, cur.fetchone())
+
+                surf_rules = sc.get_surface_priority_rules(c)
+                allow_cross_tier = bool(
+                    b.get('allow_cross_tier_mix')
+                    if b.get('allow_cross_tier_mix') is not None
+                    else surf_rules.get('allow_cross_tier_mix', False)
+                )
 
                 device_mode = b.get('device_mode') or job.get('device_mode') or 'auto'
                 device_code = str(b.get('device_code') if b.get('device_code') is not None else (job.get('device_code') or '')).strip().upper()
@@ -1135,15 +1480,21 @@ def install_routes(app_mod):
                 use_rem = 1 if int(b.get('use_remnants', job.get('use_remnants', 1))) else 0
                 time_limit = _safe_float(b.get('time_limit_sec'), 3.0, 0.5, 15.0)
 
-                # 读取下料段并按 qty 展开
                 cur_s = c.execute('SELECT * FROM aps_nesting_segments WHERE job_id=? ORDER BY id ASC', (jid,))
                 raw_segs = [_row_to_dict(cur_s, r) for r in cur_s.fetchall()]
                 if not raw_segs:
-                    return self.send_json({'ok': False, 'error': '当前任务无下料段明细，请先导入或录入下料段'}, 400)
+                    return 400, {'ok': False, 'error': '当前任务无下料段明细，请先导入或录入下料段'}, None, None, None
 
                 segs_expanded = []
+                tier_counts = {'T1': 0, 'T2': 0, 'T3': 0}
                 for s in raw_segs:
                     q_cnt = max(1, int(s.get('qty') or 1))
+                    stier = int(s.get('surface_tier') or sc.classify_surface_tier(s.get('in_surface', ''), surf_rules)[0])
+                    if stier not in (1, 2, 3):
+                        stier = 3
+                    raw_tr = str(s.get('tray') or 'DEFAULT').strip() or 'DEFAULT'
+                    sched_tr = '%s::T%d' % (raw_tr, stier)
+                    tier_counts['T%d' % stier] += q_cnt
                     for qi in range(1, q_cnt + 1):
                         seg_id = s['drawing_no'] if q_cnt == 1 else ('%s#%d' % (s['drawing_no'], qi))
                         segs_expanded.append({
@@ -1151,15 +1502,19 @@ def install_routes(app_mod):
                             'len_mm': float(s['len_mm']),
                             'd': float(s['d']),
                             'mat': str(s['material'] or ''),
-                            'tray': str(s['tray'] or 'DEFAULT'),
+                            'tray': raw_tr,
+                            'raw_tray': raw_tr,
+                            'sched_tray': sched_tr,
                             'h': str(s['bevel_code'] or 'PE-PE'),
                             'wall_thk': str(s.get('wall_thk') or ''),
                             'spool_no': str(s.get('spool_no') or ''),
                             'material_code': str(s.get('material_code') or ''),
+                            'in_surface': str(s.get('in_surface') or ''),
+                            'surface_tier': stier,
+                            'install_req_date': str(s.get('install_req_date') or ''),
                             'note': str(s.get('note') or ''),
                         })
 
-                # 读取在库不定尺母料池（任务专属 + 全局）
                 cur_k = c.execute(
                     """SELECT * FROM aps_nesting_stock
                        WHERE (job_id=? OR job_id='') AND status='available'
@@ -1179,7 +1534,6 @@ def install_routes(app_mod):
                         'heat_no': str(rd.get('heat_no') or ''),
                     })
 
-                # 读取车间余料库
                 remnants_list = []
                 if use_rem:
                     cur_r = c.execute(
@@ -1222,10 +1576,13 @@ def install_routes(app_mod):
                     fallback_lengths_mm=fallbacks,
                     time_limit_sec=time_limit,
                     device_resolver=_dev_resolver,
+                    allow_cross_tier_mix=allow_cross_tier,
                 )
 
                 summary = {
                     'ok': res.get('ok', False),
+                    'project_no': pno,
+                    'allow_cross_tier_mix': allow_cross_tier,
                     'group_count': res.get('group_count', 0),
                     'total_demand_mm': res.get('total_demand_mm', 0),
                     'total_consumed_mm': res.get('total_consumed_mm', 0),
@@ -1237,19 +1594,115 @@ def install_routes(app_mod):
                     'new_reusable_mm': res.get('new_reusable_mm', 0),
                     'new_steel_saving_pct': res.get('new_steel_saving_pct', 0),
                     'mixed_tray_bins': res.get('mixed_tray_bins', 0),
+                    'tier_counts': tier_counts,
+                    'unmatched_count': enr['unmatched_count'] if enr else 0,
+                    'missing_demand_count': len(enr['missing_demand_trays']) if enr else 0,
                 }
                 status_val = 'solved' if res.get('ok') else 'infeasible'
                 c.execute(
                     '''UPDATE aps_nesting_jobs SET
-                       device_mode=?, device_code=?, fallback_lengths=?, use_remnants=?,
+                       project_no=?, device_mode=?, device_code=?, fallback_lengths=?, use_remnants=?,
                        status=?, summary_json=?, result_json=?, updated_at=?
                        WHERE id=?''',
-                    (device_mode, device_code, json.dumps(fallbacks), use_rem,
+                    (pno, device_mode, device_code, json.dumps(fallbacks), use_rem,
                      status_val, json.dumps(summary, ensure_ascii=False),
                      json.dumps(res, ensure_ascii=False), _now_str(), jid),
                 )
                 c.commit()
-                return self.send_json({'ok': True, 'summary': summary, 'result': res})
+                job['project_no'] = pno
+                return 200, {'ok': True, 'summary': summary, 'result': res, 'enrichment': enr}, job, res, segs_expanded
+
+            # 7) 执行 1D-CSP 联合套料求解
+            if p == '/api/nesting/solve':
+                b = self.body_json()
+                jid = str(b.get('job_id') or '').strip()
+                code, payload, _, _, _ = _run_solve_for_job(jid, b)
+                return self.send_json(payload, code)
+
+            # 7b) 一键套料 + 项目需求优先级直通 + 四阶段下料排程闭环
+            if p == '/api/nesting/solve-and-schedule':
+                b = self.body_json()
+                jid = str(b.get('job_id') or '').strip()
+                batch = app_mod._safe_batch(b.get('batch') or jid)
+                code, payload, job, res, segs_expanded = _run_solve_for_job(jid, b)
+                if code != 200:
+                    return self.send_json(payload, code)
+                if not res.get('ok') or not res.get('groups'):
+                    return self.send_json({
+                        'ok': False,
+                        'error': '套料求解不可行，无法进入下料排程，请检查下料段长度与母料池规格',
+                        'summary': payload.get('summary'),
+                        'result': res,
+                        'enrichment': payload.get('enrichment'),
+                    }, 400)
+
+                # 确保批次存在
+                ws_id = str(b.get('workshop') or (job.get('workshop') if job else '') or 'ws_carbon').strip()
+                c.execute(
+                    '''INSERT OR IGNORE INTO batches(id, name, workshop, status, creator, created_at, spec_version)
+                       VALUES (?,?,?,?,?,?,?)''',
+                    (batch, (job.get('name') or batch), ws_id, 'draft', who, app_mod.now(), 'v2'),
+                )
+
+                # 生成并落盘：1) 复合托盘键套料清单  2) 项目需求+表面处理优先级计划
+                d_dir = os.path.join(app_mod.STORAGE, 'imports', batch)
+                os.makedirs(d_dir, exist_ok=True)
+                safe_jid = re.sub(r'[^A-Za-z0-9_\-]', '_', jid)
+
+                cut_bytes = build_cutting_plan_xlsx(job, res, use_composite_tray=True)
+                cut_fname = '套料清单_%s.xlsx' % safe_jid
+                cut_path = os.path.join(d_dir, cut_fname)
+                with open(cut_path, 'wb') as f:
+                    f.write(cut_bytes)
+                c.execute(
+                    'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
+                    (batch, 'nesting', cut_fname, len(cut_bytes), cut_path, who, app_mod.now()),
+                )
+
+                tray_bytes = build_demand_tray_xlsx(segs_expanded, use_composite_key=True)
+                tray_fname = '托盘需求优先级_%s.xlsx' % safe_jid
+                tray_path = os.path.join(d_dir, tray_fname)
+                with open(tray_path, 'wb') as f:
+                    f.write(tray_bytes)
+                c.execute(
+                    'INSERT INTO imports(batch,source,filename,size,path,operator,created_at) VALUES(?,?,?,?,?,?,?)',
+                    (batch, 'tray', tray_fname, len(tray_bytes), tray_path, who, app_mod.now()),
+                )
+                c.execute('UPDATE aps_nesting_jobs SET batch=?, updated_at=? WHERE id=?', (batch, _now_str(), jid))
+                app_mod.log_event(
+                    c, batch, '一键套料排程',
+                    '任务 %s 绑定项目 %s（直通项目需求+3级表面处理优先级）' % (jid, job.get('project_no') or '未绑定'),
+                    who,
+                )
+                c.commit()
+
+                # 顺序执行 4 阶段下料排程管道
+                stage_results = []
+                with app_mod._batch_lock(batch):
+                    for stg in app_mod.STAGES:
+                        st_code, st_payload = self._execute_stage(c, batch, stg, who, opts=b)
+                        stage_results.append({'stage': stg, 'code': st_code, 'result': st_payload})
+                        if st_code != 200:
+                            return self.send_json({
+                                'ok': False,
+                                'error': '排程阶段 [%s] 失败：%s' % (stg, st_payload.get('error') or '未知错误'),
+                                'batch': batch,
+                                'job_id': jid,
+                                'summary': payload.get('summary'),
+                                'enrichment': payload.get('enrichment'),
+                                'stages': stage_results,
+                            }, st_code)
+
+                return self.send_json({
+                    'ok': True,
+                    'batch': batch,
+                    'job_id': jid,
+                    'project_no': job.get('project_no') or '',
+                    'summary': payload.get('summary'),
+                    'enrichment': payload.get('enrichment'),
+                    'stages': stage_results,
+                    'result': res,
+                })
 
             # 8) 一键推送套料清单至下料批次（打通 column_prep -> din -> aps -> worker_sheet）
             if p == '/api/nesting/push-to-batch':
