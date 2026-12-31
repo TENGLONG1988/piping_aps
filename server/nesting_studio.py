@@ -44,28 +44,38 @@ _FRAC_RE = re.compile(r'(?:NPS\s*)?(\d+)(?:\s+(\d+))?/(\d+)', re.I)
 _DN_RE = re.compile(r'DN\s*(\d+(?:\.\d+)?)', re.I)
 _NUM_RE = re.compile(r'(\d+(?:\.\d+)?)')
 
-# 通用 2A Excel 表头别名映射
+# 通用 2A / 标准套料导入模板 Excel 表头别名映射
 SEG_HEADER_ALIASES = {
-    'drawing_no': ('图号', '管段号', '下料段号', '管段图号', '段号', '编号', 'drawing', 'spool', 'part', 'piece'),
-    'material': ('材质', '材料', '钢种', '管材材质', 'material', 'mat', 'spec'),
+    'spool_no': ('管段号', '管段编号', '成品管段号', 'spool_no', 'spool'),
+    'drawing_no': ('下料段号', '图号', '管段图号', '段号', '编号', 'drawing', 'part', 'piece'),
+    'material_code': ('材料编码', '物料编码', '料号', 'material_code', 'mat_code'),
+    'material': ('材料描述', '材质', '材料', '钢种', '管材材质', 'material', 'mat', 'spec'),
     'nps_raw': ('管径', 'nps', '公称直径', 'dn', '口径', '规格', 'size', 'diameter', 'd'),
     'wall_thk': ('壁厚', 'sch', '壁厚等级', 'schedule', 'thk', 'wall'),
-    'len_mm': ('下料长度', '长度', '长度(mm)', '下料长度(mm)', '切段长度', 'length', 'len', 'len_mm'),
+    'len_mm': ('长度', '下料长度', '长度(mm)', '下料长度(mm)', '切段长度', 'length', 'len', 'len_mm'),
     'qty': ('数量', '根数', '件数', 'qty', 'quantity', 'count'),
-    'bevel_code': ('端面代码', '坡口代码', '坡口', '端面', '代码', 'bevel', 'end', 'code'),
+    'bevel_code': ('坡口形式', '端面代码', '坡口代码', '坡口', '端面', '代码', 'bevel', 'end', 'code'),
     'tray': ('托盘号', '托盘', '发料托盘', 'tray', 'pallet'),
     'note': ('备注', '说明', 'note', 'remark'),
 }
 
 STOCK_HEADER_ALIASES = {
-    'stock_no': ('母料编号', '原料编号', '管号', '编号', 'stock_no', 'id'),
-    'material': ('材质', '材料', '钢种', 'material', 'mat'),
+    'stock_no': ('原材料编号', '母料编号', '原料编号', '管号', '编号', 'stock_no', 'id'),
+    'material_code': ('材料编码', '物料编码', '料号', 'material_code', 'mat_code'),
+    'material': ('材料描述', '材质', '材料', '钢种', 'material', 'mat'),
     'nps_raw': ('管径', 'nps', '公称直径', 'dn', '口径', '规格', 'size', 'd'),
-    'len_mm': ('实际长度', '母料长度', '长度', '长度(mm)', '实际长度(mm)', 'length', 'len', 'len_mm'),
-    'qty': ('数量', '根数', '支数', 'qty', 'quantity', 'count'),
+    'len_mm': ('长度', '实际长度', '母料长度', '长度(mm)', '实际长度(mm)', 'length', 'len', 'len_mm'),
+    'qty': ('根数', '数量', '支数', 'qty', 'quantity', 'count'),
+    'priority': ('优先顺序', '优先级', '顺序', 'priority', 'prio'),
     'heat_no': ('炉批号', '批号', '炉号', 'heat', 'heat_no', 'lot'),
     'note': ('备注', '说明', 'note', 'remark'),
 }
+
+# 标准上传模板列名（严格对应 1、下料段模板.xlsx / 2、原材料模板.xlsx）
+CUT_SEGMENTS_TEMPLATE_SHEET = '1、下料段'
+CUT_SEGMENTS_TEMPLATE_HEADERS = ['材料编码', '材料描述', '管段号', '下料段号', '坡口形式', '长度']
+RAW_MATERIALS_TEMPLATE_SHEET = '2、原材料'
+RAW_MATERIALS_TEMPLATE_HEADERS = ['材料编码', '材料描述', '原材料编号', '长度', '根数', '优先顺序']
 
 
 def _now_str():
@@ -122,6 +132,44 @@ def parse_nps_value(raw):
         v = float(m_num.group(1))
         return v if v > 0 else None
     return None
+
+
+_NPS_EXPLICIT_RE = re.compile(r'NPS\s*(\d+(?:\s+\d+/\d+|/\d+|\.\d+)?)', re.I)
+_INCH_RE = re.compile(r'(\d+(?:\s+\d+/\d+|/\d+|\.\d+)?)\s*(?:"|″|”|寸|in\b)', re.I)
+
+
+def _extract_nps_from_desc(raw):
+    """从材料描述/编码中保守提取管径（仅匹配 DN/NPS/英寸标记，避免误匹配 ASME B36.10 等标准号）。"""
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    m_dn = _DN_RE.search(s)
+    if m_dn:
+        dn_val = int(round(float(m_dn.group(1))))
+        if dn_val in DN_TO_NPS:
+            return DN_TO_NPS[dn_val]
+        return round(dn_val / 25.0, 2) if dn_val > 0 else None
+    m_nps = _NPS_EXPLICIT_RE.search(s)
+    if m_nps:
+        return parse_nps_value(m_nps.group(1))
+    m_in = _INCH_RE.search(s)
+    if m_in:
+        return parse_nps_value(m_in.group(1))
+    return None
+
+
+def _pick_sheet(wb, preferred_names):
+    for nm in preferred_names:
+        if nm in wb.sheetnames:
+            return wb[nm]
+    for nm in wb.sheetnames:
+        cleaned = re.sub(r'\s+', '', str(nm))
+        for pref in preferred_names:
+            if pref in cleaned:
+                return wb[nm]
+    return wb[wb.sheetnames[0]]
 
 
 def format_nps_label(d_val):
@@ -239,6 +287,15 @@ def init_nesting_db(c):
     )''')
     c.execute('CREATE INDEX IF NOT EXISTS idx_nesting_segs_job ON aps_nesting_segments(job_id)')
     c.execute('CREATE INDEX IF NOT EXISTS idx_nesting_stock_job ON aps_nesting_stock(job_id)')
+    for tbl, col, ddl in (
+        ('aps_nesting_segments', 'material_code', "TEXT DEFAULT ''"),
+        ('aps_nesting_segments', 'spool_no', "TEXT DEFAULT ''"),
+        ('aps_nesting_stock', 'material_code', "TEXT DEFAULT ''"),
+        ('aps_nesting_stock', 'priority', 'INTEGER NOT NULL DEFAULT 0'),
+    ):
+        cols = {r[1] for r in c.execute(f'PRAGMA table_info({tbl})').fetchall()}
+        if col not in cols:
+            c.execute(f'ALTER TABLE {tbl} ADD COLUMN {col} {ddl}')
 
     cnt = c.execute('SELECT COUNT(*) FROM aps_cutting_device_profiles').fetchone()[0]
     if cnt == 0:
@@ -292,11 +349,12 @@ def match_device_for_d(devices, d_val, device_mode='auto', device_code=''):
 
 
 def _match_header_map(headers, alias_dict):
-    """将 Excel 首行表头映射到规范字段名。"""
+    """将 Excel 首行表头映射到规范字段名（先精确匹配，再子串匹配）。"""
     col_map = {}
-    for idx, raw in enumerate(headers):
-        h = str(raw or '').strip().lower()
-        h_clean = re.sub(r'[\s_\-（）()\[\]【】]', '', h)
+    used_cols = set()
+    cleaned = [re.sub(r'[\s_\-（）()\[\]【】]', '', str(raw or '').strip().lower()) for raw in headers]
+    # Pass 1: 精确匹配
+    for idx, h_clean in enumerate(cleaned):
         if not h_clean:
             continue
         for field, aliases in alias_dict.items():
@@ -304,16 +362,34 @@ def _match_header_map(headers, alias_dict):
                 continue
             for al in aliases:
                 al_clean = re.sub(r'[\s_\-（）()\[\]【】]', '', al.lower())
-                if h_clean == al_clean or (len(al_clean) >= 2 and al_clean in h_clean):
+                if h_clean == al_clean:
                     col_map[field] = idx
+                    used_cols.add(idx)
                     break
+            if idx in used_cols:
+                break
+    # Pass 2: 子串匹配
+    for idx, h_clean in enumerate(cleaned):
+        if not h_clean or idx in used_cols:
+            continue
+        for field, aliases in alias_dict.items():
+            if field in col_map:
+                continue
+            for al in aliases:
+                al_clean = re.sub(r'[\s_\-（）()\[\]【】]', '', al.lower())
+                if len(al_clean) >= 2 and al_clean in h_clean:
+                    col_map[field] = idx
+                    used_cols.add(idx)
+                    break
+            if idx in used_cols:
+                break
     return col_map
 
 
 def parse_segments_excel(data_bytes):
-    """解析通用 2A 下料段 Excel 明细表，返回 (rows, warnings)。"""
+    """解析通用 2A 下料段或《1、下料段模板.xlsx》Excel 明细表，返回 (rows, warnings)。"""
     wb = openpyxl.load_workbook(io.BytesIO(data_bytes), data_only=True)
-    ws = wb[wb.sheetnames[0]]
+    ws = _pick_sheet(wb, ('1、下料段', '下料段', '下料段明细'))
     # 自动探测表头行（前 5 行内匹配列最多的行）
     best_hdr_row = 1
     best_map = {}
@@ -324,8 +400,9 @@ def parse_segments_excel(data_bytes):
             best_map = cmap
             best_hdr_row = r
 
-    if 'len_mm' not in best_map or 'nps_raw' not in best_map:
-        raise ValueError('未识别到必需表头（至少需包含「管径/NPS」与「下料长度」列），请下载标准模板核对')
+    has_size_src = any(k in best_map for k in ('nps_raw', 'material', 'material_code'))
+    if 'len_mm' not in best_map or not has_size_src:
+        raise ValueError('未识别到必需表头（需包含「长度/下料长度」以及「管径/NPS」或「材料描述/材料编码」列），请下载标准模板核对')
 
     rows = []
     warnings = []
@@ -340,15 +417,18 @@ def parse_segments_excel(data_bytes):
             v = vals[idx]
             return default if v is None else v
 
-        drawing_no = str(_g('drawing_no', '')).strip() or ('SEG-%03d' % (len(rows) + 1))
-        material = str(_g('material', '')).strip() or 'CS'
+        spool_no = str(_g('spool_no', '')).strip()
+        drawing_no = str(_g('drawing_no', '')).strip() or spool_no or ('SEG-%03d' % (len(rows) + 1))
+        material_code = str(_g('material_code', '')).strip()
+        material = str(_g('material', '')).strip() or material_code or 'CS'
         nps_raw = str(_g('nps_raw', '')).strip()
-        d_val = parse_nps_value(nps_raw)
+        d_val = parse_nps_value(nps_raw) if nps_raw else None
         if d_val is None:
-            # 尝试从材质串里兜底提取 NPS
+            d_val = _extract_nps_from_desc(material) or _extract_nps_from_desc(material_code)
+        if d_val is None and 'nps_raw' in best_map:
             d_val = parse_nps_value(material)
         if d_val is None:
-            warnings.append('第 %d 行（%s）管径无法解析，已跳过' % (r, drawing_no))
+            warnings.append('第 %d 行（%s）无法识别管径（请在材料描述中注明如 NPS 6 / DN150 / 6"），已跳过' % (r, drawing_no))
             continue
         len_mm = _safe_float(_g('len_mm', 0), 0.0, 0.0, 50000.0)
         if len_mm <= 0:
@@ -363,6 +443,8 @@ def parse_segments_excel(data_bytes):
         note = str(_g('note', '')).strip()
         rows.append({
             'drawing_no': drawing_no,
+            'spool_no': spool_no,
+            'material_code': material_code,
             'material': material,
             'nps_raw': nps_raw or format_nps_label(d_val),
             'd': d_val,
@@ -377,9 +459,9 @@ def parse_segments_excel(data_bytes):
 
 
 def parse_stock_excel(data_bytes):
-    """解析不定尺母料池 Excel 明细表，返回 (rows, warnings)。"""
+    """解析不定尺母料池或《2、原材料模板.xlsx》Excel 明细表，返回 (rows, warnings)。"""
     wb = openpyxl.load_workbook(io.BytesIO(data_bytes), data_only=True)
-    ws = wb[wb.sheetnames[0]]
+    ws = _pick_sheet(wb, ('2、原材料', '原材料', '不定尺母料池'))
     best_hdr_row = 1
     best_map = {}
     for r in range(1, min(6, ws.max_row + 1)):
@@ -389,8 +471,9 @@ def parse_stock_excel(data_bytes):
             best_map = cmap
             best_hdr_row = r
 
-    if 'len_mm' not in best_map or 'nps_raw' not in best_map:
-        raise ValueError('未识别到必需表头（至少需包含「管径/NPS」与「实际长度」列），请下载模板核对')
+    has_size_src = any(k in best_map for k in ('nps_raw', 'material', 'material_code'))
+    if 'len_mm' not in best_map or not has_size_src:
+        raise ValueError('未识别到必需表头（需包含「长度/实际长度」以及「管径/NPS」或「材料描述/材料编码」列），请下载模板核对')
 
     rows = []
     warnings = []
@@ -406,26 +489,34 @@ def parse_stock_excel(data_bytes):
             return default if v is None else v
 
         stock_no = str(_g('stock_no', '')).strip() or ('STK-%03d' % (len(rows) + 1))
-        material = str(_g('material', '')).strip() or 'CS'
+        material_code = str(_g('material_code', '')).strip()
+        material = str(_g('material', '')).strip() or material_code or 'CS'
         nps_raw = str(_g('nps_raw', '')).strip()
-        d_val = parse_nps_value(nps_raw) or parse_nps_value(material)
+        d_val = parse_nps_value(nps_raw) if nps_raw else None
         if d_val is None:
-            warnings.append('第 %d 行（%s）管径无法解析，已跳过' % (r, stock_no))
+            d_val = _extract_nps_from_desc(material) or _extract_nps_from_desc(material_code)
+        if d_val is None and 'nps_raw' in best_map:
+            d_val = parse_nps_value(material)
+        if d_val is None:
+            warnings.append('第 %d 行（%s）无法识别管径（请在材料描述中注明如 NPS 6 / DN150 / 6"），已跳过' % (r, stock_no))
             continue
         len_mm = _safe_float(_g('len_mm', 0), 0.0, 0.0, 50000.0)
         if len_mm <= 0:
             warnings.append('第 %d 行（%s）实际长度无效，已跳过' % (r, stock_no))
             continue
         qty = _safe_int(_g('qty', 1), 1, 1, 500)
+        priority = _safe_int(_g('priority', 0), 0, 0, 9999)
         heat_no = str(_g('heat_no', '')).strip()
         note = str(_g('note', '')).strip()
         rows.append({
             'stock_no': stock_no,
+            'material_code': material_code,
             'material': material,
             'nps_raw': nps_raw or format_nps_label(d_val),
             'd': d_val,
             'len_mm': len_mm,
             'qty': qty,
+            'priority': priority,
             'heat_no': heat_no,
             'note': note,
         })
@@ -484,6 +575,48 @@ def build_stock_template_xlsx():
     for row in samples:
         ws.append(row)
     widths = [14, 18, 12, 15, 8, 14, 22]
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def build_cut_segments_template_xlsx():
+    """生成与《1、下料段模板.xlsx》表名、表头、格式完全一致的导入模板 .xlsx 字节流。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = CUT_SEGMENTS_TEMPLATE_SHEET
+    ws.append(CUT_SEGMENTS_TEMPLATE_HEADERS)
+    font_h = Font(name='宋体', size=11, bold=False)
+    align_h = Alignment(horizontal='center', vertical='center')
+    for col in range(1, len(CUT_SEGMENTS_TEMPLATE_HEADERS) + 1):
+        cell = ws.cell(row=1, column=col)
+        cell.font = font_h
+        cell.alignment = align_h
+    from openpyxl.comments import Comment
+    ws.cell(row=1, column=3).comment = Comment('可选：所属管段编号（Spool No.），用于追踪与归集', 'APS')
+    widths = [14, 28, 16, 16, 12, 10]
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def build_raw_materials_template_xlsx():
+    """生成与《2、原材料模板.xlsx》表名、表头、格式完全一致的导入模板 .xlsx 字节流。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = RAW_MATERIALS_TEMPLATE_SHEET
+    ws.append(RAW_MATERIALS_TEMPLATE_HEADERS)
+    font_h = Font(name='宋体', size=11, bold=False)
+    align_h = Alignment(horizontal='center', vertical='center')
+    for col in range(1, len(RAW_MATERIALS_TEMPLATE_HEADERS) + 1):
+        cell = ws.cell(row=1, column=col)
+        cell.font = font_h
+        cell.alignment = align_h
+    widths = [14, 28, 16, 10, 8, 10]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
     buf = io.BytesIO()
@@ -626,6 +759,12 @@ def install_routes(app_mod):
 
         if p == '/api/nesting/stock-template':
             return _send_xlsx(self, build_stock_template_xlsx(), '不定尺母料导入模板.xlsx')
+
+        if p == '/api/nesting/template-cut-segments':
+            return _send_xlsx(self, build_cut_segments_template_xlsx(), '1、下料段模板.xlsx')
+
+        if p == '/api/nesting/template-raw-materials':
+            return _send_xlsx(self, build_raw_materials_template_xlsx(), '2、原材料模板.xlsx')
 
         if p == '/api/nesting/devices':
             c = app_mod.db()
@@ -853,10 +992,11 @@ def install_routes(app_mod):
                     c.execute('DELETE FROM aps_nesting_segments WHERE job_id=?', (jid,))
                 c.executemany(
                     '''INSERT INTO aps_nesting_segments
-                       (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray, note)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
+                       (job_id, drawing_no, material, nps_raw, d, wall_thk, len_mm, qty, bevel_code, tray, note, material_code, spool_no)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     [(jid, r['drawing_no'], r['material'], r['nps_raw'], r['d'], r['wall_thk'],
-                      r['len_mm'], r['qty'], r['bevel_code'], r['tray'], r['note']) for r in rows],
+                      r['len_mm'], r['qty'], r['bevel_code'], r['tray'], r['note'],
+                      r.get('material_code', ''), r.get('spool_no', '')) for r in rows],
                 )
                 c.execute('UPDATE aps_nesting_jobs SET updated_at=?, status=? WHERE id=?', (_now_str(), 'draft', jid))
                 c.commit()
@@ -930,10 +1070,11 @@ def install_routes(app_mod):
                     c.execute('DELETE FROM aps_nesting_stock WHERE job_id=?', (jid,))
                 c.executemany(
                     '''INSERT INTO aps_nesting_stock
-                       (job_id, stock_no, material, nps_raw, d, len_mm, qty, heat_no, source_type, status, note)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?)''',
+                       (job_id, stock_no, material, nps_raw, d, len_mm, qty, heat_no, source_type, status, note, material_code, priority)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                     [(jid, r['stock_no'], r['material'], r['nps_raw'], r['d'], r['len_mm'],
-                      r['qty'], r['heat_no'], 'stock_pool', 'available', r['note']) for r in rows],
+                      r['qty'], r['heat_no'], 'stock_pool', 'available', r['note'],
+                      r.get('material_code', ''), int(r.get('priority') or 0)) for r in rows],
                 )
                 c.commit()
                 return self.send_json({'ok': True, 'imported': len(rows), 'warnings': warnings[:20]})
@@ -1013,12 +1154,17 @@ def install_routes(app_mod):
                             'tray': str(s['tray'] or 'DEFAULT'),
                             'h': str(s['bevel_code'] or 'PE-PE'),
                             'wall_thk': str(s.get('wall_thk') or ''),
+                            'spool_no': str(s.get('spool_no') or ''),
+                            'material_code': str(s.get('material_code') or ''),
                             'note': str(s.get('note') or ''),
                         })
 
                 # 读取在库不定尺母料池（任务专属 + 全局）
                 cur_k = c.execute(
-                    "SELECT * FROM aps_nesting_stock WHERE (job_id=? OR job_id='') AND status='available'",
+                    """SELECT * FROM aps_nesting_stock
+                       WHERE (job_id=? OR job_id='') AND status='available'
+                       ORDER BY CASE WHEN COALESCE(priority, 0) > 0 THEN 0 ELSE 1 END,
+                                COALESCE(priority, 0) ASC, id ASC""",
                     (jid,),
                 )
                 stock_items = []
