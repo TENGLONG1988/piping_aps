@@ -19,7 +19,7 @@
     devices: [],
     projects: [],
     surfaceRules: null,
-    tierLabels: { 1: 'T1-涂塑/FBE', 2: 'T2-内环氧/镀锌/酸洗', 3: 'T3-无表面处理/常规' },
+    tierLabels: { 1: 'T1-涂塑/FBE/成品管(穿舱件)', 2: 'T2-内环氧/镀锌/酸洗', 3: 'T3-无表面处理/常规' },
     enrichment: null,
     workshopRemnantCount: 0,
     loading: false,
@@ -27,6 +27,8 @@
     scheduling: false,
     editingDevCode: '',
     isolateOversize: true,
+    showSegAdd: false,
+    showStkAdd: false,
   };
 
   function $(id) { return document.getElementById(id); }
@@ -323,13 +325,14 @@
     const qty = Number($('nsSegQty') && $('nsSegQty').value || 1);
     const bevel_code = ($('nsSegBevel') && $('nsSegBevel').value || 'BE-BE').trim();
     const tray = ($('nsSegTray') && $('nsSegTray').value || '').trim();
+    const spool_type = ($('nsSegType') && $('nsSegType').value || '').trim();
     if (!drawing_no || !nps_raw || !(len_mm > 0)) {
       toast('请填写图号、管径(NPS)与有效下料长度', true);
       return;
     }
     try {
       await apiFetch('/api/nesting/segments/save', {
-        job_id: ST.activeJobId, drawing_no, material, nps_raw, wall_thk, len_mm, qty, bevel_code, tray,
+        job_id: ST.activeJobId, drawing_no, material, nps_raw, wall_thk, len_mm, qty, bevel_code, tray, spool_type,
       });
       toast('已添加下料段');
       await loadJobDetail(ST.activeJobId);
@@ -499,12 +502,14 @@
     const pfx = scopePrefix || 'ns';
     const t1 = ($(pfx + 'SurfT1') && $(pfx + 'SurfT1').value || '').trim();
     const t2 = ($(pfx + 'SurfT2') && $(pfx + 'SurfT2').value || '').trim();
+    const t1st = ($(pfx + 'SurfT1Types') && $(pfx + 'SurfT1Types').value || '').trim();
     const allow = $(pfx + 'SurfCrossMix') ? !!$(pfx + 'SurfCrossMix').checked : false;
     const winDays = Number($(pfx + 'SurfDueWin') && $(pfx + 'SurfDueWin').value || 3);
     try {
       const r = await apiFetch('/api/nesting/surface-rules', {
         tier1_keywords: t1,
         tier2_keywords: t2,
+        tier1_spool_types: t1st,
         allow_cross_tier_mix: allow,
         due_window_days: winDays,
       });
@@ -678,7 +683,7 @@
 
   function tierBadgeHtml(tier) {
     const t = Number(tier || 3);
-    const lbl = (ST.tierLabels && ST.tierLabels[t]) || (t === 1 ? 'T1-涂塑/FBE' : (t === 2 ? 'T2-内环氧/镀锌/酸洗' : 'T3-无表面处理/常规'));
+    const lbl = (ST.tierLabels && ST.tierLabels[t]) || (t === 1 ? 'T1-涂塑/FBE/成品管(穿舱件)' : (t === 2 ? 'T2-内环氧/镀锌/酸洗' : 'T3-无表面处理/常规'));
     return `<span class="ns-tier-pill ns-tier-${t}">${esc(lbl)}</span>`;
   }
 
@@ -704,11 +709,11 @@
 
     const tierStrip = `
       <div class="ns-tier-strip">
-        <b>内表面处理优先级分布：</b>
-        <span class="ns-tier-pill ns-tier-1">T1 涂塑/FBE：${t1Cnt} 段</span>
+        <b>优先级分布：</b>
+        <span class="ns-tier-pill ns-tier-1">T1 涂塑/FBE/成品管(穿舱件)：${t1Cnt} 段</span>
         <span class="ns-tier-pill ns-tier-2">T2 内环氧/镀锌/酸洗：${t2Cnt} 段</span>
         <span class="ns-tier-pill ns-tier-3">T3 常规直发：${t3Cnt} 段</span>
-        <span style="margin-left:auto;color:var(--muted);font-size:12px">同托盘/同分段内严格按 <b>T1 &gt; T2 &gt; T3</b> 排程，默认禁止跨档混套</span>
+        <span style="margin-left:auto;color:var(--muted);font-size:11.5px">同托盘/同分段严格按 <b>T1 &gt; T2 &gt; T3</b> 排程，默认禁止跨档混套</span>
       </div>`;
 
     const warnParts = [];
@@ -730,7 +735,7 @@
     const rows = ST.segments.map((s, i) => `
       <tr>
         <td class="ns-num">${i + 1}</td>
-        <td><b>${esc(s.drawing_no)}</b>${s.spool_no && s.spool_no !== s.drawing_no ? `<div style="font-size:11px;color:var(--muted)">管段:${esc(s.spool_no)}</div>` : ''}</td>
+        <td><b>${esc(s.drawing_no)}</b>${s.spool_type ? `<span class="ns-type-badge">${esc(s.spool_type)}</span>` : ''}${s.spool_no && s.spool_no !== s.drawing_no ? `<div style="font-size:11px;color:var(--muted)">管段:${esc(s.spool_no)}</div>` : ''}</td>
         <td>${esc(s.material)}</td>
         <td>${esc(s.nps_raw)} <span style="color:var(--muted)">(d=${s.d})</span></td>
         <td class="ns-num"><b>${Number(s.len_mm).toFixed(0)}</b></td>
@@ -747,29 +752,31 @@
     return `
       <div class="ns-toolbar">
         <div class="ns-toolbar-group">
-          <a class="btn" href="/api/nesting/template-cut-segments" download="1、下料段模板.xlsx">⬇ 1、下料段模板 (.xlsx)</a>
-          <a class="btn" href="/api/nesting/template" download>⬇ 通用 2A 模板 (.xlsx)</a>
+          <a class="btn" href="/api/nesting/template-cut-segments" download="1、下料段模板.xlsx">⬇ 1、下料段模板</a>
+          <a class="btn" href="/api/nesting/template" download>⬇ 通用 2A 模板</a>
           ${canEdit() ? `<label class="btn primary" style="cursor:pointer">⬆ 导入下料段 Excel<input type="file" id="nsSegFile" accept=".xlsx,.xlsm" style="display:none"></label>` : ''}
-          <span style="font-size:12px;color:var(--muted)">支持可选「管段号 / 内表面处理 / 分段号」列；导入后自动关联项目台账与项目需求交期</span>
+          ${canEdit() ? `<button class="btn" id="nsBtnToggleSegAdd" type="button">${ST.showSegAdd ? '收起录入' : '+ 手工录入'}</button>` : ''}
+          <span style="font-size:11.5px;color:var(--muted)">支持「管段号 / 管段类型(成品管·穿舱件) / 内表面处理 / 分段号」列，自动同步台账与交期</span>
         </div>
       </div>
       ${tierStrip}
       ${warnHtml}
-      ${canEdit() ? `
+      ${canEdit() && ST.showSegAdd ? `
       <div class="ns-add-form">
         <input class="ns-input ns-input-md" id="nsSegDraw" placeholder="图号如 K001-101-P1">
         <input class="ns-input ns-input-md" id="nsSegMat" placeholder="材质如 ASTM A106B" value="ASTM A106B">
-        <input class="ns-input ns-input-sm" id="nsSegNps" placeholder="管径如 NPS 6">
+        <input class="ns-input ns-input-sm" id="nsSegNps" placeholder="管径 NPS 6">
         <input class="ns-input ns-input-sm" id="nsSegThk" placeholder="壁厚 SCH40">
         <input class="ns-input ns-input-sm" id="nsSegLen" type="number" placeholder="长度(mm)">
-        <input class="ns-input" id="nsSegQty" type="number" value="1" min="1" style="width:62px" title="数量">
-        <select class="ns-select" id="nsSegBevel" style="min-width:92px">
+        <input class="ns-input" id="nsSegQty" type="number" value="1" min="1" style="width:56px" title="数量">
+        <select class="ns-select" id="nsSegBevel" style="min-width:86px">
           <option value="BE-BE">BE-BE</option>
           <option value="BE-PE">BE-PE</option>
           <option value="PE-PE">PE-PE</option>
         </select>
         <input class="ns-input ns-input-sm" id="nsSegTray" placeholder="托盘号">
-        <button class="btn" id="nsBtnAddSeg" type="button">+ 快速录入</button>
+        <input class="ns-input ns-input-sm" id="nsSegType" placeholder="管段类型如 成品管">
+        <button class="btn primary" id="nsBtnAddSeg" type="button">确定录入</button>
       </div>` : ''}
       <div class="ns-scroll-pane">
         ${ST.segments.length ? `
@@ -807,21 +814,22 @@
     return `
       <div class="ns-toolbar">
         <div class="ns-toolbar-group">
-          <a class="btn" href="/api/nesting/stock-template" download>⬇ 下载不定尺母料模板 (.xlsx)</a>
-          <a class="btn" href="/api/nesting/template-raw-materials" download="2、原材料模板.xlsx">⬇ 2、原材料模板 (.xlsx)</a>
+          <a class="btn" href="/api/nesting/stock-template" download>⬇ 不定尺母料模板</a>
+          <a class="btn" href="/api/nesting/template-raw-materials" download="2、原材料模板.xlsx">⬇ 2、原材料模板</a>
           ${canEdit() ? `<label class="btn primary" style="cursor:pointer">⬆ 导入不定尺母料 Excel<input type="file" id="nsStkFile" accept=".xlsx,.xlsm" style="display:none"></label>` : ''}
-          <span style="font-size:12px;color:var(--muted)">${remNote}</span>
+          ${canEdit() ? `<button class="btn" id="nsBtnToggleStkAdd" type="button">${ST.showStkAdd ? '收起录入' : '+ 手工添加'}</button>` : ''}
+          <span style="font-size:11.5px;color:var(--muted)">${remNote}</span>
         </div>
       </div>
-      ${canEdit() ? `
+      ${canEdit() && ST.showStkAdd ? `
       <div class="ns-add-form">
         <input class="ns-input ns-input-md" id="nsStkNo" placeholder="母料编号如 STK-6-01">
         <input class="ns-input ns-input-md" id="nsStkMat" placeholder="材质如 ASTM A106B" value="ASTM A106B">
-        <input class="ns-input ns-input-sm" id="nsStkNps" placeholder="管径如 NPS 6">
+        <input class="ns-input ns-input-sm" id="nsStkNps" placeholder="管径 NPS 6">
         <input class="ns-input ns-input-sm" id="nsStkLen" type="number" placeholder="实际长度(mm)">
-        <input class="ns-input" id="nsStkQty" type="number" value="1" min="1" style="width:62px" title="根数">
+        <input class="ns-input" id="nsStkQty" type="number" value="1" min="1" style="width:56px" title="根数">
         <input class="ns-input ns-input-sm" id="nsStkHeat" placeholder="炉批号">
-        <button class="btn" id="nsBtnAddStk" type="button">+ 添加不定尺母料</button>
+        <button class="btn primary" id="nsBtnAddStk" type="button">确定添加</button>
       </div>` : ''}
       <div class="ns-scroll-pane">
         ${ST.stock.length ? `
@@ -950,21 +958,27 @@
     const r = ST.surfaceRules || {
       tier1_keywords: ['涂塑', 'FBE', '熔结环氧', '衬塑', '衬胶', '3PE', '内涂塑'],
       tier2_keywords: ['内环氧', '环氧', '镀锌', '热镀锌', 'HDG', '酸洗', '酸洗磷化', '酸洗涂油', '酸洗钝化', '磷化', '钝化'],
+      tier1_spool_types: ['成品管', '穿舱件', '穿舱管', '穿舱'],
       allow_cross_tier_mix: false,
       due_window_days: 3,
     };
     const t1Str = Array.isArray(r.tier1_keywords) ? r.tier1_keywords.join(', ') : String(r.tier1_keywords || '');
     const t2Str = Array.isArray(r.tier2_keywords) ? r.tier2_keywords.join(', ') : String(r.tier2_keywords || '');
+    const t1StStr = Array.isArray(r.tier1_spool_types) ? r.tier1_spool_types.join(', ') : String(r.tier1_spool_types || '成品管, 穿舱件, 穿舱管, 穿舱');
     return `
       <div class="ns-param-card">
-        <h3>🎯 3 级内表面处理优先级与防混套规则（同托盘/同分段内生效）</h3>
+        <h3>🎯 3 级优先级（内表面处理 + 成品管/穿舱件）与防混套规则（同托盘/同分段内生效）</h3>
         <div class="ns-surf-grid">
           <div class="ns-surf-field">
-            <label>第一优先级 T1（涂塑 / FBE 等长周期防腐关键词，逗号分隔）</label>
+            <label>第一优先级 T1 内表面处理（涂塑 / FBE 等，逗号分隔）</label>
             <textarea id="${pfx}SurfT1" rows="2">${esc(t1Str)}</textarea>
           </div>
           <div class="ns-surf-field">
-            <label>第二优先级 T2（内环氧 / 镀锌 / 酸洗大类关键词，逗号分隔）</label>
+            <label>第一优先级 T1 管段类型（成品管 / 穿舱件等，逗号分隔）</label>
+            <textarea id="${pfx}SurfT1Types" rows="2">${esc(t1StStr)}</textarea>
+          </div>
+          <div class="ns-surf-field">
+            <label>第二优先级 T2 内表面处理（内环氧 / 镀锌 / 酸洗大类，逗号分隔）</label>
             <textarea id="${pfx}SurfT2" rows="2">${esc(t2Str)}</textarea>
           </div>
           <div class="ns-surf-field">
@@ -1103,6 +1117,10 @@
     const stkFile = $('nsStkFile');
     if (stkFile) stkFile.onchange = () => { if (stkFile.files[0]) importExcel('stock', stkFile.files[0]); };
 
+    const btnTogSeg = $('nsBtnToggleSegAdd');
+    if (btnTogSeg) btnTogSeg.onclick = () => { ST.showSegAdd = !ST.showSegAdd; render(); };
+    const btnTogStk = $('nsBtnToggleStkAdd');
+    if (btnTogStk) btnTogStk.onclick = () => { ST.showStkAdd = !ST.showStkAdd; render(); };
     const btnAddSeg = $('nsBtnAddSeg');
     if (btnAddSeg) btnAddSeg.onclick = addSegment;
     document.querySelectorAll('[data-del-seg]').forEach(b => {
