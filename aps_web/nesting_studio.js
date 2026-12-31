@@ -17,9 +17,14 @@
     stock: [],
     remnants: [],
     devices: [],
+    projects: [],
+    surfaceRules: null,
+    tierLabels: { 1: 'T1-涂塑/FBE', 2: 'T2-内环氧/镀锌/酸洗', 3: 'T3-无表面处理/常规' },
+    enrichment: null,
     workshopRemnantCount: 0,
     loading: false,
     solving: false,
+    scheduling: false,
     editingDevCode: '',
   };
 
@@ -92,7 +97,7 @@
       if (menu.querySelector('[data-view="nesting"]')) return;
       const grp = document.createElement('div');
       grp.className = 'nav-group';
-      grp.textContent = '工艺准备';
+      grp.textContent = '套料与排产';
       const a = document.createElement('a');
       a.className = 'nav-item';
       a.dataset.view = 'nesting';
@@ -100,7 +105,7 @@
         '<span class="ni"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
         '<rect x="3" y="4" width="18" height="5" rx="1"/><rect x="3" y="11" width="12" height="5" rx="1"/>' +
         '<rect x="17" y="11" width="4" height="5" rx="1"/><line x1="3" y1="20" x2="21" y2="20"/></svg></span>' +
-        '<span>下料段套料</span>';
+        '<span>套料与排产</span>';
       a.addEventListener('click', e => {
         e.preventDefault();
         e.stopPropagation();
@@ -108,7 +113,46 @@
       });
       menu.insertBefore(a, menu.firstChild);
       menu.insertBefore(grp, a);
+
+      // 统一重构下料作业侧边栏：「原始表导入」升级为「参数中心」，点击时加载套料工艺与表面处理规则
+      const impNav = menu.querySelector('.nav-item[data-view="import"]');
+      if (impNav) {
+        const sp = impNav.querySelector('span:last-child');
+        if (sp) sp.textContent = '参数中心';
+        if (!impNav._nsParamHooked) {
+          impNav._nsParamHooked = true;
+          impNav.addEventListener('click', () => {
+            setTimeout(() => {
+              const vt = $('viewTitle');
+              if (vt) vt.textContent = '下料参数中心';
+              const cr = $('crumb');
+              if (cr) cr.textContent = '下料作业 / 参数中心';
+              loadParamCenter();
+            }, 40);
+          });
+        }
+      }
     });
+
+    // 统一参数中心改造：隐藏已废弃的手工原始表上传卡片(#importGrid)，注入统一工艺与表面处理规则面板
+    const viewImport = $('view-import');
+    if (viewImport && !$('nsParamCenterHost')) {
+      const impGrid = $('importGrid');
+      if (impGrid) impGrid.style.display = 'none';
+      const banner = document.createElement('div');
+      banner.className = 'ns-info-banner';
+      banner.innerHTML =
+        '<b>下料作业已全面整合：</b>排产优先级统一以 <b>项目看板需求计划</b> 为唯一数据源，下料段与母料在 ' +
+        '<a href="javascript:void(0)" id="nsGoNestingLink" style="color:var(--brand,#2563eb);font-weight:600">「套料与排产」</a> ' +
+        '统一导入并一键驱动四阶段排程，原手工「套料清单 / 托盘需求计划」上传入口已取消。下方集中管理车间排班、下料设备工艺与 3 级内表面处理优先级规则。';
+      viewImport.insertBefore(banner, viewImport.firstChild);
+      const goLink = $('nsGoNestingLink');
+      if (goLink) goLink.onclick = openNestingView;
+
+      const host = document.createElement('div');
+      host.id = 'nsParamCenterHost';
+      viewImport.appendChild(host);
+    }
 
     // 2) 在 #app-cutting > .main 创建 #view-nesting 容器
     if (!$('view-nesting')) {
@@ -144,9 +188,9 @@
       s.classList.toggle('active', s.id === 'view-nesting');
     });
     const vt = $('viewTitle');
-    if (vt) vt.textContent = '下料段套料';
+    if (vt) vt.textContent = '套料与排产';
     const cr = $('crumb');
-    if (cr) cr.textContent = '下料作业 / 工艺准备 / 下料段套料';
+    if (cr) cr.textContent = '下料作业 / 套料与排产';
     loadAll();
   }
 
@@ -155,12 +199,17 @@
     ST.loading = true;
     render();
     try {
-      const [devRes, jobsRes] = await Promise.all([
+      const [devRes, jobsRes, projRes, surfRes] = await Promise.all([
         apiFetch('/api/nesting/devices'),
         apiFetch('/api/nesting/jobs'),
+        apiFetch('/api/nesting/projects').catch(() => ({ projects: [] })),
+        apiFetch('/api/nesting/surface-rules').catch(() => ({ rules: null })),
       ]);
       ST.devices = devRes.devices || [];
       ST.jobs = jobsRes.jobs || [];
+      ST.projects = projRes.projects || [];
+      if (surfRes && surfRes.rules) ST.surfaceRules = surfRes.rules;
+      if (surfRes && surfRes.tier_labels) ST.tierLabels = surfRes.tier_labels;
       ST.workshopRemnantCount = jobsRes.workshop_remnant_count || 0;
       if (ST.jobs.length) {
         if (!ST.activeJobId || !ST.jobs.some(j => j.id === ST.activeJobId)) {
@@ -192,13 +241,29 @@
     ST.remnants = d.remnants || [];
   }
 
+  async function loadParamCenter() {
+    try {
+      const [devRes, surfRes] = await Promise.all([
+        apiFetch('/api/nesting/devices'),
+        apiFetch('/api/nesting/surface-rules').catch(() => ({ rules: null })),
+      ]);
+      ST.devices = devRes.devices || [];
+      if (surfRes && surfRes.rules) ST.surfaceRules = surfRes.rules;
+      if (surfRes && surfRes.tier_labels) ST.tierLabels = surfRes.tier_labels;
+      renderParamCenterHost();
+    } catch (e) {
+      toast(e.message || '加载参数中心失败', true);
+    }
+  }
+
   /* ---------- 3. 业务操作 ---------- */
   async function createJob() {
     const name = window.prompt('请输入新套料任务名称（如：S416-第12批碳钢套料）：', '套料任务-' + new Date().toISOString().slice(5, 10));
     if (name === null) return;
     try {
       const batch = (window.CLOUD && window.CLOUD.batch) ? window.CLOUD.batch : '';
-      const r = await apiFetch('/api/nesting/jobs/create', { name: name.trim(), batch: batch });
+      const pno = ($('nsProjSel') && $('nsProjSel').value) || (ST.projects[0] ? ST.projects[0].project_no : '');
+      const r = await apiFetch('/api/nesting/jobs/create', { name: name.trim(), batch: batch, project_no: pno });
       ST.activeJobId = r.id;
       toast('已创建套料任务：' + r.name);
       await loadAll();
@@ -325,17 +390,20 @@
     const device_code = devSel === 'auto' ? '' : devSel;
     const fallback_lengths = $('nsFallbackInp') ? $('nsFallbackInp').value : '6000,12000';
     const use_remnants = $('nsUseRemChk') ? ($('nsUseRemChk').checked ? 1 : 0) : 1;
+    const project_no = $('nsProjSel') ? $('nsProjSel').value : ((ST.job && ST.job.project_no) || '');
 
     ST.solving = true;
     render();
     try {
       const r = await apiFetch('/api/nesting/solve', {
         job_id: ST.activeJobId,
+        project_no,
         device_mode,
         device_code,
         fallback_lengths,
         use_remnants,
       });
+      if (r.enrichment) ST.enrichment = r.enrichment;
       await loadJobDetail(ST.activeJobId);
       ST.tab = 'result';
       const util = r.summary ? r.summary.overall_utilization_pct : 0;
@@ -345,6 +413,90 @@
     } finally {
       ST.solving = false;
       render();
+    }
+  }
+
+  async function enrichJob() {
+    if (!ST.activeJobId) {
+      toast('请先新建或选择一个套料任务', true);
+      return;
+    }
+    const project_no = $('nsProjSel') ? $('nsProjSel').value : '';
+    try {
+      const r = await apiFetch('/api/nesting/enrich', { job_id: ST.activeJobId, project_no });
+      ST.enrichment = r;
+      if (r.segments) ST.segments = r.segments;
+      if (ST.job) ST.job.project_no = r.project_no || project_no;
+      const tc = r.tier_counts || {};
+      let msg = `同步完成：匹配 ${r.matched_count}/${r.total_segments} 段（T1:${tc.T1 || 0} / T2:${tc.T2 || 0} / T3:${tc.T3 || 0}）`;
+      if (r.unmatched_count > 0) msg += ` · ⚠ ${r.unmatched_count} 段未匹配台账`;
+      toast(msg, r.unmatched_count > 0);
+      render();
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function runSolveAndSchedule() {
+    if (!ST.activeJobId) {
+      toast('请先新建任务并导入下料段明细', true);
+      return;
+    }
+    const devSel = $('nsDevModeSel') ? $('nsDevModeSel').value : 'auto';
+    const device_mode = devSel === 'auto' ? 'auto' : 'manual';
+    const device_code = devSel === 'auto' ? '' : devSel;
+    const fallback_lengths = $('nsFallbackInp') ? $('nsFallbackInp').value : '6000,12000';
+    const use_remnants = $('nsUseRemChk') ? ($('nsUseRemChk').checked ? 1 : 0) : 1;
+    const project_no = $('nsProjSel') ? $('nsProjSel').value : ((ST.job && ST.job.project_no) || '');
+    const batch = ($('nsPushBatchSel') && $('nsPushBatchSel').value) ||
+      (ST.job && ST.job.batch) ||
+      (window.CLOUD && window.CLOUD.batch) ||
+      ST.activeJobId;
+
+    ST.scheduling = true;
+    render();
+    try {
+      const r = await apiFetch('/api/nesting/solve-and-schedule', {
+        job_id: ST.activeJobId,
+        batch,
+        project_no,
+        device_mode,
+        device_code,
+        fallback_lengths,
+        use_remnants,
+      });
+      if (r.enrichment) ST.enrichment = r.enrichment;
+      await loadJobDetail(ST.activeJobId);
+      ST.tab = 'result';
+      const util = r.summary ? r.summary.overall_utilization_pct : 0;
+      toast(`一键套料与四阶段排程完成（批次 ${r.batch} · 利用率 ${util}%），可直接前往「交付表输出」查看派工单`);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      ST.scheduling = false;
+      render();
+    }
+  }
+
+  async function saveSurfaceRules(scopePrefix) {
+    const pfx = scopePrefix || 'ns';
+    const t1 = ($(pfx + 'SurfT1') && $(pfx + 'SurfT1').value || '').trim();
+    const t2 = ($(pfx + 'SurfT2') && $(pfx + 'SurfT2').value || '').trim();
+    const allow = $(pfx + 'SurfCrossMix') ? !!$(pfx + 'SurfCrossMix').checked : false;
+    const winDays = Number($(pfx + 'SurfDueWin') && $(pfx + 'SurfDueWin').value || 3);
+    try {
+      const r = await apiFetch('/api/nesting/surface-rules', {
+        tier1_keywords: t1,
+        tier2_keywords: t2,
+        allow_cross_tier_mix: allow,
+        due_window_days: winDays,
+      });
+      ST.surfaceRules = r.rules;
+      toast('已保存 3 级内表面处理优先级规则');
+      render();
+      renderParamCenterHost();
+    } catch (e) {
+      toast(e.message, true);
     }
   }
 
@@ -389,14 +541,19 @@
       return;
     }
     try {
+      const machine_count = Number($('nsDevMachines') && $('nsDevMachines').value || 1);
+      const din_per_hour = Number($('nsDevDinH') && $('nsDevDinH').value || 15);
+      const setup_min = Number($('nsDevSetupM') && $('nsDevSetupM').value || 8);
       const r = await apiFetch('/api/nesting/devices/save', {
         code, name, d_min, d_max, kerf_mm, trim_head_mm, trim_tail_mm,
-        min_reusable_mm, tray_mix_penalty, default_stock_lengths, enabled: 1, note,
+        min_reusable_mm, tray_mix_penalty, default_stock_lengths,
+        machine_count, din_per_hour, setup_min, enabled: 1, note,
       });
       ST.devices = r.devices || [];
       ST.editingDevCode = '';
       toast('已保存下料设备参数：' + name);
       render();
+      renderParamCenterHost();
     } catch (e) {
       toast(e.message, true);
     }
@@ -428,6 +585,11 @@
 
     const fbStr = ST.job && ST.job.fallback_lengths_list ? ST.job.fallback_lengths_list.join(',') : '6000,12000';
     const useRem = ST.job ? !!ST.job.use_remnants : true;
+    const curProj = (ST.job && ST.job.project_no) || '';
+    const projOpts = `<option value="">-- 绑定项目需求计划(SSOT) --</option>` +
+      ST.projects.map(pr =>
+        `<option value="${esc(pr.project_no)}" ${curProj === pr.project_no ? 'selected' : ''}>${esc(pr.project_no)} (需求${pr.demand_count}条 · 管段${pr.spool_count}根)</option>`
+      ).join('');
 
     return `
       <div class="ns-jobbar">
@@ -437,15 +599,17 @@
           </select>
           ${canEdit() ? `<button class="btn" id="nsBtnNewJob" type="button">+ 新建任务</button>` : ''}
           ${canEdit() && ST.activeJobId ? `<button class="ns-btn-xs ns-btn-danger" id="nsBtnDelJob" type="button">删除</button>` : ''}
-          <span class="ns-roadmap">车间预制链路：<b>下料(套料/排程)</b> → 配料 → 组对 → 焊接 → (当晚NDT/次日14:00) → 试压 → 放行 → 交接</span>
+          <select class="ns-select" id="nsProjSel" style="min-width:190px" title="以项目看板需求计划为唯一排产优先级源">${projOpts}</select>
+          ${canEdit() && ST.activeJobId ? `<button class="btn" id="nsBtnEnrich" type="button" title="从项目台账同步内表面处理并从项目需求计划拉取交期">🔄 同步项目需求与表面处理</button>` : ''}
         </div>
         <div class="ns-jobbar-right">
-          <select class="ns-select" id="nsDevModeSel" style="min-width:170px">${devOpts}</select>
+          <select class="ns-select" id="nsDevModeSel" style="min-width:160px">${devOpts}</select>
           <input class="ns-input ns-input-md" id="nsFallbackInp" value="${esc(fbStr)}" title="当不定尺库存不足时，允许补领的候选定尺(mm)，逗号分隔" placeholder="补料定尺如 6000,12000">
           <label style="font-size:12.5px;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
-            <input type="checkbox" id="nsUseRemChk" ${useRem ? 'checked' : ''}> 优先消化余料(${ST.workshopRemnantCount})
+            <input type="checkbox" id="nsUseRemChk" ${useRem ? 'checked' : ''}> 余料(${ST.workshopRemnantCount})
           </label>
-          ${canEdit() ? `<button class="btn primary" id="nsBtnSolve" type="button" ${ST.solving ? 'disabled' : ''}>${ST.solving ? '求解中…' : '⚡ 执行联合套料'}</button>` : ''}
+          ${canEdit() ? `<button class="btn" id="nsBtnSolve" type="button" ${ST.solving || ST.scheduling ? 'disabled' : ''}>${ST.solving ? '套料中…' : '⚡ 仅套料求解'}</button>` : ''}
+          ${canEdit() ? `<button class="btn primary" id="nsBtnSolveSched" type="button" ${ST.solving || ST.scheduling ? 'disabled' : ''}>${ST.scheduling ? '排程执行中…' : '🚀 一键套料并生成下料排程'}</button>` : ''}
         </div>
       </div>`;
   }
@@ -468,31 +632,85 @@
       </div>`;
   }
 
+  function tierBadgeHtml(tier) {
+    const t = Number(tier || 3);
+    const lbl = (ST.tierLabels && ST.tierLabels[t]) || (t === 1 ? 'T1-涂塑/FBE' : (t === 2 ? 'T2-内环氧/镀锌/酸洗' : 'T3-无表面处理/常规'));
+    return `<span class="ns-tier-pill ns-tier-${t}">${esc(lbl)}</span>`;
+  }
+
   function renderSegmentsTab() {
+    let t1Cnt = 0, t2Cnt = 0, t3Cnt = 0, unmCnt = 0, noDueCnt = 0;
+    const unmList = [], noDueList = [];
+    ST.segments.forEach(s => {
+      const q = Number(s.qty || 1);
+      const t = Number(s.surface_tier || 3);
+      if (t === 1) t1Cnt += q;
+      else if (t === 2) t2Cnt += q;
+      else t3Cnt += q;
+      if (s.match_status === 'unmatched') {
+        unmCnt += 1;
+        if (unmList.length < 8) unmList.push(s.drawing_no);
+      }
+      if (!s.install_req_date) {
+        noDueCnt += 1;
+        const k = s.tray || s.block_no || s.drawing_no;
+        if (k && !noDueList.includes(k) && noDueList.length < 8) noDueList.push(k);
+      }
+    });
+
+    const tierStrip = `
+      <div class="ns-tier-strip">
+        <b>内表面处理优先级分布：</b>
+        <span class="ns-tier-pill ns-tier-1">T1 涂塑/FBE：${t1Cnt} 段</span>
+        <span class="ns-tier-pill ns-tier-2">T2 内环氧/镀锌/酸洗：${t2Cnt} 段</span>
+        <span class="ns-tier-pill ns-tier-3">T3 常规直发：${t3Cnt} 段</span>
+        <span style="margin-left:auto;color:var(--muted);font-size:12px">同托盘/同分段内严格按 <b>T1 &gt; T2 &gt; T3</b> 排程，默认禁止跨档混套</span>
+      </div>`;
+
+    const warnParts = [];
+    if (unmCnt > 0) {
+      warnParts.push(`⚠ <b>${unmCnt} 条下料段未匹配到项目管段台账（project_spools）</b>，当前按 T3 暂定，请核对管段号/图号避免涂塑/酸洗件误降级：${esc(unmList.join('、'))}${unmCnt > unmList.length ? ' 等' : ''}`);
+    }
+    if (ST.segments.length > 0 && noDueCnt > 0) {
+      warnParts.push(`⚠ <b>${noDueCnt} 条下料段尚未匹配到项目需求交期（project_demand_plans）</b>，排程时将自动排在有交期托盘之后（不阻断排程）：${esc(noDueList.join('、'))}${noDueList.length >= 8 ? ' 等' : ''}`);
+    }
+    const warnHtml = warnParts.length ? `<div class="ns-warn-box">${warnParts.join('<br>')}</div>` : '';
+
+    const statusMap = {
+      matched: '<span style="color:#16a34a;font-weight:600">已匹配台账</span>',
+      manual_surface: '<span style="color:#2563eb">表内手工指定</span>',
+      unmatched: '<span style="color:#dc2626;font-weight:600">⚠ 未匹配台账</span>',
+      pending: '<span style="color:var(--muted)">待同步</span>',
+    };
+
     const rows = ST.segments.map((s, i) => `
       <tr>
         <td class="ns-num">${i + 1}</td>
-        <td><b>${esc(s.drawing_no)}</b></td>
+        <td><b>${esc(s.drawing_no)}</b>${s.spool_no && s.spool_no !== s.drawing_no ? `<div style="font-size:11px;color:var(--muted)">管段:${esc(s.spool_no)}</div>` : ''}</td>
         <td>${esc(s.material)}</td>
         <td>${esc(s.nps_raw)} <span style="color:var(--muted)">(d=${s.d})</span></td>
-        <td>${esc(s.wall_thk || '-')}</td>
         <td class="ns-num"><b>${Number(s.len_mm).toFixed(0)}</b></td>
         <td class="ns-num">${s.qty}</td>
         <td>${esc(s.bevel_code)}</td>
-        <td>${esc(s.tray || '-')}</td>
-        <td>${esc(s.note || '')}</td>
+        <td>${esc(s.tray || '-')}${s.block_no ? `<div style="font-size:11px;color:var(--muted)">分段:${esc(s.block_no)}</div>` : ''}</td>
+        <td>${esc(s.in_surface || '-')}</td>
+        <td>${tierBadgeHtml(s.surface_tier)}</td>
+        <td>${s.install_req_date ? `<b>${esc(s.install_req_date)}</b>` : '<span style="color:var(--muted)">未排交期</span>'}</td>
+        <td>${statusMap[s.match_status] || statusMap.pending}</td>
         <td>${canEdit() ? `<button class="ns-btn-xs ns-btn-danger" data-del-seg="${s.id}" type="button">删</button>` : ''}</td>
       </tr>`).join('');
 
     return `
       <div class="ns-toolbar">
         <div class="ns-toolbar-group">
-          <a class="btn" href="/api/nesting/template" download>⬇ 下载通用导入模板 (.xlsx)</a>
           <a class="btn" href="/api/nesting/template-cut-segments" download="1、下料段模板.xlsx">⬇ 1、下料段模板 (.xlsx)</a>
+          <a class="btn" href="/api/nesting/template" download>⬇ 通用 2A 模板 (.xlsx)</a>
           ${canEdit() ? `<label class="btn primary" style="cursor:pointer">⬆ 导入下料段 Excel<input type="file" id="nsSegFile" accept=".xlsx,.xlsm" style="display:none"></label>` : ''}
-          <span style="font-size:12px;color:var(--muted)">兼容通用表头及《1、下料段模板.xlsx》（材料编码/材料描述/管段号/下料段号/坡口形式/长度；材料描述须含如 NPS 6 / DN150 / 6"）</span>
+          <span style="font-size:12px;color:var(--muted)">支持可选「管段号 / 内表面处理 / 分段号」列；导入后自动关联项目台账与项目需求交期</span>
         </div>
       </div>
+      ${tierStrip}
+      ${warnHtml}
       ${canEdit() ? `
       <div class="ns-add-form">
         <input class="ns-input ns-input-md" id="nsSegDraw" placeholder="图号如 K001-101-P1">
@@ -514,12 +732,13 @@
           <table class="ns-table">
             <thead>
               <tr>
-                <th class="ns-num">#</th><th>图号/管段号</th><th>材质</th><th>管径</th><th>壁厚</th>
-                <th class="ns-num">下料长度(mm)</th><th class="ns-num">数量</th><th>端面代码</th><th>托盘号</th><th>备注</th><th>操作</th>
+                <th class="ns-num">#</th><th>图号/管段号</th><th>材质</th><th>管径</th>
+                <th class="ns-num">长度(mm)</th><th class="ns-num">数量</th><th>坡口</th><th>托盘/分段</th>
+                <th>内表面处理</th><th>优先级档位</th><th>需求交期</th><th>台账匹配</th><th>操作</th>
               </tr>
             </thead>
             <tbody>${rows}</tbody>
-          </table>` : `<div class="ns-empty">暂无下料段明细。请先下载通用模板或直接上传 Excel 表格，也可在上方快速录入。</div>`}
+          </table>` : `<div class="ns-empty">暂无下料段明细。请先下载《1、下料段模板.xlsx》导入，或点击上方快速录入。</div>`}
       </div>`;
   }
 
@@ -618,7 +837,8 @@
           <div class="ns-bin-row">
             <div class="ns-bin-head">
               <div>
-                <b>${esc(bn.bin_id)}</b> ${srcBadge}
+                <b>${esc(bn.bin_id)}</b> ${srcBadge} ${tierBadgeHtml(bn.surface_tier)}
+                ${bn.install_req_date ? `<span style="color:var(--muted)">交期 ${esc(bn.install_req_date)}</span>` : ''}
                 ${bn.heat_no ? `<span style="color:var(--muted)">炉批 ${esc(bn.heat_no)}</span>` : ''}
                 · 母料长 <b>${bn.stock_len_mm}mm</b> · 利用率 <b>${Number(bn.utilization_pct || 0).toFixed(1)}%</b>
                 · 切缝 ${bn.kerf_loss_mm}mm ${bn.trim_loss_mm ? `· 修口/夹持 ${bn.trim_loss_mm}mm` : ''}
@@ -667,6 +887,46 @@
       </div>`;
   }
 
+  function renderSurfaceRulesCard(scopePrefix) {
+    const pfx = scopePrefix || 'ns';
+    const r = ST.surfaceRules || {
+      tier1_keywords: ['涂塑', 'FBE', '熔结环氧', '衬塑', '衬胶', '3PE', '内涂塑'],
+      tier2_keywords: ['内环氧', '环氧', '镀锌', '热镀锌', 'HDG', '酸洗', '酸洗磷化', '酸洗涂油', '酸洗钝化', '磷化', '钝化'],
+      allow_cross_tier_mix: false,
+      due_window_days: 3,
+    };
+    const t1Str = Array.isArray(r.tier1_keywords) ? r.tier1_keywords.join(', ') : String(r.tier1_keywords || '');
+    const t2Str = Array.isArray(r.tier2_keywords) ? r.tier2_keywords.join(', ') : String(r.tier2_keywords || '');
+    return `
+      <div class="ns-param-card">
+        <h3>🎯 3 级内表面处理优先级与防混套规则（同托盘/同分段内生效）</h3>
+        <div class="ns-surf-grid">
+          <div class="ns-surf-field">
+            <label>第一优先级 T1（涂塑 / FBE 等长周期防腐关键词，逗号分隔）</label>
+            <textarea id="${pfx}SurfT1" rows="2">${esc(t1Str)}</textarea>
+          </div>
+          <div class="ns-surf-field">
+            <label>第二优先级 T2（内环氧 / 镀锌 / 酸洗大类关键词，逗号分隔）</label>
+            <textarea id="${pfx}SurfT2" rows="2">${esc(t2Str)}</textarea>
+          </div>
+          <div class="ns-surf-field">
+            <label>混套与交期窗口控制（其余未命中归入第三优先级 T3 常规直发）</label>
+            <div style="display:flex;align-items:center;gap:12px;margin-top:6px;flex-wrap:wrap">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;margin:0;color:var(--text)">
+                <input type="checkbox" id="${pfx}SurfCrossMix" ${r.allow_cross_tier_mix ? 'checked' : ''}>
+                允许不同表面处理档位混套同一根母管（默认关闭）
+              </label>
+              <span style="display:inline-flex;align-items:center;gap:4px">
+                交期窗口(天):
+                <input id="${pfx}SurfDueWin" type="number" min="0" max="30" value="${Number(r.due_window_days ?? 3)}" style="width:68px">
+              </span>
+            </div>
+          </div>
+        </div>
+        ${canEdit() ? `<button class="btn primary" id="${pfx}BtnSaveSurf" type="button">💾 保存表面处理优先级规则</button>` : ''}
+      </div>`;
+  }
+
   function renderDevicesTab() {
     const editDev = ST.devices.find(d => d.code === ST.editingDevCode) || null;
     const rows = ST.devices.map(d => `
@@ -675,10 +935,9 @@
         <td>${esc(d.name)}</td>
         <td class="ns-num">NPS ${d.d_min} ~ ${d.d_max}</td>
         <td class="ns-num"><b>${d.kerf_mm}</b> mm</td>
-        <td class="ns-num">${d.trim_head_mm} mm</td>
-        <td class="ns-num">${d.trim_tail_mm} mm</td>
+        <td class="ns-num">${d.trim_head_mm} / ${d.trim_tail_mm} mm</td>
         <td class="ns-num">${d.min_reusable_mm} mm</td>
-        <td class="ns-num">${d.tray_mix_penalty}</td>
+        <td class="ns-num">${d.machine_count || 1}台 · ${d.din_per_hour || 15}DIN/h · 换装${d.setup_min || 8}m</td>
         <td>${esc((d.default_stock_lengths_list || []).join(', '))}</td>
         <td>${esc(d.note || '')}</td>
         <td style="white-space:nowrap">
@@ -690,34 +949,49 @@
       </tr>`).join('');
 
     return `
-      ${canEdit() ? `
-      <div class="ns-add-form">
-        <input class="ns-input ns-input-sm" id="nsDevCode" placeholder="代码如 SAW2" value="${esc(editDev ? editDev.code : '')}" ${editDev ? 'readonly' : ''}>
-        <input class="ns-input ns-input-md" id="nsDevName" placeholder="设备名称" value="${esc(editDev ? editDev.name : '')}">
-        <input class="ns-input" id="nsDevDmin" type="number" step="0.5" style="width:74px" placeholder="最小d" title="最小管径(NPS)" value="${editDev ? editDev.d_min : 0.5}">
-        <input class="ns-input" id="nsDevDmax" type="number" step="0.5" style="width:74px" placeholder="最大d" title="最大管径(NPS)" value="${editDev ? editDev.d_max : 12}">
-        <input class="ns-input" id="nsDevKerf" type="number" step="0.5" style="width:78px" placeholder="切缝mm" title="每刀切缝损耗(mm)" value="${editDev ? editDev.kerf_mm : 3}">
-        <input class="ns-input" id="nsDevTrimH" type="number" step="1" style="width:82px" placeholder="前端修口" title="前端修口余量(mm)" value="${editDev ? editDev.trim_head_mm : 15}">
-        <input class="ns-input" id="nsDevTrimT" type="number" step="1" style="width:82px" placeholder="后端夹持" title="后端夹持/修口余量(mm)" value="${editDev ? editDev.trim_tail_mm : 25}">
-        <input class="ns-input" id="nsDevMinR" type="number" step="50" style="width:86px" placeholder="回库阈值" title="最小可回库余料(mm)" value="${editDev ? editDev.min_reusable_mm : 500}">
-        <input class="ns-input" id="nsDevMixP" type="number" step="50" style="width:78px" placeholder="混盘惩罚" title="托盘混套惩罚权重" value="${editDev ? editDev.tray_mix_penalty : 500}">
-        <input class="ns-input ns-input-md" id="nsDevDefLen" placeholder="默认定尺 6000,12000" value="${esc(editDev ? (editDev.default_stock_lengths_list || []).join(',') : '6000,12000')}">
-        <input class="ns-input ns-input-md" id="nsDevNote" placeholder="工艺说明" value="${esc(editDev ? (editDev.note || '') : '')}">
-        <button class="btn primary" id="nsBtnSaveDev" type="button">${editDev ? '保存修改' : '+ 保存设备参数'}</button>
-        ${editDev ? `<button class="btn" id="nsBtnCancelDev" type="button">取消</button>` : ''}
-      </div>` : ''}
-      <div class="ns-scroll-pane">
-        <table class="ns-table">
-          <thead>
-            <tr>
-              <th>代码</th><th>下料设备名称</th><th class="ns-num">适配管径</th>
-              <th class="ns-num">切缝(kerf)</th><th class="ns-num">前端修口</th><th class="ns-num">后端夹持</th>
-              <th class="ns-num">回库阈值</th><th class="ns-num">混盘权重</th><th>候选补料定尺(mm)</th><th>工艺说明</th><th>操作</th>
-            </tr>
-          </thead>
-          <tbody>${rows}</tbody>
-        </table>
+      ${renderSurfaceRulesCard('ns')}
+      <div class="ns-param-card">
+        <h3>⚙ 下料设备物理工艺与产能参数（统一配置）</h3>
+        ${canEdit() ? `
+        <div class="ns-add-form">
+          <input class="ns-input ns-input-sm" id="nsDevCode" placeholder="代码如 SAW2" value="${esc(editDev ? editDev.code : '')}" ${editDev ? 'readonly' : ''}>
+          <input class="ns-input ns-input-md" id="nsDevName" placeholder="设备名称" value="${esc(editDev ? editDev.name : '')}">
+          <input class="ns-input" id="nsDevDmin" type="number" step="0.5" style="width:68px" title="最小管径(NPS)" value="${editDev ? editDev.d_min : 0.5}">
+          <input class="ns-input" id="nsDevDmax" type="number" step="0.5" style="width:68px" title="最大管径(NPS)" value="${editDev ? editDev.d_max : 12}">
+          <input class="ns-input" id="nsDevKerf" type="number" step="0.5" style="width:72px" title="切缝(mm)" value="${editDev ? editDev.kerf_mm : 3}">
+          <input class="ns-input" id="nsDevTrimH" type="number" step="1" style="width:74px" title="前端修口(mm)" value="${editDev ? editDev.trim_head_mm : 15}">
+          <input class="ns-input" id="nsDevTrimT" type="number" step="1" style="width:74px" title="后端夹持(mm)" value="${editDev ? editDev.trim_tail_mm : 25}">
+          <input class="ns-input" id="nsDevMinR" type="number" step="50" style="width:78px" title="回库阈值(mm)" value="${editDev ? editDev.min_reusable_mm : 500}">
+          <input class="ns-input" id="nsDevMixP" type="number" step="50" style="width:72px" title="混盘权重" value="${editDev ? editDev.tray_mix_penalty : 500}">
+          <input class="ns-input" id="nsDevMachines" type="number" min="1" max="20" style="width:64px" title="台数" value="${editDev ? (editDev.machine_count || 1) : 1}">
+          <input class="ns-input" id="nsDevDinH" type="number" step="0.5" style="width:76px" title="产能(DIN/h)" value="${editDev ? (editDev.din_per_hour || 15) : 15}">
+          <input class="ns-input" id="nsDevSetupM" type="number" step="1" style="width:72px" title="换装(min)" value="${editDev ? (editDev.setup_min || 8) : 8}">
+          <input class="ns-input ns-input-md" id="nsDevDefLen" placeholder="默认定尺 6000,12000" value="${esc(editDev ? (editDev.default_stock_lengths_list || []).join(',') : '6000,12000')}">
+          <input class="ns-input ns-input-md" id="nsDevNote" placeholder="工艺说明" value="${esc(editDev ? (editDev.note || '') : '')}">
+          <button class="btn primary" id="nsBtnSaveDev" type="button">${editDev ? '保存修改' : '+ 保存设备'}</button>
+          ${editDev ? `<button class="btn" id="nsBtnCancelDev" type="button">取消</button>` : ''}
+        </div>` : ''}
+        <div class="ns-scroll-pane">
+          <table class="ns-table">
+            <thead>
+              <tr>
+                <th>代码</th><th>下料设备名称</th><th class="ns-num">适配管径</th>
+                <th class="ns-num">切缝(kerf)</th><th class="ns-num">前修/后夹</th>
+                <th class="ns-num">回库阈值</th><th class="ns-num">产能/换装</th><th>补料定尺(mm)</th><th>工艺说明</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
       </div>`;
+  }
+
+  function renderParamCenterHost() {
+    const host = $('nsParamCenterHost');
+    if (!host) return;
+    host.innerHTML = renderSurfaceRulesCard('pc');
+    const btnPc = $('pcBtnSaveSurf');
+    if (btnPc) btnPc.onclick = () => saveSurfaceRules('pc');
   }
 
   function render() {
@@ -752,6 +1026,12 @@
     if (btnDel) btnDel.onclick = deleteCurrentJob;
     const btnSolve = $('nsBtnSolve');
     if (btnSolve) btnSolve.onclick = runSolve;
+    const btnSolveSched = $('nsBtnSolveSched');
+    if (btnSolveSched) btnSolveSched.onclick = runSolveAndSchedule;
+    const btnEnrich = $('nsBtnEnrich');
+    if (btnEnrich) btnEnrich.onclick = enrichJob;
+    const btnSaveSurf = $('nsBtnSaveSurf');
+    if (btnSaveSurf) btnSaveSurf.onclick = () => saveSurfaceRules('ns');
 
     document.querySelectorAll('[data-ns-tab]').forEach(btn => {
       btn.onclick = () => {
