@@ -130,6 +130,17 @@ def test_project_sync_bar_and_compact_top_chrome():
     assert 'padding: 5px 16px;' in home_css, 'home.css missing compact detail topbar padding'
     assert 'padding: 6px 14px 8px;' in home_css, 'home.css missing compact detail view padding'
     assert '.topbar .crumb' in home_css, 'home.css missing crumb collapse rule'
+    # Root-cause regression guard: locked desktop shell (.main starts at y=54px, overflow:hidden)
+    # must neutralize exc.css sticky top:54px so .topbar/.exc-topbar never leaves a 54px blank gap
+    # or overlaps .panel-head / .pj-toolbar.
+    assert 'position: static;' in home_css and 'top: 0;' in home_css, (
+        'home.css must reset .topbar/.exc-topbar sticky top:54px inside locked desktop shell'
+    )
+    assert 'min-height: 260px;' not in home_css, (
+        'home.css must not override min-height:0 on locked flex table wrappers (clips pagers on 720p)'
+    )
+    idx_html = (ROOT / 'aps_web' / 'index.html').read_text(encoding='utf-8')
+    assert 'home.css?v=' in idx_html, 'index.html missing cache-busting ?v= on home.css'
 
 
 if __name__ == '__main__':

@@ -824,6 +824,11 @@ div.dm-wrap,
     #app-project.active #project-view-spools.active,
     #app-energy.active #energy-view-ledger.active
   ) .app.active > .main > .exc-topbar {
+    /* Root-cause fix: .main starts at y=54px with overflow:hidden, so exc.css sticky top:54px
+       shifted .topbar/.exc-topbar down to y=108px, creating a 54px blank gap and overlapping
+       .panel-head / .pj-toolbar. Reset to static/top:0 inside the locked flex column. */
+    position: static;
+    top: 0;
     padding: 5px 16px;
     min-height: 38px;
     gap: 8px;
@@ -856,7 +861,7 @@ div.dm-wrap,
   #app-todo.active .todo-gridwrap,
   #project-view-spools.active #pjSpoolsTableWrap > .pj-table-wrap,
   #energy-view-ledger.active > #enLedgerWrap.en-table-wrap {
-    min-height: 260px;
+    min-height: 0;
   }
 
   #app-plan.active #plan-view-detail.active,
