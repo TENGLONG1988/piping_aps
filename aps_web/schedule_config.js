@@ -200,8 +200,8 @@
     if (ST.tab === 'readiness') html += renderReadinessTab();
     else if (ST.tab === 'policy') html += renderPolicyTab();
     else if (ST.tab === 'cutting') html += renderCuttingTab();
-    else if (ST.tab === 'kitting') html += renderWorkcentersTab('kitting');
-    else if (ST.tab === 'fitup') html += renderWorkcentersTab('fitup');
+    else if (ST.tab === 'kitting') html += renderKittingTab();
+    else if (ST.tab === 'fitup') html += renderFitupTab();
 
     root.innerHTML = html;
     bindTabEvents(root);
@@ -385,6 +385,249 @@
     '</div></div>';
   }
 
+
+  /* ---------- Tab 4: 配料工序深度配置（口径分级 + 工时当量 + 实体载具台账 + 配料区班组人数） ---------- */
+  function renderKittingTab() {
+    const kc = (ST.cfg && ST.cfg.kitting_config) || {};
+    const cars = (ST.cfg && ST.cfg.kitting_carriers) || [];
+    const editable = canEdit();
+    const dis = editable ? '' : ' disabled';
+    const smDn = kc.small_max_dn != null ? kc.small_max_dn : 80;
+    const mdDn = kc.medium_max_dn != null ? kc.medium_max_dn : 200;
+    const shiftH = kc.default_shift_hours != null ? kc.default_shift_hours : 7.5;
+
+    const ctypeLbl = {
+      steel_pallet: '实体铁托盘/料筐',
+      long_rack: '中管长料架',
+      ground_slot: '大管地面托位(不进铁托盘)',
+    };
+    const bandLbl = { small: '小管', medium: '中管', large: '大管' };
+
+    let h = '';
+    // 面板 1：口径分级、工时当量定额与拆包/齐套规则
+    h += '<div class="panel" style="margin-bottom:14px">' +
+      '<div class="panel-head"><h2>一、配料口径分级、工时当量定额与拆包策略</h2>' +
+      '<span class="panel-note">区分「技术托盘」与「实体铁托盘」；大管自动走地面托位不进铁托盘；日产能按工时当量（人数×班次小时）核算</span></div>' +
+      '<div class="panel-body">' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:12px">' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">小管上限口径 (≤ DN)</label>' +
+          '<input class="sc-input" type="number" id="scKcSmDn" value="' + smDn + '" min="15" max="300" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">中管上限口径 (≤ DN，大于此值为大管)</label>' +
+          '<input class="sc-input" type="number" id="scKcMdDn" value="' + mdDn + '" min="25" max="1000" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">班次有效配料工时 (小时/人·天)</label>' +
+          '<input class="sc-input" type="number" step="0.5" id="scKcShiftH" value="' + shiftH + '" min="1" max="24" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">小管标准配料工时 (分钟/根)</label>' +
+          '<input class="sc-input" type="number" step="0.5" id="scKcSmMin" value="' + (kc.small_min_per_spool != null ? kc.small_min_per_spool : 6) + '" min="0.5" max="180" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">中管标准配料工时 (分钟/根)</label>' +
+          '<input class="sc-input" type="number" step="0.5" id="scKcMdMin" value="' + (kc.medium_min_per_spool != null ? kc.medium_min_per_spool : 12) + '" min="0.5" max="240" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">大管标准配料工时 (分钟/根 · 含吊运)</label>' +
+          '<input class="sc-input" type="number" step="0.5" id="scKcLgMin" value="' + (kc.large_min_per_spool != null ? kc.large_min_per_spool : 25) + '" min="1" max="480" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">单载具核对/转运固定工时 (分钟/筐或位)</label>' +
+          '<input class="sc-input" type="number" step="0.5" id="scKcSetupMin" value="' + (kc.carrier_setup_min != null ? kc.carrier_setup_min : 10) + '" min="0" max="120" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">最小 / 最大提前期 (天 · 防过早占场)</label>' +
+          '<div style="display:flex;gap:6px">' +
+            '<input class="sc-input" type="number" id="scKcMinLead" value="' + (kc.min_lead_days != null ? kc.min_lead_days : 1) + '" min="0" max="14" style="width:50%" title="最小提前期"' + dis + '>' +
+            '<input class="sc-input" type="number" id="scKcMaxLead" value="' + (kc.max_lead_days != null ? kc.max_lead_days : 3) + '" min="1" max="30" style="width:50%" title="最大提前期"' + dis + '>' +
+          '</div></div>' +
+      '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:12px;font-size:12px;color:var(--ink-2)">' +
+        '<label><input type="checkbox" id="scKcSplitDn"' + (kc.split_by_dn_band !== 0 ? ' checked' : '') + dis + '> 技术托盘内按大/中/小管分档拆包</label>' +
+        '<label><input type="checkbox" id="scKcCrossDay"' + (kc.allow_cross_day_split !== 0 ? ' checked' : '') + dis + '> 特大技术托盘允许跨天分批配料</label>' +
+        '<label><input type="checkbox" id="scKcFullCut"' + (kc.require_full_pallet_cut ? ' checked' : '') + dis + '> 必须整技术托盘下料完才允许配料</label>' +
+        '<label>小技术托盘处理：<select class="sc-select" id="scKcMergeMode"' + dis + '>' +
+          '<option value="separate"' + ((kc.small_pallet_merge_mode || 'separate') === 'separate' ? ' selected' : '') + '>独立装筐（不混托盘）</option>' +
+          '<option value="merge_same_team"' + (kc.small_pallet_merge_mode === 'merge_same_team' ? ' selected' : '') + '>同班组同交期可拼筐</option>' +
+        '</select></label>' +
+        '<span class="sc-pill ok">大管（> DN' + mdDn + '）强制不进铁托盘 → 走地面托位/行车吊运</span>' +
+      '</div>' +
+      '<button type="button" class="btn btn-primary" id="scSaveKitCfg"' + dis + '>保存配料核心规则</button>' +
+      '</div></div>';
+
+    // 面板 2：实体铁托盘 / 料架 / 大管地面托位台账
+    h += '<div class="panel" style="margin-bottom:14px">' +
+      '<div class="panel-head"><h2>二、实体铁托盘 / 料架 / 大管地面托位台账</h2>' +
+      '<span class="panel-note">定义物理载具装载红线（最大根数 / 载重kg / 寸径）与车间周转池、待组对缓存位上限</span></div>' +
+      '<div class="panel-body">' +
+      '<div class="sc-toolbar">' +
+        '<input class="sc-input" id="scCarCode" placeholder="编码如 CAR-CS-SM" style="width:125px"' + dis + '>' +
+        '<input class="sc-input" id="scCarName" placeholder="载具名称" style="width:170px"' + dis + '>' +
+        '<select class="sc-select" id="scCarBand"' + dis + '>' +
+          '<option value="small">小管 (≤DN' + smDn + ')</option>' +
+          '<option value="medium">中管 (DN' + (smDn + 1) + '~' + mdDn + ')</option>' +
+          '<option value="large">大管 (>DN' + mdDn + ' · 不进铁托盘)</option>' +
+        '</select>' +
+        '<select class="sc-select" id="scCarType"' + dis + '>' +
+          '<option value="steel_pallet">实体铁托盘/料筐</option>' +
+          '<option value="long_rack">中管长料架</option>' +
+          '<option value="ground_slot">大管地面托位(不进铁托盘)</option>' +
+        '</select>' +
+        '<select class="sc-select" id="scCarMat"' + dis + '>' +
+          '<option value="C.S">碳钢(C.S)</option><option value="SS_ALL">不锈钢(SS/DSS)</option><option value="ALL">通用</option>' +
+        '</select>' +
+        '<input class="sc-input" type="number" id="scCarMaxSp" value="15" placeholder="最大根数" style="width:78px" title="单载具最大根数"' + dis + '>' +
+        '<input class="sc-input" type="number" id="scCarMaxWt" value="1500" placeholder="限重kg" style="width:82px" title="单载具最大载重(kg)"' + dis + '>' +
+        '<input class="sc-input" type="number" id="scCarMaxIn" value="50" placeholder="限寸径" style="width:74px" title="单载具最大寸径"' + dis + '>' +
+        '<input class="sc-input" type="number" id="scCarPool" value="30" placeholder="周转池" style="width:72px" title="在库可用总数"' + dis + '>' +
+        '<input class="sc-input" type="number" id="scCarBuf" value="20" placeholder="缓存位" style="width:72px" title="待组对缓存区库位上限"' + dis + '>' +
+        '<button type="button" class="btn btn-primary" id="scSaveCar"' + dis + '>＋ 新增/更新载具</button>' +
+      '</div>' +
+      '<div class="table-wrap"><table class="pj-table"><thead><tr>' +
+        '<th>载具编码</th><th>名称</th><th>口径档位</th><th>物理类型</th><th>材质隔离</th>' +
+        '<th>装载红线（根 / kg / 寸径）</th><th>周转池 / 缓存位</th><th>状态</th><th>操作</th>' +
+      '</tr></thead><tbody>' +
+      (cars.map(car =>
+        '<tr><td style="font-family:var(--font-mono)"><b>' + esc(car.code) + '</b></td>' +
+        '<td>' + esc(car.name) + (car.note ? '<div style="font-size:11px;color:var(--ink-4)">' + esc(car.note) + '</div>' : '') + '</td>' +
+        '<td><b>' + esc(bandLbl[car.dn_band] || car.dn_band) + '</b></td>' +
+        '<td><span class="sc-pill ' + (car.carrier_type === 'ground_slot' ? 'warn' : 'ok') + '">' + esc(ctypeLbl[car.carrier_type] || car.carrier_type) + '</span></td>' +
+        '<td>' + esc(car.material_scope) + '</td>' +
+        '<td>≤ <b>' + car.max_spools + '</b> 根 · ≤ <b>' + Math.round(car.max_weight_kg || 0) + '</b> kg · ≤ <b>' + car.max_inch_dia + '</b>"</td>' +
+        '<td>池 <b>' + car.total_pool_qty + '</b> / 缓存 <b>' + car.buffer_slot_cap + '</b></td>' +
+        '<td><span class="sc-pill ' + (car.enabled ? 'ok' : 'muted') + '">' + (car.enabled ? '启用' : '停用') + '</span></td>' +
+        '<td><button type="button" class="btn" data-sc-del-car="' + esc(car.code) + '"' + dis + '>删除</button></td></tr>'
+      ).join('') || '<tr><td colspan="9" style="text-align:center;padding:18px;color:var(--ink-3)">暂无载具配置</td></tr>') +
+      '</tbody></table></div>' +
+      '</div></div>';
+
+    // 面板 3：配料发料区（工位/班组人数，自动折算日工时产能）
+    h += renderWorkcentersTab('kitting');
+    return h;
+  }
+
+  /* ---------- Tab 5: 组对工序配置（管工项目分配 + 加班计划 + 定额导入设置，暂不分大小管） ---------- */
+  function renderFitupTab() {
+    const allocs = (ST.cfg && ST.cfg.fitup_allocations) || [];
+    const ots = (ST.cfg && ST.cfg.fitup_overtime) || [];
+    const qcfg = (ST.cfg && ST.cfg.fitup_quota_config) || {};
+    const projs = (ST.cfg && ST.cfg.projects) || [];
+    const cmap = qcfg.col_mapping || {};
+    const editable = canEdit();
+    const dis = editable ? '' : ' disabled';
+
+    const projOpts = '<option value="ALL">ALL（全项目通用）</option>' +
+      projs.map(p => '<option value="' + esc(p.project_no) + '">' + esc(p.project_no) + '</option>').join('');
+
+    const teamNames = Array.from(new Set(allocs.map(a => a.team_name).filter(Boolean)));
+    const teamOpts = '<option value="ALL">ALL（全部班组）</option>' +
+      teamNames.map(t => '<option value="' + esc(t) + '">' + esc(t) + '</option>').join('');
+
+    let h = '';
+    h += '<div class="sc-rule-banner">' +
+      '<div><b>组对拉动配料（Pull）总节拍器：</b>当前按<b>「管工项目分配 + 加班计划」</b>核算组对班组日产能（暂不拆分大小管），' +
+      '排程引擎先排定组对节拍，再按提前期窗口自动倒排拉动配料波次。</div></div>';
+
+    // 面板 1：管工项目分配台账
+    h += '<div class="panel" style="margin-bottom:14px">' +
+      '<div class="panel-head"><h2>一、管工项目分配台账（暂不分大小管）</h2>' +
+      '<span class="panel-note">维护各项目/班组投入的管工人数、标准工时与人均日定额；专属项目优先匹配，未单配项目自动走 ALL 通用池</span></div>' +
+      '<div class="panel-body">' +
+      '<div class="sc-toolbar">' +
+        '<select class="sc-select" id="scFaProj" title="所属项目"' + dis + '>' + projOpts + '</select>' +
+        '<input class="sc-input" id="scFaTeam" placeholder="班组/管工组（如 集萃班组）" style="width:150px"' + dis + '>' +
+        '<input class="sc-input" id="scFaWs" placeholder="车间（如 碳钢车间）" style="width:120px"' + dis + '>' +
+        '<select class="sc-select" id="scFaMat"' + dis + '>' +
+          '<option value="C.S">碳钢(C.S)</option><option value="SS_ALL">不锈钢(SS/DSS)</option><option value="ALL">不限材质</option>' +
+        '</select>' +
+        '<input class="sc-input" type="number" id="scFaCnt" value="6" min="1" max="200" style="width:76px" title="管工人数"' + dis + '>' +
+        '<input class="sc-input" type="number" step="0.5" id="scFaHrs" value="8" min="1" max="24" style="width:72px" title="日标准工时(h)"' + dis + '>' +
+        '<input class="sc-input" type="number" step="1" id="scFaQuota" value="25" min="1" max="500" style="width:82px" title="人均日定额"' + dis + '>' +
+        '<select class="sc-select" id="scFaUnit"' + dis + '>' +
+          '<option value="寸径/人·天">寸径/人·天</option><option value="根/人·天">根/人·天</option><option value="小时/人·天">小时/人·天</option>' +
+        '</select>' +
+        '<input class="sc-input" id="scFaNote" placeholder="备注" style="width:120px"' + dis + '>' +
+        '<button type="button" class="btn btn-primary" id="scSaveFa"' + dis + '>＋ 保存分配</button>' +
+      '</div>' +
+      '<div class="table-wrap"><table class="pj-table"><thead><tr>' +
+        '<th>项目号</th><th>班组 / 管工组</th><th>车间</th><th>材质范围</th>' +
+        '<th>管工人数</th><th>标准工时</th><th>人均日定额</th><th>折算日总能力</th><th>操作</th>' +
+      '</tr></thead><tbody>' +
+      (allocs.map(a => {
+        const capTotal = ((a.fitter_count || 0) * (a.quota_per_person_day || 0)).toFixed(1);
+        const capU = (a.quota_unit || '寸径/人·天').replace('/人·天', '/天');
+        return '<tr>' +
+          '<td><span class="sc-pill ' + (a.project_no === 'ALL' ? 'muted' : 'blue') + '">' + esc(a.project_no === 'ALL' ? 'ALL 通用' : a.project_no) + '</span></td>' +
+          '<td><b>' + esc(a.team_name) + '</b>' + (a.note ? '<div style="font-size:11px;color:var(--ink-4)">' + esc(a.note) + '</div>' : '') + '</td>' +
+          '<td>' + esc(a.workshop || '—') + '</td>' +
+          '<td>' + esc(a.material_scope) + '</td>' +
+          '<td><b>' + a.fitter_count + '</b> 人</td>' +
+          '<td>' + a.daily_hours + ' h/天</td>' +
+          '<td>' + a.quota_per_person_day + ' ' + esc(a.quota_unit) + '</td>' +
+          '<td><b>' + capTotal + '</b> ' + esc(capU) + '</td>' +
+          '<td><button type="button" class="btn" data-sc-del-fa="' + a.id + '"' + dis + '>删除</button></td></tr>';
+      }).join('') || '<tr><td colspan="9" style="text-align:center;padding:18px;color:var(--ink-3)">暂无管工项目分配记录</td></tr>') +
+      '</tbody></table></div>' +
+      '</div></div>';
+
+    // 面板 2：组对加班计划
+    h += '<div class="panel" style="margin-bottom:14px">' +
+      '<div class="panel-head"><h2>二、组对加班计划</h2>' +
+      '<span class="panel-note">按日期登记延长加班小时或临时增援管工；排程引擎自动在对应日期叠加日产能红线（支持休息日加班）</span></div>' +
+      '<div class="panel-body">' +
+      '<div class="sc-toolbar">' +
+        '<input class="sc-input" type="date" id="scOtDate"' + dis + '>' +
+        '<select class="sc-select" id="scOtProj" title="适用项目"' + dis + '>' + projOpts + '</select>' +
+        '<select class="sc-select" id="scOtTeam" title="适用班组"' + dis + '>' + teamOpts + '</select>' +
+        '<input class="sc-input" type="number" id="scOtExtra" value="0" min="0" max="100" style="width:92px" title="增援管工人数" placeholder="增援人数"' + dis + '>' +
+        '<input class="sc-input" type="number" step="0.5" id="scOtHours" value="2" min="0" max="16" style="width:92px" title="人均加班小时" placeholder="加班小时"' + dis + '>' +
+        '<input class="sc-input" id="scOtNote" placeholder="加班说明（如抢节点/周末加班）" style="width:180px"' + dis + '>' +
+        '<button type="button" class="btn btn-primary" id="scSaveOt"' + dis + '>＋ 添加加班</button>' +
+      '</div>' +
+      '<div class="table-wrap"><table class="pj-table"><thead><tr>' +
+        '<th>加班日期</th><th>适用项目</th><th>适用班组</th><th>增援管工</th><th>人均加班时长</th><th>说明</th><th>操作</th>' +
+      '</tr></thead><tbody>' +
+      (ots.map(o =>
+        '<tr><td style="font-family:var(--font-mono)"><b>' + esc(o.plan_date) + '</b></td>' +
+        '<td>' + esc(o.project_no === 'ALL' ? '全项目' : o.project_no) + '</td>' +
+        '<td>' + esc(o.team_name === 'ALL' ? '全部班组' : o.team_name) + '</td>' +
+        '<td>+' + (o.extra_fitters || 0) + ' 人</td>' +
+        '<td><b>+' + (o.overtime_hours || 0) + ' h</b></td>' +
+        '<td>' + esc(o.note || '—') + '</td>' +
+        '<td><button type="button" class="btn" data-sc-del-ot="' + o.id + '"' + dis + '>删除</button></td></tr>'
+      ).join('') || '<tr><td colspan="7" style="text-align:center;padding:18px;color:var(--ink-3)">暂无组对加班计划（按标准工时排产）</td></tr>') +
+      '</tbody></table></div>' +
+      '</div></div>';
+
+    // 面板 3：组对定额导入设置（表头待定）
+    h += '<div class="panel">' +
+      '<div class="panel-head"><h2>三、组对定额导入设置（表头待定）</h2>' +
+      '<span class="panel-note">预留 Excel 定额表映射规则，待定额表表头确定后直接填写对应列名即可启用自动导入</span></div>' +
+      '<div class="panel-body">' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px">' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">定额核算口径</label>' +
+          '<select class="sc-select" id="scFqMode" style="width:100%"' + dis + '>' +
+            '<option value="inch_dia"' + ((qcfg.quota_mode || 'inch_dia') === 'inch_dia' ? ' selected' : '') + '>寸径定额（inch-dia）</option>' +
+            '<option value="labor_hour"' + (qcfg.quota_mode === 'labor_hour' ? ' selected' : '') + '>工时定额（小时/根）</option>' +
+            '<option value="joint_count"' + (qcfg.quota_mode === 'joint_count' ? ' selected' : '') + '>焊口数定额（口/人·天）</option>' +
+          '</select></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">Excel Sheet 名称（待定）</label>' +
+          '<input class="sc-input" id="scFqSheet" value="' + esc(qcfg.sheet_name || '') + '" placeholder="留空默认首个工作表" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">表头所在行号</label>' +
+          '<input class="sc-input" type="number" id="scFqHrow" value="' + (qcfg.header_row || 1) + '" min="1" max="50" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:12px;color:var(--ink-2);display:block;margin-bottom:4px">默认工时折算系数（寸径/小时）</label>' +
+          '<input class="sc-input" type="number" step="0.1" id="scFqIph" value="' + (qcfg.default_inch_per_hour != null ? qcfg.default_inch_per_hour : 3.0) + '" min="0.2" max="50" style="width:100%"' + dis + '></div>' +
+      '</div>' +
+      '<div style="font-size:12px;font-weight:600;color:var(--ink-2);margin-bottom:6px">定额表列头映射（表头待定，拿到定额表后填入实际表头名称）：</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;margin-bottom:12px">' +
+        '<div><label style="font-size:11px;color:var(--ink-3);display:block;margin-bottom:3px">通径/DN 列名</label>' +
+          '<input class="sc-input" id="scFqColDn" value="' + esc(cmap.dn_col || '') + '" placeholder="例：公称通径 / DN" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:11px;color:var(--ink-3);display:block;margin-bottom:3px">壁厚/等级 列名</label>' +
+          '<input class="sc-input" id="scFqColThk" value="' + esc(cmap.thickness_col || '') + '" placeholder="例：壁厚 / SCH" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:11px;color:var(--ink-3);display:block;margin-bottom:3px">材质 列名</label>' +
+          '<input class="sc-input" id="scFqColMat" value="' + esc(cmap.material_col || '') + '" placeholder="例：材质 / 钢种" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:11px;color:var(--ink-3);display:block;margin-bottom:3px">定额值 列名</label>' +
+          '<input class="sc-input" id="scFqColVal" value="' + esc(cmap.quota_val_col || '') + '" placeholder="例：组对定额 / 工时" style="width:100%"' + dis + '></div>' +
+        '<div><label style="font-size:11px;color:var(--ink-3);display:block;margin-bottom:3px">定额单位 列名</label>' +
+          '<input class="sc-input" id="scFqColUnit" value="' + esc(cmap.unit_col || '') + '" placeholder="例：单位" style="width:100%"' + dis + '></div>' +
+      '</div>' +
+      '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+        '<input class="sc-input" id="scFqNote" value="' + esc(qcfg.status_note || '') + '" placeholder="备注（如：待工艺科确认定额表头）" style="flex:1;min-width:240px"' + dis + '>' +
+        '<button type="button" class="btn btn-primary" id="scSaveFq"' + dis + '>保存定额导入设置</button>' +
+      '</div>' +
+      '</div></div>';
+
+    return h;
+  }
+
   /* ---------- Tab 4 & 5: 配料 / 组对工位产能台账 ---------- */
   function renderWorkcentersTab(stage) {
     const title = stage === 'kitting' ? '配料区 / 发料工位产能台账' : '组对班组 / 平台工位产能台账';
@@ -410,7 +653,7 @@
       '</div>' +
       '<div class="table-wrap"><table class="pj-table"><thead><tr>' +
         '<th>编号</th><th>名称</th><th>车间 / 班组</th><th>材质范围</th><th>管径范围(DN)</th>' +
-        '<th>日产能上限</th><th>单位工时(分)</th><th>状态</th><th>操作</th>' +
+        (stage === 'kitting' ? '<th>人数 / 日工时能力</th>' : '<th>日产能上限</th>') + '<th>单位工时(分)</th><th>状态</th><th>操作</th>' +
       '</tr></thead><tbody>' +
       (wcs.map(w =>
         '<tr><td style="font-family:var(--font-mono)"><b>' + esc(w.code) + '</b></td>' +
@@ -418,7 +661,7 @@
         '<td>' + esc(w.workshop || '—') + ' / ' + esc(w.team_name || '—') + '</td>' +
         '<td>' + esc(w.material_scope) + '</td>' +
         '<td>DN' + Math.round(w.dn_min || 0) + ' ~ DN' + Math.round(w.dn_max || 0) + '</td>' +
-        '<td><b>' + w.daily_cap_value + '</b> ' + esc(w.cap_unit) + '</td>' +
+        (stage === 'kitting' ? ('<td><b>' + (w.headcount || 2) + ' 人</b> · ' + ((w.headcount || 2) * (((ST.cfg && ST.cfg.kitting_config && ST.cfg.kitting_config.default_shift_hours) || 7.5))).toFixed(1) + ' 小时/天</td>') : ('<td><b>' + w.daily_cap_value + '</b> ' + esc(w.cap_unit) + '</td>')) +
         '<td>' + w.std_min_per_unit + '</td>' +
         '<td><span class="sc-pill ' + (w.enabled ? 'ok' : 'muted') + '">' + (w.enabled ? '启用' : '停用') + '</span></td>' +
         '<td><button type="button" class="btn" data-sc-del-wc="' + esc(w.code) + '"' + dis + '>删除</button></td></tr>'
@@ -551,6 +794,155 @@
         if (window.EXC) window.EXC.switchPage('project');
       };
     } else if (ST.tab === 'kitting' || ST.tab === 'fitup') {
+      if (ST.tab === 'kitting') {
+        const btnKc = $('scSaveKitCfg');
+        if (btnKc) {
+          btnKc.onclick = async () => {
+            try {
+              const res = await apiFetch('/api/schedule/kitting-config', {
+                small_max_dn: Number($('scKcSmDn').value),
+                medium_max_dn: Number($('scKcMdDn').value),
+                default_shift_hours: Number($('scKcShiftH').value),
+                small_min_per_spool: Number($('scKcSmMin').value),
+                medium_min_per_spool: Number($('scKcMdMin').value),
+                large_min_per_spool: Number($('scKcLgMin').value),
+                carrier_setup_min: Number($('scKcSetupMin').value),
+                min_lead_days: Number($('scKcMinLead').value),
+                max_lead_days: Number($('scKcMaxLead').value),
+                split_by_dn_band: $('scKcSplitDn').checked ? 1 : 0,
+                allow_cross_day_split: $('scKcCrossDay').checked ? 1 : 0,
+                require_full_pallet_cut: $('scKcFullCut').checked ? 1 : 0,
+                small_pallet_merge_mode: $('scKcMergeMode').value,
+              });
+              ST.cfg.kitting_config = res.kitting_config;
+              toast('配料核心规则已保存');
+              render();
+            } catch (err) { toast(err.message, true); }
+          };
+        }
+        const bandSel = $('scCarBand');
+        const typeSel = $('scCarType');
+        if (bandSel && typeSel) {
+          bandSel.onchange = () => {
+            if (bandSel.value === 'large') typeSel.value = 'ground_slot';
+            else if (bandSel.value === 'medium') typeSel.value = 'long_rack';
+            else typeSel.value = 'steel_pallet';
+          };
+        }
+        const btnCar = $('scSaveCar');
+        if (btnCar) {
+          btnCar.onclick = async () => {
+            try {
+              await apiFetch('/api/schedule/kitting-carrier', {
+                code: $('scCarCode').value.trim(),
+                name: $('scCarName').value.trim(),
+                dn_band: $('scCarBand').value,
+                carrier_type: $('scCarType').value,
+                material_scope: $('scCarMat').value,
+                max_spools: Number($('scCarMaxSp').value),
+                max_weight_kg: Number($('scCarMaxWt').value),
+                max_inch_dia: Number($('scCarMaxIn').value),
+                total_pool_qty: Number($('scCarPool').value),
+                buffer_slot_cap: Number($('scCarBuf').value),
+                enabled: 1,
+              });
+              toast('物理载具配置已保存');
+              loadAll();
+            } catch (err) { toast(err.message, true); }
+          };
+        }
+        root.querySelectorAll('[data-sc-del-car]').forEach(btn => {
+          btn.onclick = async () => {
+            try {
+              await apiFetch('/api/schedule/kitting-carrier/delete', { code: btn.dataset.scDelCar });
+              toast('已删除载具记录');
+              loadAll();
+            } catch (err) { toast(err.message, true); }
+          };
+        });
+      }
+      if (ST.tab === 'fitup') {
+        const btnFa = $('scSaveFa');
+        if (btnFa) {
+          btnFa.onclick = async () => {
+            try {
+              await apiFetch('/api/schedule/fitup-allocation', {
+                project_no: $('scFaProj').value,
+                team_name: $('scFaTeam').value.trim(),
+                workshop: $('scFaWs').value.trim(),
+                material_scope: $('scFaMat').value,
+                fitter_count: Number($('scFaCnt').value),
+                daily_hours: Number($('scFaHrs').value),
+                quota_per_person_day: Number($('scFaQuota').value),
+                quota_unit: $('scFaUnit').value,
+                note: $('scFaNote').value.trim(),
+                enabled: 1,
+              });
+              toast('管工项目分配已保存');
+              loadAll();
+            } catch (err) { toast(err.message, true); }
+          };
+        }
+        root.querySelectorAll('[data-sc-del-fa]').forEach(btn => {
+          btn.onclick = async () => {
+            try {
+              await apiFetch('/api/schedule/fitup-allocation/delete', { id: Number(btn.dataset.scDelFa) });
+              toast('已删除管工分配记录');
+              loadAll();
+            } catch (err) { toast(err.message, true); }
+          };
+        });
+        const btnOt = $('scSaveOt');
+        if (btnOt) {
+          btnOt.onclick = async () => {
+            try {
+              await apiFetch('/api/schedule/fitup-overtime', {
+                plan_date: $('scOtDate').value,
+                project_no: $('scOtProj').value,
+                team_name: $('scOtTeam').value,
+                extra_fitters: Number($('scOtExtra').value),
+                overtime_hours: Number($('scOtHours').value),
+                note: $('scOtNote').value.trim(),
+              });
+              toast('组对加班计划已添加');
+              loadAll();
+            } catch (err) { toast(err.message, true); }
+          };
+        }
+        root.querySelectorAll('[data-sc-del-ot]').forEach(btn => {
+          btn.onclick = async () => {
+            try {
+              await apiFetch('/api/schedule/fitup-overtime/delete', { id: Number(btn.dataset.scDelOt) });
+              toast('已删除加班计划');
+              loadAll();
+            } catch (err) { toast(err.message, true); }
+          };
+        });
+        const btnFq = $('scSaveFq');
+        if (btnFq) {
+          btnFq.onclick = async () => {
+            try {
+              const res = await apiFetch('/api/schedule/fitup-quota-config', {
+                quota_mode: $('scFqMode').value,
+                sheet_name: $('scFqSheet').value.trim(),
+                header_row: Number($('scFqHrow').value),
+                default_inch_per_hour: Number($('scFqIph').value),
+                status_note: $('scFqNote').value.trim(),
+                col_mapping: {
+                  dn_col: $('scFqColDn').value.trim(),
+                  thickness_col: $('scFqColThk').value.trim(),
+                  material_col: $('scFqColMat').value.trim(),
+                  quota_val_col: $('scFqColVal').value.trim(),
+                  unit_col: $('scFqColUnit').value.trim(),
+                },
+              });
+              ST.cfg.fitup_quota_config = res.fitup_quota_config;
+              toast('组对定额导入设置已保存');
+              render();
+            } catch (err) { toast(err.message, true); }
+          };
+        }
+      }
       const btnWc = $('scSaveWc');
       if (btnWc) {
         btnWc.onclick = async () => {
