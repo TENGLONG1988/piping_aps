@@ -799,10 +799,15 @@
     }
   }
 
+  function localToday() {
+    const d = new Date(), p = x => String(x).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
   /* ---------- 写操作：待办完工 ---------- */
   async function completeTodos(items) {
     if (!items || !items.length) return;
-    const today = (ST.data && ST.data.meta && ST.data.meta.today) || new Date().toISOString().slice(0, 10);
+    const today = (ST.data && ST.data.meta && ST.data.meta.today) || localToday();
     try {
       const r = await fetch('/api/todo/batch', {
         method: 'POST',
