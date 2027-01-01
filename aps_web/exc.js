@@ -1350,11 +1350,15 @@ const EXC = (function () {
     $('excMask').classList.remove('active');
     setModalSize('');
   }
+  function localToday() {
+    const d = new Date(), p = x => String(x).padStart(2, '0');
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
   function openForm(rec, edit) {
     const f = (ST.meta.fields || Object.keys(F2K)).filter(k => k !== '处理状态' && k !== '解决天数');
     $('excModalTitle').textContent = edit ? '编辑异常' : '登记异常';
     $('excModalBody').innerHTML = f.map(k => {
-      const v = rec ? (rec[F2K[k]] || '') : (k === '提出日期' ? new Date().toISOString().slice(0,10) : (k === '提出人' ? who() : ''));
+      const v = rec ? (rec[F2K[k]] || '') : (k === '提出日期' ? localToday() : (k === '提出人' ? who() : ''));
       const req = REQUIRED.indexOf(k) >= 0;
       const lab = k + (req ? ' *' : '');
       if (k === '项目' && ST.meta.project_rules_enabled && (ST.meta.project_rules || []).length) {
@@ -1494,7 +1498,7 @@ const EXC = (function () {
     $('excMask').classList.add('active');
   }
   function openClose() {
-    const today = new Date().toISOString().slice(0,10);
+    const today = localToday();
     $('excModalTitle').textContent = '批量处理关闭';
     $('excModalBody').innerHTML =
       '<label>实际完成日期<input id="excDoneDate" type="date" value="' + today + '"></label>' +
@@ -1503,11 +1507,22 @@ const EXC = (function () {
       '<label class="full">统一备注<textarea id="excRemark" placeholder="可留空，将追加到各记录备注"></textarea></label>';
     $('excModalFoot').innerHTML = '<button class="btn" onclick="EXC.closeModal()">取消</button><button class="btn btn-primary" id="excCloseGo">确认关闭</button>';
     $('excCloseGo').onclick = async () => {
+      const btn = $('excCloseGo');
+      if (!btn || btn.disabled) return;
+      const origLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '关闭中...';
       try {
         const j = await api('close', {ids:[...ST.sel], note:$('excNote').value.trim(), owner:$('excOwner').value.trim(),
           done_date:$('excDoneDate').value.trim(), remark:$('excRemark').value.trim()});
         ST.sel.clear(); closeModal(); await loadRows(); renderGrid(); renderOverview(); toast('已关闭 ' + j.closed + ' 条');
-      } catch(e) { toast('关闭失败：' + e.message, true); }
+      } catch(e) {
+        if (btn && document.body.contains(btn)) {
+          btn.disabled = false;
+          btn.textContent = origLabel;
+        }
+        toast('关闭失败：' + e.message, true);
+      }
     };
     $('excMask').classList.add('active');
   }
