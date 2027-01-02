@@ -134,7 +134,8 @@ def main(result_path, out_path, rules=None):
     sep = rules['parse']['spool_separator']
     daily_win = int(rules.get('aps', {}).get('calendar', {}).get('daily_window_min', 660))
 
-    data = json.load(io.open(result_path, encoding='utf-8'))
+    with io.open(result_path, encoding='utf-8') as _f:
+        data = json.load(_f)
     raws = {r['no']: r for r in data['raws']}
     batch_label = data.get('batch') or os.path.splitext(os.path.basename(result_path))[0]
     shift_date = rules.get('aps', {}).get('schedule_date') or '排产基准日'

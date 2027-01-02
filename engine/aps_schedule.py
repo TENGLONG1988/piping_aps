@@ -406,7 +406,8 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
          previous_assigns=None, time_limit_sec=5.0, kit_window_override=None):
     rules = rules or load_spec()
     if ws_spec is None:
-        ws_spec = json.load(io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8'))
+        with io.open(os.path.join(ROOT, 'spec', 'workshops.json'), encoding='utf-8') as _f:
+            ws_spec = json.load(_f)
     ws = workshop or ws_spec['workshops'][0]
     ranks = tray_rank(tray, rules)
     tray_demand = tray_deadlines(tray, rules)
@@ -441,8 +442,8 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
             ex_out, fb_reason = None, 'exact path error: %s' % e
         if ex_out is not None:
             os.makedirs(os.path.dirname(result_path) or '.', exist_ok=True)
-            io.open(result_path, 'w', encoding='utf-8').write(
-                json.dumps(ex_out, ensure_ascii=False, indent=2))
+            with io.open(result_path, 'w', encoding='utf-8') as _f:
+                _f.write(json.dumps(ex_out, ensure_ascii=False, indent=2))
             print('SOLVER', ex_out.get('engine'), ex_out.get('solver_status'),
                   'PASS', ex_out.get('constraints_pass'), 'CALIBER', ex_out.get('caliber_used'))
             print('RESULT', result_path)
@@ -556,7 +557,8 @@ def main(working, tray, result_path, rules=None, ws_spec=None, workshop=None, ba
         out['fallback_reason'] = exact_fallback or ''
         print('CALIBER_FALLBACK', out['fallback_reason'])
     os.makedirs(os.path.dirname(result_path) or '.', exist_ok=True)
-    io.open(result_path, 'w', encoding='utf-8').write(json.dumps(out, ensure_ascii=False, indent=2))
+    with io.open(result_path, 'w', encoding='utf-8') as _f:
+        _f.write(json.dumps(out, ensure_ascii=False, indent=2))
     print('GEN', gen, 'STOP', out['stop'])
     print('RAW_COUNT', len(raws), 'TOTAL_CUTS', total_cuts, 'CALC_DIN', total_calc_din, 'P', total_p)
     print('CREW_PEAK', out['crew_peak'], 'MAX_FINISH', out['max_finish'],
